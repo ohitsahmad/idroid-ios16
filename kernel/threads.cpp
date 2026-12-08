@@ -249,7 +249,7 @@ void start_worker(const Request& rq) {
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
   pthread_attr_setstacksize(&attr, 64 * 1024);
   pthread_t t;
-  if (pthread_create(&t, &attr, host_thread_main, s) != 0) logf("ikernel: workqueue: thread failed");
+  if (create_host_thread(&t, &attr, host_thread_main, s) != 0) logf("ikernel: workqueue: thread failed");
   pthread_attr_destroy(&attr);
   ILOG(kTrap, "  workq: new worker port %#x flags %#x", w->port, rq.upcall_flags);
 }
@@ -409,7 +409,7 @@ void spawn(const GuestRegs& r, uint32_t port) {
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
   pthread_attr_setstacksize(&attr, 64 * 1024);
   pthread_t t;
-  pthread_create(&t, &attr, host_thread_main, s);
+  create_host_thread(&t, &attr, host_thread_main, s);
   pthread_attr_destroy(&attr);
 }
 

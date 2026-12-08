@@ -149,4 +149,25 @@ int deallocate(uint64_t a, uint64_t size) {
   return 0;
 }
 
+bool write_code(uint64_t addr, const void* bytes, size_t n) {
+  uint64_t page = round_down(addr), len = round_up(addr + n) - page;
+  void* at = reinterpret_cast<void*>(page);
+  if (mprotect(at, len, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
+    memcpy(reinterpret_cast<void*>(addr), bytes, n);
+    mprotect(at, len, PROT_READ | PROT_EXEC);
+  } else {
+    void* copy = mmap(nullptr, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (copy == MAP_FAILED) return false;
+    memcpy(copy, at, len);
+    memcpy(static_cast<char*>(copy) + (addr - page), bytes, n);
+    if (mprotect(copy, len, PROT_READ | PROT_EXEC) != 0 ||
+        mremap(copy, len, len, MREMAP_MAYMOVE | MREMAP_FIXED, at) == MAP_FAILED) {
+      munmap(copy, len);
+      return false;
+    }
+  }
+  __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + n));
+  return true;
+}
+
 }  // namespace idroid::vm

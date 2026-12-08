@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <pthread.h>
 #include <ucontext.h>
 
 namespace idroid {
@@ -17,6 +18,7 @@ struct ThreadHost {
   int32_t host_tid;
   int32_t in_handler;
   uint64_t host_tpidr;  // offset 48: bionic's TLS (entry.S)
+  ucontext_t* in_call;  // the guest's registers while the thread is in a system call, else null
 };
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
 
@@ -29,11 +31,22 @@ void thread_retire();
 void threads_retired_reset();  // in a forked child
 ThreadHost* current_thread();  // valid inside the signal handler
 
+// kill -PWR PID from outside: every thread of the process logs where its guest code is
+// (the program counter and the frames' return addresses; in a system call, the call's).
+// For a system that has stopped doing something: what each thread waits in.
+inline constexpr int kDumpSignal = 30;  // SIGPWR, which no guest signal maps to
+
+// pthread_create for every thread of the kernel's: it starts with kDumpSignal blocked (a
+// thread that will run guest code takes it in thread_prepare).
+int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg);
+
 // Installs the signal handlers (process-wide) and the seccomp filter that traps every
 // `svc` issued from the guest range (inherited by new threads and forks).
 void install_signal_handlers();
 // --probe ADDR[:HITS[:REG:OFF[:OFF2]]] (hex address and offsets): log the registers when guest code reaches ADDR (in the programs
 // --only names, or all). probes_arm() plants them once the image is mapped.
+// Logs the return addresses of the guest frames from the frame record at fp outwards.
+void log_guest_frames(uint64_t fp);
 void probe_add(uint64_t addr, int hits, int reg = -1, int64_t off = 0, int64_t off2 = INT64_MIN);
 void probes_arm();
 void poke_add(uint64_t addr, uint32_t insn);

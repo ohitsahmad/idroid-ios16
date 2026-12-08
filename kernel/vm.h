@@ -52,4 +52,10 @@ int map_anon(uint64_t* addr, uint64_t size, uint64_t mask, uint32_t flags, int p
 int protect(uint64_t addr, uint64_t size, int prot);
 int deallocate(uint64_t addr, uint64_t size);
 
+// Writes n bytes over executable guest code and leaves the pages readable and executable.
+// In place where the host lets a mapping be writable and executable at once; else the
+// pages become memory of the process's own with the same bytes, put there in one step
+// (other threads may be running in them). False if neither can be done.
+bool write_code(uint64_t addr, const void* bytes, size_t n);
+
 }  // namespace idroid::vm

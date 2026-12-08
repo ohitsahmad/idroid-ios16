@@ -1,3 +1,4 @@
+#include "signals.h"
 #include "hostlink.h"
 
 #include <arpa/inet.h>
@@ -126,7 +127,7 @@ void serve_client(int fd) {
   uint32_t seen = g_changes - 1;  // the picture as it is counts as a change
   pthread_mutex_unlock(&g_lock);
   pthread_t reader;
-  pthread_create(&reader, nullptr, touch_main, reinterpret_cast<void*>(static_cast<intptr_t>(fd)));
+  create_host_thread(&reader, nullptr, touch_main, reinterpret_cast<void*>(static_cast<intptr_t>(fd)));
   std::vector<uint8_t> out;
   uint64_t sent_hash = 0, scanned_at = 0;
   int sent_power = -1;
@@ -204,7 +205,7 @@ void start() {
   pthread_attr_t attr;
   pthread_attr_init(&attr);
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-  pthread_create(&t, &attr, listen_main, nullptr);
+  create_host_thread(&t, &attr, listen_main, nullptr);
   pthread_attr_destroy(&attr);
 }
 

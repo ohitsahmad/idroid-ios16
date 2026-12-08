@@ -1,3 +1,4 @@
+#include "signals.h"
 #include "ipc.h"
 
 #include <cstdlib>
@@ -968,7 +969,7 @@ void kick_timer() {
   if (!g_timer_started) {
     g_timer_started = true;
     pthread_t t;
-    pthread_create(&t, nullptr, timer_main, nullptr);
+    create_host_thread(&t, nullptr, timer_main, nullptr);
   }
   g_timer_seq.fetch_add(1);
   futex_private_wake(&g_timer_seq);
@@ -1024,7 +1025,7 @@ void start_watch() {
   if (g_watch_started) return;
   g_watch_started = true;
   pthread_t th;
-  pthread_create(&th, nullptr, watch_main, nullptr);
+  create_host_thread(&th, nullptr, watch_main, nullptr);
 }
 
 int new_task(int32_t pid) {

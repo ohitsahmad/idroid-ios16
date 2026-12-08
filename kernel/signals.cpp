@@ -3,6 +3,9 @@
 #include <cstdint>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
+#include <fcntl.h>
+#include <time.h>
+#include <cstdlib>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -24,6 +27,26 @@
 extern "C" void idroid_signal_entry(int, siginfo_t*, void*);
 
 namespace idroid {
+
+int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg) {
+  sigset_t set, old;
+  sigemptyset(&set);
+  sigaddset(&set, kDumpSignal);
+  pthread_sigmask(SIG_BLOCK, &set, &old);
+  int r = pthread_create(t, attr, main, arg);
+  pthread_sigmask(SIG_SETMASK, &old, nullptr);
+  return r;
+}
+
+// kDumpSignal reaches guest threads only: the signal entry finds a thread's block from its
+// alternate stack, which the kernel's own threads (timers, the panel's link) do not have.
+// The process starts with it blocked, and a thread takes it while it can run guest code.
+static void dump_signal_mask(int how) {
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, kDumpSignal);
+  pthread_sigmask(how, &set, nullptr);
+}
 extern char g_exe_path[1024];
 
 namespace {
@@ -64,6 +87,7 @@ uint64_t take_retired() {
 void thread_retire() {
   ThreadHost* th = current_thread();
   if (!th) return;
+  dump_signal_mask(SIG_BLOCK);
   RetiredHold h;
   if (g_nretired == kMaxRetired) {
     // Full: give back the ones whose threads are gone.
@@ -112,6 +136,7 @@ ThreadHost* thread_prepare() {
   ss.ss_sp = reinterpret_cast<void*>(base + 4096);
   ss.ss_size = kSize - 4096;
   if (sigaltstack(&ss, nullptr) != 0) fatal("sigaltstack");
+  dump_signal_mask(SIG_UNBLOCK);
   // Apple's code signs pointers; with the address keys off every PAC* leaves the
   // pointer as it is and every AUT* passes, as the preprocessed cache expects.
   if (prctl(60 /* PR_PAC_SET_ENABLED_KEYS */, 0xf, 0, 0, 0) != 0)
@@ -123,6 +148,16 @@ ThreadHost* current_thread() {
   uint64_t sp = reinterpret_cast<uint64_t>(__builtin_frame_address(0));
   auto* th = reinterpret_cast<ThreadHost*>(sp & ~(ThreadHost::kStackSize - 1));
   return th->magic == ThreadHost::kMagic ? th : nullptr;
+}
+
+void log_guest_frames(uint64_t fp) {
+  // Frame-pointer walk through guest frames.
+  for (int i = 0; i < 32 && vm::in_guest(fp) && (fp & 7) == 0; ++i) {
+    uint64_t next = reinterpret_cast<uint64_t*>(fp)[0], ret = reinterpret_cast<uint64_t*>(fp)[1];
+    logf("  frame %2d %#llx", i, (unsigned long long)(ret & 0x0000007FFFFFFFFFull));
+    if (next <= fp) break;
+    fp = next;
+  }
 }
 
 namespace {
@@ -143,14 +178,7 @@ Probe g_probes[64];
 int g_nprobes = 0;
 constexpr uint32_t kProbeBrk = 0xD420FA00, kRearmBrk = 0xD420FA20;  // brk #0x7d0 / #0x7d1
 
-bool poke(uint64_t addr, uint32_t insn) {
-  uint64_t page = addr & ~0xFFFull;
-  if (mprotect(reinterpret_cast<void*>(page), 4096, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return false;
-  memcpy(reinterpret_cast<void*>(addr), &insn, 4);
-  __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + 4));
-  mprotect(reinterpret_cast<void*>(page), 4096, PROT_READ | PROT_EXEC);
-  return true;
-}
+bool poke(uint64_t addr, uint32_t insn) { return vm::write_code(addr, &insn, 4); }
 
 bool is_branch(uint32_t i) {
   return (i & 0x7C000000) == 0x14000000 ||  // b, bl
@@ -207,14 +235,7 @@ void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
          (unsigned long long)m.regs[i], i + 1, (unsigned long long)m.regs[i + 1], i + 2,
          (unsigned long long)(i + 2 < 31 ? m.regs[i + 2] : 0), i + 3,
          (unsigned long long)(i + 3 < 31 ? m.regs[i + 3] : 0));
-  // Frame-pointer walk through guest frames.
-  uint64_t fp = m.regs[29];
-  for (int i = 0; i < 32 && vm::in_guest(fp) && (fp & 7) == 0; ++i) {
-    uint64_t next = reinterpret_cast<uint64_t*>(fp)[0], ret = reinterpret_cast<uint64_t*>(fp)[1];
-    logf("  frame %2d %#llx", i, (unsigned long long)(ret & 0x0000007FFFFFFFFFull));
-    if (next <= fp) break;
-    fp = next;
-  }
+  log_guest_frames(m.regs[29]);
 }
 
 // Apple implementation-defined system registers some cache code touches; emulated
@@ -244,11 +265,54 @@ bool emulate_sysreg(ucontext_t* uc) {
   return true;
 }
 
+// kDumpSignal. The thread the process's signal reaches sends it on to each of the others,
+// one at a time so that their lines do not mix, and then answers for itself.
+void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
+  int saved = errno;
+  int self = static_cast<int>(gettid());
+  if (si->si_code == SI_USER) {
+    int fd = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    char buf[4096];
+    for (long n; fd >= 0 && (n = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0;) {
+      for (long at = 0; at < n;) {
+        // linux_dirent64: ino, off, reclen (u16 at 16), type, name (at 19)
+        uint16_t len;
+        memcpy(&len, buf + at + 16, 2);
+        int tid = atoi(buf + at + 19);
+        at += len;
+        if (tid <= 0 || tid == self) continue;
+        if (syscall(SYS_tgkill, syscall(SYS_getpid), tid, kDumpSignal) == 0) {
+          struct timespec ts = {0, 20 * 1000 * 1000};
+          nanosleep(&ts, nullptr);
+        }
+      }
+    }
+    if (fd >= 0) close(fd);
+  }
+  ThreadHost* th = current_thread();
+  ucontext_t* g = vm::in_guest(uc->uc_mcontext.pc) ? uc : th ? th->in_call : nullptr;
+  if (!g) {
+    logf("ikernel: thread %d (%s pid %d): not in guest code", self, g_exe_path, proc::self_pid());
+  } else {
+    auto& m = g->uc_mcontext;
+    logf("ikernel: thread %d (%s pid %d): %s pc %#llx lr %#llx x16 %lld x0 %#llx x1 %#llx x2 %#llx", self,
+         g_exe_path, proc::self_pid(), g == uc ? "running" : "in a call", (unsigned long long)m.pc,
+         (unsigned long long)m.regs[30], (long long)m.regs[16], (unsigned long long)m.regs[0],
+         (unsigned long long)m.regs[1], (unsigned long long)m.regs[2]);
+    log_guest_frames(m.regs[29]);
+  }
+  errno = saved;
+}
+
 }  // namespace
 
 extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
   auto* uc = static_cast<ucontext_t*>(ctx);
   uint64_t pc = uc->uc_mcontext.pc;
+  if (sig == kDumpSignal) {
+    dump_guest_threads(si, uc);
+    return;
+  }
   if (!vm::in_guest(pc)) {
     // A fault in the kernel itself: report and die with the default action.
     logf("ikernel: host fault signal %d pc %#llx lr %#llx addr %#llx (%s)", sig, (unsigned long long)pc,
@@ -268,9 +332,13 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     return;
   }
   switch (sig) {
-    case SIGSYS:
+    case SIGSYS: {
+      ThreadHost* th = current_thread();
+      if (th) th->in_call = uc;
       trap::dispatch(uc);
+      if (th) th->in_call = nullptr;
       return;
+    }
     case SIGILL:
       if (emulate_sysreg(uc)) return;
       crash_report(sig, si, uc, "illegal instruction");
@@ -331,6 +399,9 @@ void install_signal_handlers() {
   sigemptyset(&sa.sa_mask);
   for (int s : {SIGSYS, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE})
     if (sigaction(s, &sa, nullptr) != 0) fatal("sigaction %d", s);
+  sa.sa_flags |= SA_RESTART;
+  if (sigaction(kDumpSignal, &sa, nullptr) != 0) fatal("sigaction %d", kDumpSignal);
+  dump_signal_mask(SIG_BLOCK);
 }
 
 void install_seccomp() {

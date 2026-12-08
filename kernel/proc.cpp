@@ -320,6 +320,10 @@ bool poll_children() {
       shm::Hold h(g->lock);
       Proc& p = g->procs[kids[i].slot];
       if (!p.used || p.exited || p.host_pid != kids[i].host) continue;  // said so itself meanwhile
+      // It ended without saying so: by a signal of the host's (the guest's own faults and
+      // exits are reported by the process itself).
+      logf("ikernel: pid %d (%s, host %d) ended without notice: %s %d", p.pid, p.path, kids[i].host,
+           si.si_code == CLD_EXITED ? "exit status" : "host signal", si.si_status);
       p.status = si.si_code == CLD_EXITED ? (si.si_status & 0xff) << 8 : linux_signal_to_darwin(si.si_status) & 0x7f;
       p.exited = true;
       if (!p.task_gone) { task = p.task; p.task_gone = true; }

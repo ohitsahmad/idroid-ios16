@@ -340,9 +340,9 @@ void start_threads() {
   if (g_threads_started) return;
   g_threads_started = true;
   g_epoll = epoll_create1(EPOLL_CLOEXEC);
-  pthread_create(&g_epoll_thread, nullptr, epoll_main, nullptr);
-  pthread_create(&g_timer_thread, nullptr, timer_main, nullptr);
-  pthread_create(&g_proc_thread, nullptr, proc_main, nullptr);
+  create_host_thread(&g_epoll_thread, nullptr, epoll_main, nullptr);
+  create_host_thread(&g_timer_thread, nullptr, timer_main, nullptr);
+  create_host_thread(&g_proc_thread, nullptr, proc_main, nullptr);
 }
 
 void kick_timers() {
