@@ -26,9 +26,10 @@ else
 fi
 dsh() { printf '%s\n' "$1" | adb shell $AS sh; }
 # Ends every guest process on the device (both targets: only the owner sees its own).
+# Repeats until a pass finds none: processes forked while a pass runs are missed by it.
 dkill() {
   adb shell am force-stop $PKG
   for as in "" "run-as $PKG"; do
-    printf '%s\n' 'for p in /proc/[0-9]*; do for t in $p/task/*; do case "$(readlink $t/exe 2>/dev/null)" in */ikernel*|*/libikernel.so) kill -9 ${p#/proc/} 2>/dev/null; break;; esac; done; done' | adb shell $as sh 2>/dev/null || true
+    printf '%s\n' 'i=0; n=1; while [ $n -gt 0 ] && [ $i -lt 20 ]; do n=0; i=$((i+1)); for p in /proc/[0-9]*; do for t in $p/task/*; do case "$(readlink $t/exe 2>/dev/null)" in */ikernel*|*/libikernel.so) kill -9 ${p#/proc/} 2>/dev/null; n=$((n+1)); break;; esac; done; done; done' | adb shell $as sh 2>/dev/null || true
   done
 }
