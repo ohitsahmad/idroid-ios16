@@ -72,9 +72,13 @@ struct Port {
   Msg* tail;
   uint32_t count;
   uint32_t seqno;
-  uint32_t pset;
-  uint32_t members[64];
-  uint32_t nmembers;
+  // Port sets. A port can be a member of several (CFRunLoop puts its wake-up port into
+  // the set of every mode): `sets` lists them, and a set lists its `members`. Both lists
+  // live in the shared arena and grow as needed.
+  uint32_t* sets;
+  uint32_t nsets, cap_sets;
+  uint32_t* members;
+  uint32_t nmembers, cap_members;
   int32_t srights;
   uint32_t mscount;
   uint32_t ns_notify;
@@ -236,6 +240,62 @@ void wake(uint32_t id) {
   post_hook(p, id);
 }
 
+// Lists of port ids in the shared arena (a port's sets, a set's members).
+void list_add(uint32_t*& list, uint32_t& n, uint32_t& cap, uint32_t v) {
+  if (n == cap) {
+    uint32_t grown_cap = cap ? cap * 2 : 4;
+    uint32_t* grown = shm::make<uint32_t>(grown_cap);
+    if (n) memcpy(grown, list, n * sizeof(uint32_t));
+    if (list) shm::free(list);
+    list = grown;
+    cap = grown_cap;
+  }
+  list[n++] = v;
+}
+
+bool list_remove(uint32_t* list, uint32_t& n, uint32_t v) {
+  for (uint32_t i = 0; i < n; ++i)
+    if (list[i] == v) { list[i] = list[--n]; return true; }
+  return false;
+}
+
+void list_free(uint32_t*& list, uint32_t& n, uint32_t& cap) {
+  if (list) shm::free(list);
+  list = nullptr;
+  n = cap = 0;
+}
+
+bool in_set(const Port& p, uint32_t set_id) {
+  for (uint32_t i = 0; i < p.nsets; ++i)
+    if (p.sets[i] == set_id) return true;
+  return false;
+}
+
+// Port `id` leaves every set it is a member of.
+void leave_sets(uint32_t id) {
+  Port& p = g->ports[id];
+  for (uint32_t i = 0; i < p.nsets; ++i) {
+    Port& s = g->ports[p.sets[i]];
+    list_remove(s.members, s.nmembers, id);
+  }
+  list_free(p.sets, p.nsets, p.cap_sets);
+}
+
+// A port set ends: its members are members of it no longer, its slot is free.
+void destroy_set(uint32_t set_id) {
+  Port& s = g->ports[set_id];
+  for (uint32_t i = 0; i < s.nmembers; ++i) {
+    Port& m = g->ports[s.members[i]];
+    list_remove(m.sets, m.nsets, set_id);
+  }
+  list_free(s.members, s.nmembers, s.cap_members);
+  s.alive = false;
+  s.recv_task = -1;
+  s.hook_task = -1;
+  wake(set_id);
+  s.used = false;
+}
+
 void destroy_msg(Msg* m);
 void enqueue(uint32_t port_id, Msg* m);
 
@@ -322,8 +382,8 @@ void enqueue(uint32_t id, Msg* m) {
     destroy_msg(m);
     return;
   }
-  ILOG(kTrap, "  enqueue id %u -> port %u (recv task %d, hook task %d, pset %u, queued %u)", m->id, id,
-       p.recv_task, p.hook_task, p.pset, p.count);
+  ILOG(kTrap, "  enqueue id %u -> port %u (recv task %d, hook task %d, in %u sets, queued %u)", m->id, id,
+       p.recv_task, p.hook_task, p.nsets, p.count);
   if (log_on(Log::kTrap) && m->body && m->body_len) {
     // Readable strings in the message (XPC keys and values, service names).
     char out[4200];
@@ -368,11 +428,11 @@ void enqueue(uint32_t id, Msg* m) {
   ++p.count;
   if (p.count == 64 || p.count == 512) {
     int32_t rp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
-    logf("ikernel: port %u backlog %u (receiver pid %d task %d, hook task %d, pset %u, last id %#x)", id, p.count, rp,
-         p.recv_task, p.hook_task, p.pset, m->id);
+    logf("ikernel: port %u backlog %u (receiver pid %d task %d, hook task %d, in %u sets, last id %#x)", id, p.count, rp,
+         p.recv_task, p.hook_task, p.nsets, m->id);
   }
   wake(id);
-  if (p.pset) wake(p.pset);
+  for (uint32_t i = 0; i < p.nsets; ++i) wake(p.sets[i]);
 }
 
 // The receive right is gone: queued messages are destroyed, names holding send rights
@@ -405,12 +465,7 @@ void kill_port(uint32_t id) {
     uint32_t n = p.pd_notify;
     p.pd_notify = 0;
     if (n != id && g->ports[n].used && g->ports[n].alive) {
-      if (p.pset) {
-        Port& s = g->ports[p.pset];
-        for (uint32_t i = 0; i < s.nmembers; ++i)
-          if (s.members[i] == id) { s.members[i] = s.members[--s.nmembers]; break; }
-        p.pset = 0;
-      }
+      leave_sets(id);
       p.recv_task = -1;
       p.hook_task = -1;
       Msg* m = shm::make<Msg>();
@@ -436,12 +491,7 @@ void kill_port(uint32_t id) {
   }
   p.tail = nullptr;
   p.count = 0;
-  if (p.pset) {
-    Port& s = g->ports[p.pset];
-    for (uint32_t i = 0; i < s.nmembers; ++i)
-      if (s.members[i] == id) { s.members[i] = s.members[--s.nmembers]; break; }
-    p.pset = 0;
-  }
+  leave_sets(id);
   for (int t = 0; t < kMaxTasks; ++t) {
     if (!g->tasks[t].used) continue;
     uint32_t idx = rev(t)[id];
@@ -1066,7 +1116,8 @@ void task_destroy(int t) {
   for (uint32_t i = 0x10; i < kMaxNames; ++i) {
     Entry& e = tbl[i];
     if (!e.used) continue;
-    if (e.recv && e.port != kDead) kill_port(e.port);
+    if (e.pset) destroy_set(e.port);
+    else if (e.recv && e.port != kDead) kill_port(e.port);
     else if (e.send_urefs && e.port != kDead) {
       for (uint32_t k = 0; k < e.send_urefs; ++k) drop_send(e.port);
     }
@@ -1349,9 +1400,7 @@ int port_mod_refs(uint32_t name, uint32_t right, int32_t delta) {
       return 0;
     case 3:  // PORT_SET
       if (delta < 0 && e->pset) {
-        Port& s = g->ports[e->port];
-        for (uint32_t i = 0; i < s.nmembers; ++i) g->ports[s.members[i]].pset = 0;
-        s.used = false;
+        destroy_set(e->port);
         free_name(name);
       }
       return 0;
@@ -1389,6 +1438,8 @@ int port_insert_right(uint32_t name, uint32_t poly, uint32_t disposition) {
   return 4;
 }
 
+// mach_port_insert_member: the port becomes a member of this set too (it stays in the
+// sets it is in already).
 int port_insert_member(uint32_t name, uint32_t pset) {
   shm::Hold h(g->lock);
   Entry* e = entry(name);
@@ -1396,10 +1447,9 @@ int port_insert_member(uint32_t name, uint32_t pset) {
   if (!e || !s || !s->pset || !e->recv) return 15;
   Port& set = g->ports[s->port];
   Port& p = g->ports[e->port];
-  if (p.pset == s->port) return 0;
-  if (set.nmembers >= 64) return 6;
-  set.members[set.nmembers++] = e->port;
-  p.pset = s->port;
+  if (in_set(p, s->port)) return 0;
+  list_add(set.members, set.nmembers, set.cap_members, e->port);
+  list_add(p.sets, p.nsets, p.cap_sets, s->port);
   if (p.head) wake(s->port);
   return 0;
 }
@@ -1408,29 +1458,28 @@ int port_extract_member(uint32_t name, uint32_t pset) {
   shm::Hold h(g->lock);
   Entry* e = entry(name);
   Entry* s = entry(pset);
-  if (!e || !s) return 15;
+  if (!e || !s || !s->pset || !e->recv) return 15;
   Port& set = g->ports[s->port];
-  for (uint32_t i = 0; i < set.nmembers; ++i)
-    if (set.members[i] == e->port) { set.members[i] = set.members[--set.nmembers]; break; }
-  g->ports[e->port].pset = 0;
+  Port& p = g->ports[e->port];
+  if (!list_remove(p.sets, p.nsets, s->port)) return 12;  // KERN_NOT_IN_SET
+  list_remove(set.members, set.nmembers, e->port);
   return 0;
 }
 
+// mach_port_move_member: out of every set it is in, then into `after` (0: into none).
 int port_move_member(uint32_t member, uint32_t after) {
-  if (!after) {
+  {
     shm::Hold h(g->lock);
     Entry* e = entry(member);
-    if (!e) return 15;
-    Port& p = g->ports[e->port];
-    if (p.pset) {
-      Port& set = g->ports[p.pset];
-      for (uint32_t i = 0; i < set.nmembers; ++i)
-        if (set.members[i] == e->port) { set.members[i] = set.members[--set.nmembers]; break; }
-      p.pset = 0;
+    if (!e || !e->recv) return 15;
+    if (after) {
+      Entry* s = entry(after);
+      if (!s || !s->pset) return 15;
     }
-    return 0;
+    if (!after && !g->ports[e->port].nsets) return 12;  // KERN_NOT_IN_SET
+    leave_sets(e->port);
   }
-  return port_insert_member(member, after);
+  return after ? port_insert_member(member, after) : 0;
 }
 
 int port_type(uint32_t name, uint32_t* type) {
@@ -1512,7 +1561,8 @@ int port_get_attributes(uint32_t name, int32_t flavor, uint64_t info, uint64_t c
   switch (flavor) {
     case 1: out[0] = 1024; break;
     case 2:
-      out[0] = static_cast<int32_t>(p.pset); out[1] = static_cast<int32_t>(p.seqno);
+      out[0] = static_cast<int32_t>(p.nsets);  // mps_pset: how many sets contain it
+      out[1] = static_cast<int32_t>(p.seqno);
       out[2] = static_cast<int32_t>(p.mscount); out[3] = 1024; out[4] = static_cast<int32_t>(p.count);
       out[6] = p.srights > 0; out[8] = p.ns_notify != 0; n = 10; break;
     default: break;
