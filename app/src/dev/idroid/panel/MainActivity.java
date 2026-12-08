@@ -1,24 +1,16 @@
 package dev.idroid.panel;
 
 import android.app.Activity;
-import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.KeyEvent;
-import android.view.MotionEvent;
-import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.widget.FrameLayout;
-import android.widget.TextView;
 
 /**
- * The iPhone that runs on this device: boots it (Kernel) and shows its screen, and around
- * it the buttons a phone has on its sides. The Android volume keys are the phone's volume
- * keys.
+ * The iPhone that runs on this device: boots it (Kernel) and shows its screen, on the whole
+ * of this one's. The Android volume keys are the phone's volume keys; there is no side
+ * button (iOS is set not to lock, scripts/prepare-data.sh).
  */
 public final class MainActivity extends Activity {
     private PanelLink link;
@@ -28,56 +20,17 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        getWindow().getAttributes().layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        // The whole screen, under the system bars (hidden, onWindowFocusChanged) and around
+        // a camera cutout, as the phone's own panel goes around its.
+        WindowManager.LayoutParams attrs = getWindow().getAttributes();
+        attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        getWindow().setAttributes(attrs);
+        if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.BLACK);
         panel = new PanelView(this);
-        root.addView(panel, new FrameLayout.LayoutParams(-1, -1));
         link = new PanelLink(panel);
         panel.setLink(link);
-
-        // The side button, on the right edge where the phone has it; volume on the left.
-        root.addView(button("", PanelLink.USAGE_POWER), edge(Gravity.END | Gravity.TOP, 0.22f));
-        root.addView(button("+", PanelLink.USAGE_VOLUME_UP), edge(Gravity.START | Gravity.TOP, 0.20f));
-        root.addView(button("−", PanelLink.USAGE_VOLUME_DOWN), edge(Gravity.START | Gravity.TOP, 0.29f));
-        setContentView(root);
-    }
-
-    private int dp(float v) {
-        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
-    }
-
-    private FrameLayout.LayoutParams edge(int gravity, float fromTop) {
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(30), dp(64), gravity);
-        lp.topMargin = (int) (getResources().getDisplayMetrics().heightPixels * fromTop);
-        return lp;
-    }
-
-    /** A hardware button: down while pressed, as the real one is. */
-    private View button(String label, final int usage) {
-        TextView b = new TextView(this);
-        b.setText(label);
-        b.setTextColor(Color.LTGRAY);
-        b.setGravity(Gravity.CENTER);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFF3A3A3C);
-        bg.setCornerRadius(dp(8));
-        b.setBackground(bg);
-        b.setOnTouchListener((v, e) -> {
-            int a = e.getActionMasked();
-            if (a == MotionEvent.ACTION_DOWN) {
-                v.setAlpha(0.6f);
-                link.key(usage, true);
-            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-                v.setAlpha(1f);
-                link.key(usage, false);
-            }
-            return true;
-        });
-        return b;
+        setContentView(panel);
     }
 
     @Override

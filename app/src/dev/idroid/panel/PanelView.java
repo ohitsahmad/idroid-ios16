@@ -15,10 +15,11 @@ import android.view.SurfaceView;
 import java.nio.ByteBuffer;
 
 /**
- * The phone's front: the panel showing what iOS presents, inside a bezel. Touches on the
- * panel go to the digitizer; a touch that starts on the bezel enters the panel at its
- * edge, as a finger sliding in over the rim of the glass does (how iOS tells edge swipes
- * such as the one that goes Home).
+ * The phone's front: the panel showing what iOS presents, as large as this screen takes it
+ * (the whole screen where the two have the same shape). Touches go to the digitizer; one
+ * beside the panel, where the shapes differ, enters it at its edge, and a finger coming in
+ * over the rim of this screen is at the panel's edge (how iOS tells edge swipes such as
+ * the one that goes Home). If iOS turns the panel off, a touch is the side button.
  *
  * While iOS is not there the panel shows the boot animation instead. It starts when the
  * link has been down for a moment (so not when the app comes back to a running system),
@@ -40,13 +41,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private final Object lock = new Object();
     private Bitmap frame;              // guarded by lock
     private boolean surfaceReady;      // guarded by lock
-    private boolean panelOn = true;
+    private volatile boolean panelOn = true;
     private boolean connected;
     private final RectF screen = new RectF();
     private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint bezelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int[] pointerOfFinger = new int[MAX_FINGERS];
+    private boolean waking;            // main thread: the touch under way is the side button
     private volatile String status = "Starting iOS", statusDetail = "";
     private PanelLink link;
 
@@ -66,7 +67,6 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         getHolder().addCallback(this);
         textPaint.setColor(Color.LTGRAY);
         textPaint.setTextAlign(Paint.Align.CENTER);
-        bezelPaint.setColor(0xFF1C1C1E);
         java.util.Arrays.fill(pointerOfFinger, -1);
     }
 
@@ -106,15 +106,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
-    /** The panel's rectangle: as large as fits with a bezel around it. */
+    /** The panel's rectangle: as large as fits, in the middle. */
     private void layoutScreen(int width, int height) {
         float aspect = DEFAULT_ASPECT;
         synchronized (lock) {
             if (frame != null) aspect = (float) frame.getWidth() / frame.getHeight();
         }
-        float bezel = Math.max(width, height) * 0.035f;
-        float availW = width - 2 * bezel, availH = height - 2 * bezel;
-        float w = Math.min(availW, availH * aspect), h = w / aspect;
+        float w = Math.min(width, height * aspect), h = w / aspect;
         float left = (width - w) / 2, top = (height - h) / 2;
         synchronized (lock) {
             screen.set(left, top, left + w, top + h);
@@ -128,15 +126,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             if (c == null) return;
             try {
                 c.drawColor(Color.BLACK);
-                float r = screen.width() * 0.11f;
-                RectF body = new RectF(screen);
-                body.inset(-screen.width() * 0.03f, -screen.width() * 0.03f);
-                c.drawRoundRect(body, r, r, bezelPaint);
                 c.save();
-                android.graphics.Path clip = new android.graphics.Path();
-                clip.addRoundRect(screen, r * 0.8f, r * 0.8f, android.graphics.Path.Direction.CW);
-                c.clipPath(clip);
-                c.drawColor(Color.BLACK);
+                c.clipRect(screen);
                 long now = SystemClock.uptimeMillis();
                 float splash = splashOpacity(now);
                 if (frame != null && panelOn && connected && splash < 1) c.drawBitmap(frame, null, screen, bitmapPaint);
@@ -227,10 +218,6 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (!isConnected) post(this::keepMoving);
     }
 
-    boolean isPanelOn() {
-        return panelOn;
-    }
-
     // ---- touches ----
 
     private int fingerOf(int pointerId, boolean assign) {
@@ -264,6 +251,19 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                     splashFade = SystemClock.uptimeMillis();
                 return true;
             }
+        }
+        // A dark panel (a phone left with its lock screen): the touch that finds it so is the
+        // side button, held for as long as the finger is down, and iOS sees no touch of it.
+        if (action == MotionEvent.ACTION_DOWN && !panelOn) {
+            waking = true;
+            link.key(PanelLink.USAGE_POWER, true);
+        }
+        if (waking) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                waking = false;
+                link.key(PanelLink.USAGE_POWER, false);
+            }
+            return true;
         }
         switch (action) {
             case MotionEvent.ACTION_DOWN:

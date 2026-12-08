@@ -73,16 +73,19 @@ hundreds) with `device_config`; that setting is the device's and stays.
 
 Opening the app boots iOS. The first boot of a new Data volume is the phone's first boot
 after a restore, and takes a long time at the Apple logo with a progress bar. Later boots
-take under a minute. iOS turns the screen off after a few seconds without a touch: the
-side button, on the right edge, wakes it, and a swipe up from the bottom bezel unlocks.
+take under a minute and end at the Home Screen: there is no lock screen (the Android
+device has its own), the screen stays on, and the side button does not lock.
 iOS keeps running while the app is in the background; force-stopping the app ends it.
 
 ## The app
 
-`app/` (package `dev.idroid.panel`, plain Java, built without Gradle) shows the panel
-inside a bezel, the side button on the right edge and the volume buttons on the left;
-the Android volume keys are the phone's. Touches that start on the bezel enter the panel
-at its edge, which is how iOS recognizes edge swipes.
+`app/` (package `dev.idroid.panel`, plain Java, built without Gradle) shows the panel on
+the whole screen, under Android's hidden system bars and around a camera cutout; where
+the screen's shape is not the panel's, the panel is as large as fits. There are no
+buttons on it: the Android volume keys are the phone's, and with no lock screen the side
+button has nothing to do (should iOS turn the panel off, a touch presses it). Swipes from
+the screen's edges reach iOS as its own edge swipes (Home, Control Center); Android shows
+its bars over the picture for a moment when one starts there.
 
 While iOS has no picture to show, the panel shows the project's own: an Android robot
 with an apple on its belly, iOS inside Android. `BootAnimation.java` animates it (the
@@ -125,7 +128,7 @@ for the development machine:
 
 ```sh
 adb forward tcp:27042 tcp:27042
-tools/panel.py wake swipe 0.5 0.995 0.5 0.3 shot home.png
+tools/panel.py swipe 0.5 0.995 0.5 0.3 shot home.png
 ```
 
 It serves one client at a time: send the app to the background first.
@@ -134,7 +137,9 @@ It serves one client at a time: send the app to the background first.
 leaves on a device: directories of the Data volume, the persona manifest, a finished
 Setup Assistant, and the disk, a sparse image that the firmware's own `newfs_apfs`
 formats as the APFS container. The image is what `/dev/disk0s1` reads as (the boot-time
-`fsck` checks it); the files themselves live in the root directory.
+`fsck` checks it); the files themselves live in the root directory. It also switches the
+lock screen off (SpringBoard's `SBDontLockEver`, as a managed preference of the user);
+with `IDROID_LOCKSCREEN=1` in the environment the phone keeps it.
 
 ## Layout
 

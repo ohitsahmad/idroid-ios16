@@ -35,3 +35,18 @@ B=$(mktemp)
 python3 -c "import plistlib,sys,datetime; sys.stdout.buffer.write(plistlib.dumps({'SetupDone':True,'SetupFinishedAllSteps':True,'SetupState':'SetupUsingAssistant','SetupVersion':11,'ForceNoBuddy':True,'SetupLastExit':datetime.datetime(2026,12,1),'setupMigratorVersion':13,'HSA2UpgradeMiniBuddy3Ran':True,'PaymentMiniBuddy4Ran':True,'Language':'en-US','Locale':'en_US'},fmt=plistlib.FMT_BINARY))" > "$B"
 dpush "$B" $V/mobile/Library/Preferences/com.apple.purplebuddy.plist
 rm -f "$B"
+# No lock screen: the phone is a window on an Android device, which has its own. With
+# SpringBoard's SBDontLockEver the boot ends at the Home Screen, the screen stays on (no
+# auto-lock) and the side button does not lock. Set as a managed preference of the user
+# (what a configuration profile would leave), not in com.apple.springboard.plist, which
+# SpringBoard rewrites. IDROID_LOCKSCREEN=1 leaves the phone as it comes, with one.
+M="$V/Managed Preferences/mobile"
+if [ -n "$IDROID_LOCKSCREEN" ]; then
+  dsh "rm -f '$M/com.apple.springboard.plist'"
+else
+  L=$(mktemp)
+  python3 -c "import plistlib,sys; sys.stdout.buffer.write(plistlib.dumps({'SBDontLockEver':True},fmt=plistlib.FMT_BINARY))" > "$L"
+  dsh "mkdir -p '$M'"
+  dpush "$L" "$M/com.apple.springboard.plist"
+  rm -f "$L"
+fi

@@ -10,7 +10,7 @@
 # a new Data volume; the staged copy is not needed afterwards. The first boot of that
 # volume is slow (data migration and the installation of the system apps: about ten minutes
 # in the app, at the Apple logo with a progress bar); later boots take under a minute to
-# the lock screen. ANDROID_SERIAL selects the device.
+# the Home Screen. ANDROID_SERIAL selects the device.
 set -e
 cd "$(dirname "$0")/.."
 IDROID_TARGET=app
@@ -45,5 +45,5 @@ dsh "mkdir -p $D/root/System/Library/Caches/idroid"
 dpush build/registry.bin $D/root/System/Library/Caches/idroid/registry.bin
 scripts/prepare-data.sh >/dev/null
 adb shell am start -n $PKG/.MainActivity >/dev/null
-echo "The app is open and iOS is booting in it. Side button (right edge) wakes the screen, swipe up"
-echo "from the bottom bezel unlocks. Log: adb shell run-as $PKG cat files/ikernel.log"
+echo "The app is open and iOS is booting in it, up to the Home Screen (there is no lock screen)."
+echo "Log: adb shell run-as $PKG cat files/ikernel.log"
