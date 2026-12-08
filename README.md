@@ -1,0 +1,174 @@
+# iDroid
+
+iDroid runs the user space of an unmodified iOS firmware on Android: launchd, about two
+hundred daemons, backboardd and SpringBoard, up to the Home Screen. The firmware's code
+runs natively on the Android device's arm64 CPU, inside an ordinary app, without root.
+There is no CPU emulation and no hypervisor: a small program, `ikernel`, stands in for
+the XNU kernel.
+
+**Work in progress.** iDroid contains no Apple software. You supply the firmware yourself.
+
+## How it works
+
+- **`ikernel` plays XNU.** It maps the firmware's dyld shared cache, dyld and the
+  program, and enters them. Every `svc #0x80` the guest makes is trapped by a seccomp
+  filter keyed on the instruction's address and answered by `ikernel`: BSD system calls,
+  Mach traps, Mach IPC (ports, rights, messages, MIG requests to kernel objects),
+  kqueue/kevent, the pthread workqueue, IOKit.
+- **Each iOS process is a Linux process**, made by `fork`. The kernel state they share
+  (ports, messages, the process table) lives in one shared memory arena.
+- **The shared cache is prepared once, offline** (`fw/cache_apply.py`): rebased at slide
+  0, with the thread-pointer reads rewritten. arm64e code runs with the
+  pointer-authentication keys switched off, so signed pointers are plain pointers.
+- **The hardware is described, not emulated.** The IOKit registry is built from the
+  phone's own device tree (`tools/gen_registry.py`). The display is a framebuffer service
+  that Core Animation's software renderer draws into; touch and the buttons are HID event
+  services.
+- **The Android app is the phone.** It carries `ikernel` as a native library, keeps the
+  firmware in its data directory, boots launchd when opened, and shows the screen. Every
+  iOS process is a child of the app's process, with its uid, inside its sandbox.
+
+## Requirements
+
+- An arm64 Android device or emulator with Armv8.3 (LSE, RCpc, JSCVT, PAuth), Linux 5.13
+  or later, 8 GB of memory and 50 GB of free storage, reachable with `adb`.
+- A Mac with Xcode (the iOS SDK builds the guest test programs), the Android SDK
+  (platform 33, build-tools) and NDK 29, CMake and Ninja, a JDK,
+  [`ipsw`](https://github.com/blacktop/ipsw) and [`uv`](https://github.com/astral-sh/uv).
+  The scripts find the SDK in `ANDROID_HOME` and the NDK in `ANDROID_NDK`, and talk to
+  the device named by `ANDROID_SERIAL` (default `emulator-5554`).
+- The firmware: the IPSW of iOS 27.2.1 (24B156) for iPhone14,7. It is Apple's; getting
+  it and complying with its license is up to you.
+
+## Getting started
+
+Preparing the firmware is the part that is not scripted yet. The scripts expect, under
+`work/` (git-ignored):
+
+| Path | What |
+| --- | --- |
+| `work/fw/24B156-iPhone14,7/…/dyld_shared_cache_arm64e*` | the shared cache as it is in the IPSW (for symbols) |
+| `work/cache/24B156/` | the prepared cache: `uv run fw/cache_apply.py CACHE_DIR work/cache/24B156` |
+| `work/fw/dt/d27ap.dtree` | the phone's device tree |
+| `work/rootfs/` | the root file system, unpacked |
+
+and on the device, in `/data/local/tmp/idroid/root`, that root file system with the
+prepared cache in `private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld`
+(`System/Cryptexes/OS` links there) and the firmware's `usr/lib/dyld`.
+
+Then:
+
+```sh
+scripts/build.sh            # ikernel            -> build/android/ikernel
+scripts/build-apk.sh        # the Android app    -> build/apk/idroid.apk
+scripts/demo.sh             # installs the app and the firmware, and opens it
+scripts/demo.sh stop
+```
+
+The first `demo.sh` puts the firmware into the app: the System volume is copied from the
+staged root (the app is debuggable, so `run-as` can write its data directory), and a new
+Data volume is made from the firmware image's `/private/var`. It also raises Android's
+limit on an app's child processes ("phantom processes": 32 by default, a boot has
+hundreds) with `device_config`; that setting is the device's and stays.
+
+Opening the app boots iOS. The first boot of a new Data volume is the phone's first boot
+after a restore, and takes a long time at the Apple logo with a progress bar. Later boots
+take under a minute. iOS turns the screen off after a few seconds without a touch: the
+side button, on the right edge, wakes it, and a swipe up from the bottom bezel unlocks.
+iOS keeps running while the app is in the background; force-stopping the app ends it.
+
+## The app
+
+`app/` (package `dev.idroid.panel`, plain Java, built without Gradle) shows the panel
+inside a bezel, the side button on the right edge and the volume buttons on the left;
+the Android volume keys are the phone's. Touches that start on the bezel enter the panel
+at its edge, which is how iOS recognizes edge swipes.
+
+While iOS has no picture to show, the panel shows the project's own: an Android robot
+with an apple on its belly, iOS inside Android. `BootAnimation.java` animates it (the
+robot tips its head open like a lid, the apple hops in), but the animation is switched
+off for now (`PanelView.ANIMATE`), because redrawing the screen sixty times a second
+takes the processors iOS is booting on. The launcher icon is the same picture;
+`tools/gen_logo.py` writes its vectors and `assets/idroid-logo.svg`.
+
+iOS's log: `adb shell run-as dev.idroid.panel cat files/ikernel.log`.
+
+## Development
+
+```sh
+scripts/build-guest.sh      # tests/guest -> build/guest (needs the iOS SDK)
+scripts/run.sh --log missing /usr/local/bin/foundation   # one guest program under ikernel
+scripts/test-guest.sh       # every self-checking test, guest and host side
+scripts/boot.sh [options]   # boots iOS as adb's shell user, outside the app
+scripts/sym.sh 0x18053efd8  # guest address -> symbol in the firmware's cache
+```
+
+`scripts/boot.sh` runs the same system from `/data/local/tmp/idroid` as the shell user,
+where logs are within reach and any `ikernel` option can be given:
+
+| Option | |
+| --- | --- |
+| `--log trap,missing,load,vm,path,enter,caller` | what to trace: every trap, unimplemented calls, images, memory, paths, trap entries, callers' stacks |
+| `--only PROG,…` | trace only these programs |
+| `--guest-env K=V` | adds to the environment of the traced programs (`OS_ACTIVITY_DT_MODE=1` sends os_log to stderr) |
+| `--probe ADDR[:HITS[:REG:OFF]]`, `--poke ADDR=INSN` | log registers at a guest address; patch an instruction |
+| `--panel-port N` | the panel link's port (0: none) |
+
+Inside the app the same options go, one per line, into `files/ikernel.args`; a guest
+program named in `files/ikernel.run` runs instead of launchd.
+
+**The panel link** (`kernel/hostlink.h`) is how the screen leaves `ikernel`: a TCP socket
+on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames
+(when the picture changes, at most 30 a second) and the panel's power state go out;
+touches and button changes come in. The app is one client; `tools/panel.py` is another,
+for the development machine:
+
+```sh
+adb forward tcp:27042 tcp:27042
+tools/panel.py wake swipe 0.5 0.995 0.5 0.3 shot home.png
+```
+
+It serves one client at a time: send the app to the background first.
+
+`scripts/prepare-data.sh` (run by `run.sh`, `boot.sh` and `demo.sh`) makes what a restore
+leaves on a device: directories of the Data volume, the persona manifest, a finished
+Setup Assistant, and the disk, a sparse image that the firmware's own `newfs_apfs`
+formats as the APFS container. The image is what `/dev/disk0s1` reads as (the boot-time
+`fsck` checks it); the files themselves live in the root directory.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `kernel/` | `ikernel` (C++20, static, Android arm64) |
+| `kernel/entry.S`, `signals.cpp` | entering guest code; the signal path (x18 and TPIDR_EL0 switching) |
+| `kernel/loader.cpp`, `commpage.cpp` | shared cache, dyld, executable, initial stack, commpages |
+| `kernel/trap.cpp`, `bsd*.cpp`, `mach.cpp` | trap dispatch; BSD calls, sysctl, proc_info; Mach traps |
+| `kernel/ipc.cpp`, `mig.cpp` | ports, rights, messages, port sets, timers; MIG routines of kernel objects |
+| `kernel/threads.cpp`, `kevent.cpp` | pthreads, the workqueue, semaphores; kqueue, kevent, workloops |
+| `kernel/proc.cpp`, `shm.cpp`, `vm.cpp`, `memobj.cpp` | processes; the shared arena and its locks; the guest address space; memory entries |
+| `kernel/iokit.cpp`, `iosurface.cpp`, `hostlink.cpp` | IOKit registry and user clients (framebuffer, HID, keybag); IOSurface; the panel link |
+| `kernel/gen/` | trap and MIG routine names, generated from XNU's tables (`tools/gen_*_names.py`) |
+| `fw/` | firmware tools: `cache_apply.py` (prepares the shared cache), `isa_census.py` |
+| `tools/` | `gen_registry.py` (device tree to IOKit registry), `panel.py` (panel link client), `gen_logo.py` |
+| `app/` | the Android app |
+| `scripts/` | build, run, boot, demo, tests; `device.sh` says where iOS lives on the device (`IDROID_TARGET=shell` or `app`) |
+| `tests/guest/` | test programs that run as iOS processes (built with the iOS SDK, arm64e) |
+| `tests/host/` | tests of `ikernel`'s own parts, run on the device |
+| `spikes/p0probe.c` | checks what a host allows (seccomp traps, PAuth keys, …) |
+| `work/` (ignored) | firmware, root file system, prepared cache, Apple's open sources |
+
+## Legal
+
+iDroid is an independent project, not affiliated with or endorsed by Apple or Google.
+iOS and iPhone are trademarks of Apple Inc.; Android is a trademark of Google LLC.
+
+This repository contains no firmware and no code of Apple's. `kernel/gen/` holds names
+of system calls and MIG routines taken from the tables in Apple's open-source XNU.
+
+The Android robot in the app's icon and boot picture is reproduced or modified from work
+created and shared by Google and used according to terms described in the
+[Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/).
+The apple is the project's own drawing.
+
+No license has been chosen for this repository yet.

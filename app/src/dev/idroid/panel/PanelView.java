@@ -1,0 +1,310 @@
+package dev.idroid.panel;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.os.SystemClock;
+import android.view.Choreographer;
+import android.view.MotionEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+
+import java.nio.ByteBuffer;
+
+/**
+ * The phone's front: the panel showing what iOS presents, inside a bezel. Touches on the
+ * panel go to the digitizer; a touch that starts on the bezel enters the panel at its
+ * edge, as a finger sliding in over the rim of the glass does (how iOS tells edge swipes
+ * such as the one that goes Home).
+ *
+ * While iOS is not there the panel shows the boot animation instead. It starts when the
+ * link has been down for a moment (so not when the app comes back to a running system),
+ * plays to its end even if iOS arrives sooner (a touch cuts it short) and then fades into
+ * the picture.
+ */
+final class PanelView extends SurfaceView implements SurfaceHolder.Callback, PanelLink.Listener {
+    /** The panel's shape until the first frame says otherwise (iPhone14,7). */
+    private static final float DEFAULT_ASPECT = 1170f / 2532f;
+    private static final int MAX_FINGERS = 5;
+    private static final long SPLASH_AFTER_MS = 300, SPLASH_FADE_MS = 500;
+    /**
+     * Off for now: moving, the animation redraws the panel sixty times a second, and
+     * drawing, composing (and mirroring) the screen takes the processors iOS is booting on.
+     * Until then the panel shows the animation's last picture, still, while iOS is not there.
+     */
+    private static final boolean ANIMATE = false;
+
+    private final Object lock = new Object();
+    private Bitmap frame;              // guarded by lock
+    private boolean surfaceReady;      // guarded by lock
+    private boolean panelOn = true;
+    private boolean connected;
+    private final RectF screen = new RectF();
+    private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bezelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final int[] pointerOfFinger = new int[MAX_FINGERS];
+    private volatile String status = "Starting iOS", statusDetail = "";
+    private PanelLink link;
+
+    private final BootAnimation animation = new BootAnimation();
+    private long downSince = SystemClock.uptimeMillis();  // guarded by lock; when the link was last seen down
+    private long splashStart;          // guarded by lock; when the animation began, 0 while it is not shown
+    private long splashFade;           // guarded by lock; when it began to fade into the picture, or 0
+    private boolean ticking;           // main thread: a frame callback is pending
+    private final Choreographer.FrameCallback tick = nanos -> {
+        ticking = false;
+        draw();
+        keepMoving();
+    };
+
+    PanelView(Context context) {
+        super(context);
+        getHolder().addCallback(this);
+        textPaint.setColor(Color.LTGRAY);
+        textPaint.setTextAlign(Paint.Align.CENTER);
+        bezelPaint.setColor(0xFF1C1C1E);
+        java.util.Arrays.fill(pointerOfFinger, -1);
+    }
+
+    /** What the screen says while there is no picture. */
+    void setStatus(String line, String detail) {
+        status = line;
+        statusDetail = detail;
+        draw();
+    }
+
+    void setLink(PanelLink link) {
+        this.link = link;
+    }
+
+    // ---- drawing ----
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        synchronized (lock) {
+            surfaceReady = true;
+            downSince = SystemClock.uptimeMillis();  // nobody saw how long it has been down
+        }
+        draw();
+        keepMoving();
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        layoutScreen(width, height);
+        draw();
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        synchronized (lock) {
+            surfaceReady = false;
+        }
+    }
+
+    /** The panel's rectangle: as large as fits with a bezel around it. */
+    private void layoutScreen(int width, int height) {
+        float aspect = DEFAULT_ASPECT;
+        synchronized (lock) {
+            if (frame != null) aspect = (float) frame.getWidth() / frame.getHeight();
+        }
+        float bezel = Math.max(width, height) * 0.035f;
+        float availW = width - 2 * bezel, availH = height - 2 * bezel;
+        float w = Math.min(availW, availH * aspect), h = w / aspect;
+        float left = (width - w) / 2, top = (height - h) / 2;
+        synchronized (lock) {
+            screen.set(left, top, left + w, top + h);
+        }
+    }
+
+    private void draw() {
+        synchronized (lock) {
+            if (!surfaceReady) return;
+            Canvas c = getHolder().lockHardwareCanvas();
+            if (c == null) return;
+            try {
+                c.drawColor(Color.BLACK);
+                float r = screen.width() * 0.11f;
+                RectF body = new RectF(screen);
+                body.inset(-screen.width() * 0.03f, -screen.width() * 0.03f);
+                c.drawRoundRect(body, r, r, bezelPaint);
+                c.save();
+                android.graphics.Path clip = new android.graphics.Path();
+                clip.addRoundRect(screen, r * 0.8f, r * 0.8f, android.graphics.Path.Direction.CW);
+                c.clipPath(clip);
+                c.drawColor(Color.BLACK);
+                long now = SystemClock.uptimeMillis();
+                float splash = splashOpacity(now);
+                if (frame != null && panelOn && connected && splash < 1) c.drawBitmap(frame, null, screen, bitmapPaint);
+                if (splash > 0) drawSplash(c, ANIMATE ? (now - splashStart) / 1000f : BootAnimation.INTRO + 1, splash);
+                c.restore();
+            } finally {
+                getHolder().unlockCanvasAndPost(c);
+            }
+        }
+    }
+
+    /** Keeps the picture moving for as long as the animation is, or may soon be, on it. */
+    private void keepMoving() {
+        boolean moving;
+        synchronized (lock) {
+            moving = ANIMATE && surfaceReady && (!connected || splashStart != 0);
+        }
+        if (moving && !ticking) {
+            ticking = true;
+            Choreographer.getInstance().postFrameCallback(tick);
+        }
+    }
+
+    /** How much of the animation shows at `now`, from 0 (none, the picture) to 1. Holds lock. */
+    private float splashOpacity(long now) {
+        if (!ANIMATE) return connected ? 0 : 1;
+        if (!connected) {
+            splashFade = 0;
+            if (splashStart == 0 && now - downSince >= SPLASH_AFTER_MS) splashStart = now;
+        } else if (splashStart != 0) {
+            if (splashFade == 0 && frame != null && now - splashStart >= (long) (BootAnimation.INTRO * 1000))
+                splashFade = now;
+            if (splashFade != 0 && now - splashFade >= SPLASH_FADE_MS) splashStart = splashFade = 0;
+        }
+        if (splashStart == 0) return 0;
+        return splashFade == 0 ? 1 : 1 - (float) (now - splashFade) / SPLASH_FADE_MS;
+    }
+
+    /** The animation `t` seconds in, over the panel; under it, once its story is told, the status. */
+    private void drawSplash(Canvas c, float t, float opacity) {
+        int saved = opacity < 1 ? c.saveLayerAlpha(screen, (int) (255 * opacity)) : c.save();
+        c.drawColor(Color.BLACK);
+        float unit = screen.width() * 0.44f / BootAnimation.WIDTH;
+        float cy = screen.centerY() - (BootAnimation.TOP + BootAnimation.BOTTOM) / 2 * unit;
+        animation.draw(c, screen.centerX(), cy, unit, t);
+        float told = Math.max(0, Math.min(1, (t - BootAnimation.INTRO + 0.6f) / 0.6f));
+        if (told > 0) {
+            float y = cy + BootAnimation.BOTTOM * unit + screen.width() * 0.14f;
+            textPaint.setAlpha((int) (200 * told));
+            textPaint.setTextSize(screen.width() * 0.045f);
+            c.drawText(status, screen.centerX(), y, textPaint);
+            textPaint.setTextSize(screen.width() * 0.03f);
+            c.drawText(statusDetail, screen.centerX(), y + screen.width() * 0.07f, textPaint);
+        }
+        c.restoreToCount(saved);
+    }
+
+    // ---- the link (its reader thread) ----
+
+    @Override
+    public void onFrame(int width, int height, ByteBuffer pixels) {
+        boolean resized = false;
+        synchronized (lock) {
+            if (frame == null || frame.getWidth() != width || frame.getHeight() != height) {
+                frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                resized = true;
+            }
+            frame.copyPixelsFromBuffer(pixels);
+        }
+        if (resized) layoutScreen(getWidth(), getHeight());
+        draw();
+    }
+
+    @Override
+    public void onPower(boolean on) {
+        panelOn = on;
+        draw();
+    }
+
+    @Override
+    public void onConnection(boolean isConnected) {
+        synchronized (lock) {
+            connected = isConnected;
+            if (!isConnected) downSince = SystemClock.uptimeMillis();
+        }
+        if (!isConnected) java.util.Arrays.fill(pointerOfFinger, -1);
+        draw();
+        if (!isConnected) post(this::keepMoving);
+    }
+
+    boolean isPanelOn() {
+        return panelOn;
+    }
+
+    // ---- touches ----
+
+    private int fingerOf(int pointerId, boolean assign) {
+        for (int f = 0; f < MAX_FINGERS; ++f)
+            if (pointerOfFinger[f] == pointerId) return f;
+        if (assign)
+            for (int f = 0; f < MAX_FINGERS; ++f)
+                if (pointerOfFinger[f] < 0) {
+                    pointerOfFinger[f] = pointerId;
+                    return f;
+                }
+        return -1;
+    }
+
+    private void send(int finger, int phase, float px, float py) {
+        float x, y;
+        synchronized (lock) {
+            x = (px - screen.left) / screen.width();
+            y = (py - screen.top) / screen.height();
+        }
+        link.touch(finger, phase, Math.max(0f, Math.min(1f, x)), Math.max(0f, Math.min(1f, y)));
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        if (link == null) return false;
+        int action = e.getActionMasked();
+        synchronized (lock) {
+            if (splashStart != 0) {  // the animation covers the panel: iOS gets no touch it cannot show; one ends it
+                if (connected && frame != null && splashFade == 0 && action == MotionEvent.ACTION_DOWN)
+                    splashFade = SystemClock.uptimeMillis();
+                return true;
+            }
+        }
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                int i = e.getActionIndex();
+                int f = fingerOf(e.getPointerId(i), true);
+                if (f >= 0) send(f, PanelLink.DOWN, e.getX(i), e.getY(i));
+                break;
+            }
+            case MotionEvent.ACTION_MOVE:
+                for (int i = 0; i < e.getPointerCount(); ++i) {
+                    int f = fingerOf(e.getPointerId(i), false);
+                    if (f < 0) continue;
+                    // Every sample the system batched, so fast swipes keep their shape.
+                    for (int h = 0; h < e.getHistorySize(); ++h)
+                        send(f, PanelLink.MOVE, e.getHistoricalX(i, h), e.getHistoricalY(i, h));
+                    send(f, PanelLink.MOVE, e.getX(i), e.getY(i));
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP: {
+                int i = e.getActionIndex();
+                int f = fingerOf(e.getPointerId(i), false);
+                if (f >= 0) {
+                    send(f, PanelLink.UP, e.getX(i), e.getY(i));
+                    pointerOfFinger[f] = -1;
+                }
+                break;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                for (int i = 0; i < e.getPointerCount(); ++i) {
+                    int f = fingerOf(e.getPointerId(i), false);
+                    if (f >= 0) {
+                        send(f, PanelLink.UP, e.getX(i), e.getY(i));
+                        pointerOfFinger[f] = -1;
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+        return true;
+    }
+}
