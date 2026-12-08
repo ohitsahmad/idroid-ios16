@@ -1,5 +1,8 @@
 #include "iosurface.h"
 
+#include <mutex>
+#include <new>
+
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -47,12 +50,13 @@ struct Table {
 
 Table* g;
 
-// This process's mappings.
+// This process's mappings (g_local_lock: its threads make and drop them at the same time).
 struct Local {
   uint32_t id;
   uint64_t addr, len;
   int refs;
 };
+std::mutex g_local_lock;
 std::vector<Local> g_local;
 
 void file_of(uint32_t id, char* out, size_t cap) {
@@ -65,10 +69,12 @@ Surface* find(uint32_t id) {
   return nullptr;
 }
 
-Local* local(uint32_t id) {
+// This process's mapping of surface id, as it is now.
+bool local(uint32_t id, Local* out) {
+  std::lock_guard<std::mutex> hold(g_local_lock);
   for (auto& l : g_local)
-    if (l.id == id) return &l;
-  return nullptr;
+    if (l.id == id) { *out = l; return true; }
+  return false;
 }
 
 uint64_t align(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
@@ -120,8 +126,10 @@ bool layout(Props& p) {
 }
 
 // Maps surface id here (or adds a reference to its mapping).
-Local* attach(uint32_t id, uint64_t alloc_size, bool create) {
-  if (Local* l = local(id)) { l->refs++; return l; }
+bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out) {
+  std::lock_guard<std::mutex> hold(g_local_lock);
+  for (auto& l : g_local)
+    if (l.id == id) { l.refs++; *out = l; return true; }
   char f[path::kMax + 64];
   uint64_t len = kStatePage + alloc_size;
   if (create) {
@@ -133,7 +141,7 @@ Local* attach(uint32_t id, uint64_t alloc_size, bool create) {
   if (fd < 0 || (create && ftruncate(fd, static_cast<off_t>(len)) != 0)) {
     logf("ikernel: IOSurface %u: %s: %s", id, f, strerror(errno));
     if (fd >= 0) close(fd);
-    return nullptr;
+    return false;
   }
   uint64_t addr = vm::allocate(len, vm::kHeapRangeLo);
   void* r = addr ? mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0)
@@ -141,13 +149,15 @@ Local* attach(uint32_t id, uint64_t alloc_size, bool create) {
   close(fd);
   if (r == MAP_FAILED) {
     if (addr) vm::release(addr, len);
-    return nullptr;
+    return false;
   }
   g_local.push_back({id, addr, len, 1});
-  return &g_local.back();
+  *out = g_local.back();
+  return true;
 }
 
 void detach(uint32_t id) {
+  std::lock_guard<std::mutex> hold(g_local_lock);
   for (size_t i = 0; i < g_local.size(); ++i) {
     if (g_local[i].id != id) continue;
     if (--g_local[i].refs > 0) return;
@@ -223,9 +233,9 @@ int32_t lookup(uint32_t id, std::vector<uint8_t>& out) {
     s->refs++;
     p = s->p;
   }
-  Local* l = attach(id, p.alloc_size, false);
-  if (!l) { drop_global(id); return kIOReturnNoMemory; }
-  reply(p, id, *l, out);
+  Local l;
+  if (!attach(id, p.alloc_size, false, &l)) { drop_global(id); return kIOReturnNoMemory; }
+  reply(p, id, l, out);
   return 0;
 }
 
@@ -236,7 +246,15 @@ void init() {
   g->next_id = 1;
 }
 
-void reset() { g_local.clear(); }
+void reset() {
+  new (&g_local_lock) std::mutex();
+  g_local.clear();
+}
+
+void reset_after_fork() {
+  // Held, perhaps, by a thread of the parent's that is not here.
+  new (&g_local_lock) std::mutex();
+}
 
 int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::string& struct_in,
                const Props* props, std::vector<uint64_t>& out, std::vector<uint8_t>& struct_out) {
@@ -256,16 +274,16 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
           }
       }
       if (!id) return kIOReturnNoMemory;
-      Local* l = attach(id, p.alloc_size, true);
-      if (!l) { drop_global(id); return kIOReturnNoMemory; }
+      Local l;
+      if (!attach(id, p.alloc_size, true, &l)) { drop_global(id); return kIOReturnNoMemory; }
       uint64_t rid = 0x100001000ull + id;
-      memcpy(reinterpret_cast<void*>(l->addr + kStRegistryId), &rid, 8);
-      *reinterpret_cast<uint8_t*>(l->addr + kStDisplayable) = 1;
-      word(*l, kStSeed)->store(1);
-      reply(p, id, *l, struct_out);
+      memcpy(reinterpret_cast<void*>(l.addr + kStRegistryId), &rid, 8);
+      *reinterpret_cast<uint8_t*>(l.addr + kStDisplayable) = 1;
+      word(l, kStSeed)->store(1);
+      reply(p, id, l, struct_out);
       ILOG(kMissing, "IOSurface create id %u %llux%llu fmt %#x planes %u size %#llx at %#llx", id,
            (unsigned long long)p.width, (unsigned long long)p.height, p.pixel_format, p.plane_count,
-           (unsigned long long)p.alloc_size, (unsigned long long)l->addr);
+           (unsigned long long)p.alloc_size, (unsigned long long)l.addr);
       return 0;
     }
     case 4:  // lookup(id) -> lock result
@@ -311,26 +329,38 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
   uint32_t id = static_cast<uint32_t>(p[0]);
   switch (index) {
     case 0: case 1: {  // increment / decrement the global use count (id, category)
-      Local* l = local(id);
-      if (!l) return static_cast<uint32_t>(kIOReturnNotFound);
-      auto* n = reinterpret_cast<std::atomic<uint64_t>*>(l->addr + kStUseCount);
+      Local l;
+      if (!local(id, &l)) return static_cast<uint32_t>(kIOReturnNotFound);
+      auto* n = reinterpret_cast<std::atomic<uint64_t>*>(l.addr + kStUseCount);
       if (index == 0) n->fetch_add(1);
       else if (n->load()) n->fetch_sub(1);
       return 0;
     }
     case 2: case 3: {  // lock / unlock (id, options, seed*): writers change the seed
-      Local* l = local(id);
-      if (!l) return static_cast<uint32_t>(kIOReturnNotFound);
+      Local l;
+      if (!local(id, &l)) return static_cast<uint32_t>(kIOReturnNotFound);
       bool read_only = p[1] & 1;
-      uint32_t seed = (index == 3 && !read_only) ? word(*l, kStSeed)->fetch_add(1) + 1 : word(*l, kStSeed)->load();
+      uint32_t seed = (index == 3 && !read_only) ? word(l, kStSeed)->fetch_add(1) + 1 : word(l, kStSeed)->load();
       if (p[2]) memcpy(reinterpret_cast<void*>(p[2]), &seed, 4);
       return 0;
     }
-    case 4: case 5:  // release (id)
-      if (!local(id)) return static_cast<uint32_t>(kIOReturnNotFound);
+    case 4: {
+      // The client's end (id), which IOSurfaceClientRelease calls at its last reference,
+      // before trap 5: it lets go of no reference. Counted as one, a lookup that another
+      // thread made meanwhile lost its mapping at the trap 5 that followed.
+      Local l;
+      return local(id, &l) ? 0 : static_cast<uint32_t>(kIOReturnNotFound);
+    }
+    case 5: {
+      // Lets go of one reference (id): the one a create or a lookup gave. The framework
+      // keeps one client a surface in a process, and calls this for each lookup that found
+      // the client it already had, and once more as that client ends.
+      Local l;
+      if (!local(id, &l)) return static_cast<uint32_t>(kIOReturnNotFound);
       detach(id);
       drop_global(id);
       return 0;
+    }
     case 8: case 9:  // remove bridged values / bulk attachments
       return 0;
     default:
@@ -348,10 +378,10 @@ bool hold(uint32_t id, Props* layout_out, void** base) {
     p = s->p;
     s->refs++;
   }
-  Local* l = attach(id, p.alloc_size, false);
-  if (!l) { drop_global(id); return false; }
+  Local l;
+  if (!attach(id, p.alloc_size, false, &l)) { drop_global(id); return false; }
   *layout_out = p;
-  *base = reinterpret_cast<void*>(l->addr + kStatePage);
+  *base = reinterpret_cast<void*>(l.addr + kStatePage);
   return true;
 }
 
