@@ -14,6 +14,14 @@
 //   a button change: u32 'IDKY', u32 HID usage page, u32 usage, u32 down, u32 0.
 // All little-endian. The process whose framebuffer or digitizer client comes first
 // (backboardd) serves the socket.
+//
+// The speaker ends at a second socket, on the port after the panel's. The audio driver in
+// the guest (guest/audio) writes what the audio server mixes for the built-in speaker to
+// /dev/idroid-audio: 16 bytes that say what the samples are (u32 'IDAU', u32 sample rate,
+// u32 channels, u32 bits per sample), then interleaved PCM, one write per IO cycle while
+// there is sound. The process that opens the device (audiomxd) serves the socket: a client
+// gets the 16 bytes, then the samples as they are played. One that does not keep up loses
+// whole cycles, never part of one.
 #pragma once
 #include <cstdint>
 
@@ -48,5 +56,10 @@ struct Picture {
 inline constexpr int kMaxFps = 30;
 void set_scanout(bool (*lock)(Picture*), void (*unlock)());
 void changed();
+
+// Opens the speaker (kAudioDevice in devfs): the descriptor the guest writes to, with
+// O_CLOEXEC if asked. Writes never wait. -1 with errno on failure.
+inline constexpr char kAudioDevice[] = "/dev/idroid-audio";
+int audio_open(bool cloexec);
 
 }  // namespace idroid::hostlink

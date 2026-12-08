@@ -18,6 +18,7 @@
 #include <ctime>
 #include <utility>
 
+#include "hostlink.h"
 #include "iokit.h"
 #include "darwin.h"
 #include "loader.h"
@@ -140,6 +141,7 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
     ILOG(kPath, "open %s (disk image %s) -> %d", host_path, image, fd);
     return fd < 0 && errno == ENOENT ? Sys::fail(d::ENXIO_) : host(fd);
   }
+  if (!strcmp(host_path, hostlink::kAudioDevice)) return host(hostlink::audio_open(lflags & O_CLOEXEC));
   int fd = open(host_path, lflags, narrow ? (want | 0600) : want);
   if (fd >= 0 && narrow) d::set_guest_mode(nullptr, fd, want);
   if (fd >= 0 && creating) d::set_owner(nullptr, fd, proc::cred().euid, proc::cred().egid);

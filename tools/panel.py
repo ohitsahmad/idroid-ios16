@@ -9,9 +9,11 @@
   tools/panel.py wake                      # press the side button if the panel is off
   tools/panel.py watch DIR [seconds]       # saves every frame received meanwhile
   tools/panel.py rec swipe ... save DIR 5  # every 5th frame presented during the actions
+  tools/panel.py listen out.wav [seconds]  # the speaker (the audio link, port 27043), for 5 s
 
 Several commands can follow each other: `swipe ... shot after.png` (a shot after an
-action waits a moment for the screen to settle).
+action waits a moment for the screen to settle). `listen` stands alone: the speaker has
+its own socket (`adb forward tcp:27043 tcp:27043`), served once the audio server is up.
 """
 import socket
 import struct
@@ -21,6 +23,7 @@ import time
 import zlib
 
 FRAME, POWER, TOUCH, KEY = 0x42464449, 0x57504449, 0x43544449, 0x594B4449
+AUDIO = 0x55414449
 
 
 def recv_exact(s, n):
@@ -91,7 +94,59 @@ def touch(s, phase, x, y, finger=0):
     s.sendall(struct.pack("<3I2f", TOUCH, finger, phase, x, y))
 
 
+def listen(path, seconds):
+    """Writes what the speaker plays in the next `seconds` to a WAV file (silence where
+    nothing plays, as the link sends samples only while there is sound)."""
+    import wave
+
+    s = socket.create_connection(("127.0.0.1", 27043))
+    magic, rate, channels, bits = struct.unpack("<4I", recv_exact(s, 16))
+    if magic != AUDIO:
+        sys.exit("not the audio link")
+    frame = channels * bits // 8
+    start = time.time()
+    s.settimeout(0.1)
+    out = bytearray()
+    pending = b""
+    heard = 0
+    last = None  # when samples last arrived
+    while True:
+        try:
+            chunk = s.recv(1 << 16)
+            if not chunk:
+                break
+        except socket.timeout:
+            chunk = b""
+        elapsed = time.time() - start
+        if chunk:
+            # Sound after a pause starts where the clock says; sound that goes on follows
+            # what came before it, however unevenly it arrives.
+            if last is None or elapsed - last > 0.3:
+                gap = int(elapsed * rate) * frame - len(out)
+                if gap > 0:
+                    out += bytes(gap)
+            last = elapsed
+            pending += chunk
+            whole = len(pending) - len(pending) % frame
+            out += pending[:whole]
+            heard += whole
+            pending = pending[whole:]
+        if elapsed >= seconds:
+            break
+    total = int(seconds * rate) * frame
+    out += bytes(max(0, total - len(out)))
+    with wave.open(path, "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(bits // 8)
+        w.setframerate(rate)
+        w.writeframes(bytes(out))
+    print(f"{path}: {rate} Hz, {channels} channels, {bits} bits; {heard // frame / rate:.2f} s of sound in {seconds:g} s")
+
+
 def main(argv):
+    if argv[:1] == ["listen"] and len(argv) >= 2:
+        listen(argv[1], float(argv[2]) if len(argv) > 2 else 5)
+        return
     s = socket.create_connection(("127.0.0.1", 27042))
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     frames = Frames(s)

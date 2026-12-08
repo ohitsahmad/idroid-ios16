@@ -23,9 +23,12 @@ the XNU kernel.
 - **The hardware is described, not emulated.** The IOKit registry is built from the
   phone's own device tree (`tools/gen_registry.py`). The display is a framebuffer service
   that Core Animation's software renderer draws into; touch and the buttons are HID event
-  services.
+  services. The speaker is the one piece of iDroid that runs inside iOS: an audio driver
+  (`guest/audio`), loaded by the phone's audio server as a third party's would be, that
+  hands the mixed sound to `ikernel`.
 - **The Android app is the phone.** It carries `ikernel` as a native library, keeps the
-  firmware in its data directory, boots launchd when opened, and shows the screen. Every
+  firmware in its data directory, boots launchd when opened, shows the screen and plays
+  the sound. Every
   iOS process is a child of the app's process, with its uid, inside its sandbox.
 
 ## Requirements
@@ -60,6 +63,7 @@ Then:
 
 ```sh
 scripts/build.sh            # ikernel            -> build/android/ikernel
+scripts/build-audio.sh      # the speaker's driver -> build/guest-audio (needs the iOS SDK)
 scripts/build-apk.sh        # the Android app    -> build/apk/idroid.apk
 scripts/demo.sh             # installs the app and the firmware, and opens it
 scripts/demo.sh stop
@@ -87,6 +91,10 @@ button has nothing to do (should iOS turn the panel off, a touch presses it). Sw
 the screen's edges reach iOS as its own edge swipes (Home, Control Center); Android shows
 its bars over the picture for a moment when one starts there.
 
+What iOS plays on its speaker, the app plays (`AudioLink.java`, an `AudioTrack`), while
+it is on screen. iOS sets its own volume with the volume keys; Android's media volume
+applies on top of it.
+
 While iOS has no picture to show, the panel shows the project's own: an Android robot
 with an apple on its belly, iOS inside Android. `BootAnimation.java` animates it (the
 robot tips its head open like a lid, the apple hops in), but the animation is switched
@@ -102,6 +110,7 @@ iOS's log: `adb shell run-as dev.idroid.panel cat files/ikernel.log`.
 scripts/build-guest.sh      # tests/guest -> build/guest (needs the iOS SDK)
 scripts/run.sh --log missing /usr/local/bin/foundation   # one guest program under ikernel
 scripts/test-guest.sh       # every self-checking test, guest and host side
+scripts/test-audio.sh       # boots iOS, plays a tone in it, and listens for it on the audio link
 scripts/boot.sh [options]   # boots iOS as adb's shell user, outside the app
 scripts/sym.sh 0x18053efd8  # guest address -> symbol in the firmware's cache
 ```
@@ -133,6 +142,15 @@ tools/panel.py swipe 0.5 0.995 0.5 0.3 shot home.png
 
 It serves one client at a time: send the app to the background first.
 
+**The audio link** is the speaker's way out, a second socket on the next port (27043).
+The driver in the phone's audio server (`guest/audio/idroid_audio.c`: an
+AudioServerPlugIn with one output device, `Speaker`, the name the firmware's audio
+routing knows the built-in speaker by) writes each cycle of mixed sound to
+`/dev/idroid-audio`, a device only `ikernel` has; `ikernel` sends it to the link's client:
+16-bit stereo at 48 kHz, only while something plays. `tools/panel.py listen out.wav 10`
+records it on the development machine. Everything above the driver is the firmware's
+own: audio sessions, routes, volume, mixing.
+
 `scripts/prepare-data.sh` (run by `run.sh`, `boot.sh` and `demo.sh`) makes what a restore
 leaves on a device: directories of the Data volume, the persona manifest, a finished
 Setup Assistant, and the disk, a sparse image that the firmware's own `newfs_apfs`
@@ -152,10 +170,11 @@ with `IDROID_LOCKSCREEN=1` in the environment the phone keeps it.
 | `kernel/ipc.cpp`, `mig.cpp` | ports, rights, messages, port sets, timers; MIG routines of kernel objects |
 | `kernel/threads.cpp`, `kevent.cpp` | pthreads, the workqueue, semaphores; kqueue, kevent, workloops |
 | `kernel/proc.cpp`, `shm.cpp`, `vm.cpp`, `memobj.cpp` | processes; the shared arena and its locks; the guest address space; memory entries |
-| `kernel/iokit.cpp`, `iosurface.cpp`, `hostlink.cpp` | IOKit registry and user clients (framebuffer, HID, keybag); IOSurface; the panel link |
+| `kernel/iokit.cpp`, `iosurface.cpp`, `hostlink.cpp` | IOKit registry and user clients (framebuffer, HID, keybag); IOSurface; the panel link and the audio link |
 | `kernel/gen/` | trap and MIG routine names, generated from XNU's tables (`tools/gen_*_names.py`) |
 | `fw/` | firmware tools: `cache_apply.py` (prepares the shared cache), `isa_census.py` |
-| `tools/` | `gen_registry.py` (device tree to IOKit registry), `panel.py` (panel link client), `gen_logo.py` |
+| `tools/` | `gen_registry.py` (device tree to IOKit registry), `panel.py` (panel and audio link client), `gen_logo.py` |
+| `guest/audio/` | the speaker's driver, the one part that runs as iOS code (built with the iOS SDK, arm64e) |
 | `app/` | the Android app |
 | `scripts/` | build, run, boot, demo, tests; `device.sh` says where iOS lives on the device (`IDROID_TARGET=shell` or `app`) |
 | `tests/guest/` | test programs that run as iOS processes (built with the iOS SDK, arm64e) |

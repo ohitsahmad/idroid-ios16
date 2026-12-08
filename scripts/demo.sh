@@ -4,7 +4,8 @@
 # and shows the phone's screen.
 #   scripts/demo.sh           # install the app, the firmware (first time), and open it
 #   scripts/demo.sh stop      # stop iOS and the app
-# Needs scripts/build.sh and scripts/build-apk.sh to have run, the firmware's root staged
+# Needs scripts/build.sh, scripts/build-audio.sh (the speaker's driver; without it there is
+# no sound) and scripts/build-apk.sh to have run, the firmware's root staged
 # in /data/local/tmp/idroid/root and unpacked in work/rootfs (README). The first run copies
 # the System volume from the staged root into the app (about 23 GB, two minutes) and makes
 # a new Data volume; the staged copy is not needed afterwards. The first boot of that
@@ -44,6 +45,7 @@ uv run tools/gen_registry.py work/fw/dt/d27ap.dtree build/registry.bin >/dev/nul
 dsh "mkdir -p $D/root/System/Library/Caches/idroid"
 dpush build/registry.bin $D/root/System/Library/Caches/idroid/registry.bin
 scripts/prepare-data.sh >/dev/null
+scripts/install-audio.sh
 adb shell am start -n $PKG/.MainActivity >/dev/null
 echo "The app is open and iOS is booting in it, up to the Home Screen (there is no lock screen)."
 echo "Log: adb shell run-as $PKG cat files/ikernel.log"
