@@ -43,6 +43,13 @@ void reset_sync_after_fork();
 // is absent or false; otherwise out gets its first string, or "true".
 bool entitlement(const char* guest_path, const char* key, char* out, size_t cap);
 
+// The device number of the volume a file is on (bsd_fs.cpp): what stat's st_dev, the
+// first word of an fsid (statfs, getattrlist) and dyld's file identities all are, one per
+// guest mount. By host path (resolved, as path::resolve leaves it) or descriptor; -1 when
+// the file is outside the guest's root (pipes, sockets, the host's device nodes).
+int32_t volume_dev(const char* host_path);
+int32_t volume_dev(int fd);
+
 const char* bsd_name(int num);
 const char* mach_name(int num);
 

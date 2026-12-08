@@ -15,6 +15,7 @@
 #include "gpu.h"
 #include "log.h"
 #include "path.h"
+#include "trap.h"
 #include "vm.h"
 
 namespace idroid::loader {
@@ -85,7 +86,8 @@ void map_cache_file(const char* host_path, bool first) {
     g_cache.dynamic_size = rd<uint64_t>(hdr + 0x1F8);
     struct stat st;
     fstat(fd, &st);
-    g_cache.dev = st.st_dev;
+    // As the guest's stat reports it: dyld compares the two.
+    g_cache.dev = static_cast<uint32_t>(trap::volume_dev(host_path));
     g_cache.ino = st.st_ino;
   }
   close(fd);
@@ -283,8 +285,9 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
   if (!mh) return 8;
   out->mh = mh;
   out->entry = entry;
-  register_file(st.st_dev, st.st_ino, guest_path);
-  out->dev = st.st_dev;
+  const uint32_t dev = static_cast<uint32_t>(trap::volume_dev(host));
+  register_file(dev, st.st_ino, guest_path);
+  out->dev = dev;
   out->ino = st.st_ino;
   return 0;
 }

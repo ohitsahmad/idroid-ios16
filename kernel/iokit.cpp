@@ -1251,7 +1251,9 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       return true;
     }
     case 2850: case 2869:  // io_service_add_interest_notification(_64)
-      out.ports.push_back(0);
+      // The notification object: nothing here changes state, so it never fires. A null
+      // object reads as a failure (IORegisterForSystemPower's callers give up).
+      out.ports.push_back(iterator_port({}));
       return true;
     case 2809: {  // io_registry_entry_from_path
       std::string p = rd.cstr();

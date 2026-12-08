@@ -284,12 +284,16 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
     if (rf & (1u << b)) fixed += kFile[b];
 
   AttrOut o{gp<uint8_t>(buf), static_cast<uint32_t>(size), 4, fixed, false};
+  // ATTR_CMN_ERROR comes right after the returned set, out of bit order, and only when
+  // the caller cannot tell from the returned set what is there (no returned set asked
+  // for, or FSOPT_PACK_INVAL_ATTRS): otherwise it is neither packed nor reported, though
+  // its four bytes stay counted in the fixed part (XNU's attr_pack_common).
+  const bool error_packed = (rc & 0x20000000u) && (!returned || (options & 0x8 /*FSOPT_PACK_INVAL_ATTRS*/));
   if (returned) {
-    uint32_t set[5] = {rc | 0x80000000u, rv, rd, rf, 0};
+    uint32_t set[5] = {(error_packed ? rc : rc & ~0x20000000u) | 0x80000000u, rv, rd, rf, 0};
     o.put(set, 20);
   }
-  // ATTR_CMN_ERROR (getattrlistbulk) comes right after the returned set, out of bit order.
-  if (rc & 0x20000000u) o.put32(0);
+  if (error_packed) o.put32(0);
   const char* name = strrchr(guest_path, '/');
   name = name && name[1] ? name + 1 : guest_path;
   const Mount& mnt = mount_of(guest_path);
@@ -302,7 +306,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
     if (!(rc & (1u << b))) continue;
     switch (1u << b) {
       case 0x1: o.ref(name, static_cast<uint32_t>(strlen(name) + 1)); break;
-      case 0x2: o.put32(static_cast<uint32_t>(st.st_dev)); break;
+      case 0x2: o.put32(static_cast<uint32_t>(mnt.fsid)); break;  // DEVID: the fsid's first word
       case 0x4: { int32_t f[2] = {mnt.fsid, 0x1a}; o.put(f, 8); break; }
       case 0x8: o.put32(vnode_type(st.st_mode)); break;
       case 0x10: o.put32(29 /*VT_APFS*/); break;
@@ -438,6 +442,24 @@ const char* mount_point(int32_t fsid) {
   for (const auto& m : kMounts)
     if (m.fsid == fsid) return m.on;
   return nullptr;
+}
+
+int32_t volume_dev(const char* host_path) {
+  size_t rl = strlen(path::root());
+  while (rl > 1 && path::root()[rl - 1] == '/') --rl;
+  if (strncmp(host_path, path::root(), rl) == 0 && (host_path[rl] == '/' || !host_path[rl]))
+    return mount_of(host_path[rl] ? host_path + rl : "/").fsid;
+  if (strncmp(host_path, "/dev", 4) == 0 && (host_path[4] == '/' || !host_path[4])) return mount_of("/dev").fsid;
+  return -1;
+}
+
+int32_t volume_dev(int fd) {
+  char proc[64], host_path[path::kMax];
+  snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
+  ssize_t n = readlink(proc, host_path, sizeof host_path - 1);
+  if (n <= 0) return -1;
+  host_path[n] = 0;
+  return volume_dev(host_path);
 }
 
 bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
@@ -887,7 +909,8 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           // truncates what does not fit, and a cut-off record would end the buffer).
           uint64_t left = a[3] - used;
           alignas(8) uint8_t rec[8192];
-          Sys r = do_getattrlist(ch, cg, a[1], reinterpret_cast<uint64_t>(rec), sizeof rec - 8, 1 /*NOFOLLOW*/);
+          Sys r = do_getattrlist(ch, cg, a[1], reinterpret_cast<uint64_t>(rec), sizeof rec - 8,
+                                 1 /*NOFOLLOW*/ | (a[4] & 0x8 /*FSOPT_PACK_INVAL_ATTRS*/));
           uint32_t len = 0;
           memcpy(&len, rec, 4);
           // Records are 8-byte aligned and their length includes the padding (fts walks

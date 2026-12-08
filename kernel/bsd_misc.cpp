@@ -230,7 +230,6 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_proc_rlimit_control:
     case B_process_policy:
     case B_proc_uuid_policy:
-    case B_work_interval_ctl:
     case B_usrctl:
     case B_ledger:
     case B_vfs_purge:
@@ -249,6 +248,43 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_audit_session_join:
       *out = Sys::ok(0);
       return true;
+    case B_work_interval_ctl: {
+      // (operation, id, arg, len). Work intervals tell the scheduler about deadlines;
+      // nothing is scheduled by them here. They exist as objects: a joinable one is a
+      // port (libdispatch's workgroups are made of it and refuse a null one) that
+      // remembers the flags it was created with.
+      const uint32_t op = static_cast<uint32_t>(a[0]);
+      struct CreateParams { uint64_t id; uint32_t port, flags; };
+      switch (op) {
+        case 4: {  // CREATE2: struct work_interval_create_params, in/out
+          if (!a[2] || a[3] < sizeof(CreateParams)) { *out = Sys::fail(d::EINVAL_); return true; }
+          CreateParams p;
+          memcpy(&p, gp<uint8_t>(a[2]), sizeof p);
+          static std::atomic<uint32_t> next{1};
+          p.id = static_cast<uint64_t>(getpid()) << 32 | next.fetch_add(1);
+          p.port = (p.flags & 0x1 /*JOINABLE*/) ? ipc::kobject_port(mig::Kobj::kWorkInterval, p.flags) : 0;
+          memcpy(gp<uint8_t>(a[2]), &p, sizeof p);
+          *out = Sys::ok(0);
+          return true;
+        }
+        case 9: {  // GET_FLAGS: id is the port's name
+          uint64_t flags = 0;
+          if (!a[2] || a[3] < sizeof(CreateParams) ||
+              ipc::kobject_of(static_cast<uint32_t>(a[1]), &flags) != mig::Kobj::kWorkInterval) {
+            *out = Sys::fail(d::EINVAL_);
+            return true;
+          }
+          CreateParams p{0, static_cast<uint32_t>(a[1]), static_cast<uint32_t>(flags)};
+          memcpy(gp<uint8_t>(a[2]), &p, sizeof p);
+          *out = Sys::ok(0);
+          return true;
+        }
+        case 1: *out = Sys::fail(d::ENOTSUP_); return true;  // CREATE: removed from XNU
+        default:  // DESTROY, NOTIFY, JOIN, SET_NAME, SET_WORKLOAD_ID (its parameters stay as given)
+          *out = Sys::ok(0);
+          return true;
+      }
+    }
     case B_iopolicysys: {
       // (cmd, struct _iopol_param_t* {type, scope, policy}): IOPOL_CMD_GET 1 answers default
       if (a[0] == 1 && a[1]) { int32_t def = 0; memcpy(gp<uint8_t>(a[1]) + 8, &def, 4); }

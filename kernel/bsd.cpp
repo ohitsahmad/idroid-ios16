@@ -159,6 +159,7 @@ Sys do_stat(const char* host_path, bool follow, uint64_t out) {
   if (r != 0) return Sys::fail(d::err(errno));
   d::apply_guest_mode(st, host_path, -1, follow);
   d::stat_from_linux(st, gp<d::stat64_>(out));
+  if (int32_t dev = volume_dev(host_path); dev >= 0) gp<d::stat64_>(out)->dev = dev;
   return Sys::ok();
 }
 
@@ -636,6 +637,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       d::apply_guest_mode(st, nullptr, static_cast<int>(a[0]));
       d::stat_from_linux(st, gp<d::stat64_>(a[1]));
+      if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))
+        if (int32_t dev = volume_dev(static_cast<int>(a[0])); dev >= 0) gp<d::stat64_>(a[1])->dev = dev;
       return Sys::ok();
     }
     case B_stat64: case B_lstat64: case B_stat64_extended: case B_lstat64_extended: {
