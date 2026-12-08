@@ -35,7 +35,7 @@ namespace {
 void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
-          "[--panel-port N] [--gpu SOCKET | --gpu-record FILE] [--scratch DIR] "
+          "[--panel-port N] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--scratch DIR] "
           "/guest/program [args...]\n");
   exit(2);
 }
@@ -109,6 +109,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--panel-port") && i + 1 < argc) hostlink::g_port = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--gpu-record") && i + 1 < argc) gpu_record = argv[++i];
     else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];
+    else if (!strcmp(argv[i], "--gpu-not") && i + 1 < argc) gpu::keep_from(argv[++i]);
     else if (!strcmp(argv[i], "--scratch") && i + 1 < argc) scratch = argv[++i];
     else if (!strcmp(argv[i], "--only") && i + 1 < argc) snprintf(g_log_only, sizeof g_log_only, "%s", argv[++i]);
     else usage();

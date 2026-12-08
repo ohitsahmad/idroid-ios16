@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -20,6 +21,8 @@
 #include "log.h"
 #include "shm.h"
 #include "vm.h"
+
+namespace idroid { extern char g_exe_path[1024]; }
 
 namespace idroid::gpu {
 namespace {
@@ -83,6 +86,10 @@ constexpr uint32_t kRecordMagic = 0x56444749;
 
 // Set before the first fork, and so the same in every process.
 bool g_present = false;
+// The programs that find no accelerator (--gpu-not), set before the first fork.
+constexpr int kMaxKept = 16;
+char g_kept[kMaxKept][64];
+int g_nkept = 0;
 Record g_record;
 std::vector<uint8_t> g_info;  // the device info, then the video caps
 
@@ -425,6 +432,18 @@ bool use_host(const char* socket_path) {
 }
 
 bool present() { return g_present; }
+
+void keep_from(const char* program) {
+  if (g_nkept < kMaxKept) snprintf(g_kept[g_nkept++], sizeof g_kept[0], "%s", program);
+}
+
+bool kept_from_here() {
+  const char* base = strrchr(g_exe_path, '/');
+  base = base ? base + 1 : g_exe_path;
+  for (int i = 0; i < g_nkept; ++i)
+    if (strcmp(g_kept[i], base) == 0) return true;
+  return false;
+}
 
 int32_t open(uint32_t type) {
   if (!g_present) return kIOReturnUnsupported;

@@ -332,7 +332,11 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
       case 0x8000000: o.ref(guest_path, static_cast<uint32_t>(strlen(guest_path) + 1)); break;
       case 0x10000000: ts(st.st_ctim); break;
       case 0x20000000: break;  // placed first, above
-      case 0x40000000: o.put32(0); break;
+      // DATA_PROTECT_FLAGS: class D (no protection), what F_GETPROTECTIONCLASS answers.
+      // Nothing here is encrypted per class; a file whose class reads as unset (0) fails
+      // the checks of those that keep their files readable while locked (PosterBoard
+      // takes its data store as broken and shows no wallpaper).
+      case 0x40000000: o.put32(4); break;
     }
   }
   if (rv) {

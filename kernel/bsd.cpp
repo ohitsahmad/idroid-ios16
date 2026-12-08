@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <utility>
 
 #include "iokit.h"
 #include "darwin.h"
@@ -439,6 +440,281 @@ MutexGrant* mutex_slot(uint64_t m) {
   return nullptr;
 }
 
+// psynch read-write locks. libpthread keeps the lock's L/S/U sequence words and comes here
+// only when a locker has to wait (psynch_rw_rdlock, psynch_rw_wrlock) or when the last
+// holder leaves a lock that has waiters (psynch_rw_unlock: U has reached S and L carries
+// K, E or W). What XNU's kern_synch.c does is done here: lockers queue by their sequence
+// number; an unlock that finds all of them (L - U) queued grants the lowest, one writer or
+// every reader below the lowest writer, and answers the bits libpthread folds into L and S;
+// an unlock that came before its lockers is kept (a prepost) and granted by the locker
+// that completes the count. After readers were granted with no writer behind them, a reader
+// that still saw the K bit is let through at once (the overlap).
+//
+// A lock is known by its address in this process: one that processes share is not carried
+// across them.
+constexpr uint32_t kRwInc = 0x100, kRwCount = ~0xffu;
+constexpr uint32_t kRwlK = 0x01, kRwlE = 0x02, kRwlW = 0x04, kRwlM = 0x40, kRwlI = 0x80;
+constexpr uint32_t kRwsS = 0x01, kRwsSave = 0x04;
+
+bool rw_lower(uint32_t x, uint32_t y) {
+  x &= kRwCount, y &= kRwCount;
+  return x < y ? (y - x) < (kRwCount / 2) : (x - y) > (kRwCount / 2);
+}
+bool rw_higher(uint32_t x, uint32_t y) {
+  x &= kRwCount, y &= kRwCount;
+  return x > y ? (x - y) < (kRwCount / 2) : (y - x) > (kRwCount / 2);
+}
+bool rw_same(uint32_t x, uint32_t y) { return (x & kRwCount) == (y & kRwCount); }
+
+// How many lockers lie between two sequence words.
+uint32_t rw_diff(uint32_t upto, uint32_t lowest) {
+  upto &= kRwCount, lowest &= kRwCount;
+  if (upto == lowest) return 0;
+  if (rw_lower(upto, lowest)) std::swap(upto, lowest);
+  uint32_t d = upto > lowest ? upto - lowest : (kRwCount - lowest) + upto + kRwInc;
+  return d >> 8;
+}
+
+struct RwWaiter {
+  RwWaiter* next = nullptr;
+  uint32_t seq = 0;
+  uint32_t bits = 0;  // what its call answers
+  std::atomic<uint32_t> granted{0};
+};
+
+struct RwQueue {
+  uint64_t addr = 0;
+  RwWaiter* first[2] = {nullptr, nullptr};  // readers, writers: by sequence number
+  uint32_t count[2] = {0, 0};
+  bool init_cleared = false;   // the lock was seen reset (I bit) and what was kept is dropped
+  bool overlap_guard = false;  // readers were granted and no writer waits
+  uint32_t next_seq = kRwsS, last_seq = kRwsS, last_unlock_seq = kRwlI;
+  uint32_t prepost_count = 0, prepost_lseq = 0, prepost_sseq = kRwsS;
+  int64_t used_at = 0;  // seconds
+
+  bool in_use() const { return count[0] || count[1] || prepost_count; }
+  void clear() {
+    next_seq = kRwsS, overlap_guard = false;
+    prepost_count = 0, prepost_lseq = 0, prepost_sseq = kRwsS;
+    last_unlock_seq = kRwlI, last_seq = kRwsS;
+  }
+};
+constexpr int kRwQueues = 512;
+constexpr int64_t kRwIdleSeconds = 10;  // XNU frees a queue nobody used for this long
+RwQueue g_rw_queues[kRwQueues];
+std::atomic<int> g_rw_lock{0};
+
+void rw_table_lock() {
+  while (g_rw_lock.exchange(1, std::memory_order_acquire)) sched_yield();
+}
+void rw_table_unlock() { g_rw_lock.store(0, std::memory_order_release); }
+
+// The lock's queue, made if it has none. Null when every queue has waiters.
+RwQueue* rw_queue(uint64_t addr) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  RwQueue* spare = nullptr;
+  for (auto& q : g_rw_queues) {
+    if (q.addr == addr) {
+      // Left alone this long, it is the kernel's freed one: the lock starts over.
+      if (!q.in_use() && now.tv_sec - q.used_at >= kRwIdleSeconds) {
+        q.clear();
+        q.init_cleared = false;
+      }
+      q.used_at = now.tv_sec;
+      return &q;
+    }
+    if (q.in_use()) continue;
+    // One never used, or else the one left alone the longest.
+    if (!spare || (spare->addr && (!q.addr || q.used_at < spare->used_at))) spare = &q;
+  }
+  if (!spare) return nullptr;
+  spare->clear();
+  spare->init_cleared = false;
+  spare->addr = addr;
+  spare->used_at = now.tv_sec;
+  return spare;
+}
+
+void rw_enqueue(RwQueue& q, int kind, RwWaiter* w) {
+  RwWaiter** at = &q.first[kind];
+  while (*at && !rw_higher((*at)->seq, w->seq)) at = &(*at)->next;
+  w->next = *at;
+  *at = w;
+  ++q.count[kind];
+}
+
+// The first waiter of a kind leaves with `bits`.
+void rw_wake_first(RwQueue& q, int kind, uint32_t bits) {
+  RwWaiter* w = q.first[kind];
+  q.first[kind] = w->next;
+  --q.count[kind];
+  w->bits = bits;
+  w->granted.store(1, std::memory_order_release);
+  syscall(SYS_futex, &w->granted, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+}
+
+// Waiters of a kind up to a sequence number.
+uint32_t rw_count_to(const RwQueue& q, int kind, uint32_t upto) {
+  if (!q.count[kind] || rw_higher(q.first[kind]->seq, upto)) return 0;
+  uint32_t n = 0;
+  for (RwWaiter* w = q.first[kind]; w; w = w->next) {
+    if (rw_higher(w->seq, upto)) break;
+    ++n;
+    if (rw_same(w->seq, upto)) break;
+  }
+  return n;
+}
+
+// The lock was reset in userspace (I bit): the first call to notice drops what was kept.
+bool rw_check_init(RwQueue& q, uint32_t lgen) {
+  if (!(lgen & kRwlI)) return false;
+  if (!q.init_cleared) {
+    q.clear();
+    q.init_cleared = true;
+  }
+  return true;
+}
+
+// An unlock's grants (XNU: kwq_handle_unlock). `self` is -1 for an unlock; for a locker
+// that completes a prepost it is its kind (0 reader, 1 writer) and `self_seq` its sequence
+// number, and `self_granted` says whether it is among those granted. The update bits.
+uint32_t rw_grant(RwQueue& q, uint32_t rw_wc, int self, uint32_t self_seq, bool* self_granted) {
+  q.last_seq = rw_wc;
+  q.last_unlock_seq = rw_wc & kRwCount;
+  q.overlap_guard = false;
+  if (self_granted) *self_granted = false;
+
+  bool present[2];
+  uint32_t low[2] = {0, 0};
+  for (int k = 0; k < 2; ++k) {
+    present[k] = q.count[k] || self == k;
+    if (!present[k]) continue;
+    low[k] = q.count[k] ? q.first[k]->seq : self_seq;
+    if (q.count[k] && self == k && rw_lower(self_seq, low[k])) low[k] = self_seq;
+  }
+  if (!present[0] && !present[1]) return 0;
+
+  uint32_t bits = 0;
+  if (present[0] && !(present[1] && rw_lower(low[1], low[0]))) {
+    // Readers: all of them, or those below the lowest writer.
+    uint32_t n;
+    bool mine = false;
+    if (present[1]) {
+      bits |= kRwlW | kRwlK;
+      n = rw_count_to(q, 0, low[1]);
+      mine = self == 0 && rw_lower(self_seq, low[1]);
+    } else {
+      q.overlap_guard = true;
+      n = q.count[0];
+      mine = self == 0;
+    }
+    if (mine) ++n;
+    bits += n << 8;
+    q.next_seq = (rw_wc & kRwCount) + bits;
+    if (mine && self_granted) *self_granted = true;
+    while (q.count[0] && (!present[1] || rw_lower(q.first[0]->seq, low[1]))) rw_wake_first(q, 0, bits);
+  } else {
+    // One writer.
+    bits = kRwInc | kRwlK | kRwlE;
+    if (self == 1 && low[1] == (self_seq & kRwCount)) {
+      if (q.count[1]) bits |= kRwlW;
+      if (self_granted) *self_granted = true;
+    } else {
+      if (q.count[1] > 1 || self == 1) bits |= kRwlW;
+      rw_wake_first(q, 1, bits);
+    }
+    q.next_seq = (rw_wc & kRwCount) + bits;
+  }
+  return bits;
+}
+
+Sys psynch_rw_lock(int kind, const uint64_t* a) {
+  // (rwlock, lgenval, ugenval, rw_wc, flags)
+  uint32_t lgen = static_cast<uint32_t>(a[1]), rw_wc = static_cast<uint32_t>(a[3]);
+  uint32_t seq = lgen & kRwCount;
+  RwWaiter self;
+  self.seq = seq;
+
+  rw_table_lock();
+  RwQueue* q = rw_queue(a[0]);
+  if (!q) {
+    rw_table_unlock();
+    logf("psynch rwlock %#llx: every queue is in use", static_cast<unsigned long long>(a[0]));
+    return Sys::fail(d::ENOMEM_);
+  }
+  rw_check_init(*q, lgen);
+
+  // A reader after readers were granted with no writer behind them: through at once.
+  if (kind == 0 && q->overlap_guard && !(rw_wc & kRwsSave) && !(lgen & kRwlW) &&
+      (rw_lower(rw_wc, q->next_seq) || rw_same(rw_wc, q->next_seq) ||
+       rw_higher(q->last_seq, rw_wc) || rw_same(q->last_seq, rw_wc))) {
+    q->next_seq += kRwInc;
+    uint32_t bits = kRwInc | (q->next_seq & 0xff) | kRwlM;
+    rw_table_unlock();
+    return Sys::ok(bits);
+  }
+
+  // An unlock came before its lockers: the one that completes their count grants.
+  if (q->prepost_count && (rw_lower(seq, q->prepost_lseq) || rw_same(seq, q->prepost_lseq))) {
+    if (--q->prepost_count == 0) {
+      uint32_t sseq = q->prepost_sseq;
+      q->prepost_lseq = 0, q->prepost_sseq = kRwsS;
+      q->init_cleared = false;
+      bool mine = false;
+      uint32_t bits = rw_grant(*q, sseq, kind, seq, &mine);
+      if (mine) {
+        rw_table_unlock();
+        return Sys::ok(bits);
+      }
+    }
+  }
+
+  rw_enqueue(*q, kind, &self);
+  rw_table_unlock();
+  while (!self.granted.load(std::memory_order_acquire))
+    syscall(SYS_futex, &self.granted, FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
+  return Sys::ok(self.bits);
+}
+
+Sys psynch_rw_unlock(const uint64_t* a) {
+  // (rwlock, lgenval, ugenval, rw_wc, flags)
+  uint32_t lgen = static_cast<uint32_t>(a[1]), ugen = static_cast<uint32_t>(a[2]);
+  uint32_t rw_wc = static_cast<uint32_t>(a[3]);
+  uint32_t seq = lgen & kRwCount;
+
+  rw_table_lock();
+  RwQueue* q = rw_queue(a[0]);
+  if (!q) {
+    rw_table_unlock();
+    logf("psynch rwlock %#llx: every queue is in use", static_cast<unsigned long long>(a[0]));
+    return Sys::fail(d::ENOMEM_);
+  }
+  bool init = rw_check_init(*q, lgen);
+  uint32_t bits = 0;
+  // Older than the last unlock handled: a spurious one.
+  if (q->last_unlock_seq == kRwlI || !rw_lower(ugen, q->last_unlock_seq)) {
+    uint32_t want = rw_diff(lgen, ugen);
+    uint32_t have = rw_count_to(*q, 0, seq);
+    if (have < want) have += rw_count_to(*q, 1, seq);
+    if (have == 0 || have < want) {
+      // Lockers still on their way in: kept for them.
+      if ((q->prepost_sseq & kRwsS) || rw_higher(rw_wc, q->prepost_sseq) || rw_same(rw_wc, q->prepost_sseq)) {
+        q->prepost_count = want - have;
+        q->prepost_lseq = seq;
+        q->prepost_sseq = rw_wc;
+        bits = lgen;
+      }
+    } else {
+      if (init) q->init_cleared = false;
+      q->prepost_count = 0, q->prepost_lseq = 0, q->prepost_sseq = kRwsS;
+      bits = rw_grant(*q, rw_wc, -1, 0, nullptr);
+    }
+  }
+  rw_table_unlock();
+  return Sys::ok(bits);
+}
+
 // Waiters per unfair-lock address in this process. XNU returns how many waiters remain
 // after this one leaves: libplatform keeps the lock's "waiters" bit from it (its unlock
 // then wakes the next one), and pthread_dependency_wait_np accepts only 0.
@@ -459,6 +735,8 @@ void reset_sync_after_fork() {
     g.addr.store(0);
     g.grants.store(0);
   }
+  for (auto& q : g_rw_queues) q = RwQueue{};
+  g_rw_lock.store(0);
 }
 
 namespace {
@@ -1038,6 +1316,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_psynch_cvsignal: return psynch_cvwake(a[0], a[3] != 0);  // to a given thread: wake all
     case B_psynch_cvbroad: return psynch_cvwake(a[0], true);
     case B_psynch_cvclrprepost: return Sys::ok(0);
+    case B_psynch_rw_rdlock: return psynch_rw_lock(0, a);
+    case B_psynch_rw_wrlock: return psynch_rw_lock(1, a);
+    case B_psynch_rw_unlock: return psynch_rw_unlock(a);
     case B_ulock_wait: return do_ulock_wait(static_cast<uint32_t>(a[0]), a[1], a[2], a[3] * 1000);
     case B_ulock_wait2: return do_ulock_wait(static_cast<uint32_t>(a[0]), a[1], a[2], a[3]);
     case B_ulock_wake: return do_ulock_wake(static_cast<uint32_t>(a[0]), a[1]);
@@ -1058,6 +1339,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
            (unsigned long long)a[n == B_abort_with_payload ? 0 : 1],
            (unsigned long long)a[n == B_abort_with_payload ? 1 : 2], str ? gstr(str) : "");
       log_guest_frames(c.x()[29]);
+      log_crash_messages();
       proc::on_exit(6);
       _exit(134);
     }

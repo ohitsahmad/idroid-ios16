@@ -2,10 +2,18 @@
 
 #include <atomic>
 #include <cerrno>
+#include <climits>
 #include <cstring>
+#include <linux/futex.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <mutex>
 
 #include "log.h"
+#include "shm.h"
 
 namespace idroid::vm {
 namespace {
@@ -168,6 +176,67 @@ bool write_code(uint64_t addr, const void* bytes, size_t n) {
   }
   __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + n));
   return true;
+}
+
+// ---- memory mapped twice -------------------------------------------------------------------------
+
+namespace {
+
+// The range whose writers make_shareable holds, and when it let them go: a write fault
+// taken while it held may reach its handler after.
+std::mutex g_share_lock;  // one make_shareable at a time
+std::atomic<uint64_t> g_held_lo{0}, g_held_hi{0};
+std::atomic<uint32_t> g_holding{0};  // 1 while the range is held
+std::atomic<int64_t> g_released_ns{0};
+
+int64_t monotonic_ns() {
+  timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000000000ll + ts.tv_nsec;
+}
+
+}  // namespace
+
+bool make_shareable(uint64_t addr, uint64_t len, int prot) {
+  int fd = static_cast<int>(syscall(SYS_memfd_create, "ikernel-twice", 1 /*MFD_CLOEXEC*/));
+  if (fd < 0) return false;
+  if (ftruncate(fd, static_cast<off_t>(len)) != 0) {
+    close(fd);
+    return false;
+  }
+  void* at = reinterpret_cast<void*>(addr);
+  std::lock_guard<std::mutex> hold(g_share_lock);
+  g_held_lo = addr;
+  g_held_hi = addr + len;
+  g_holding = 1;
+  // Read-only while its bytes move, so they are the same in the file as in the memory it
+  // replaces.
+  mprotect(at, len, PROT_READ);
+  if (pwrite(fd, at, len, 0) != static_cast<ssize_t>(len)) {
+    // Some of it cannot be read: page by page, and such a page stays zero.
+    for (uint64_t o = 0; o < len; o += kPage)
+      (void)!pwrite(fd, reinterpret_cast<void*>(addr + o), kPage, static_cast<off_t>(o));
+  }
+  const bool ok = mmap(at, len, prot, MAP_SHARED | MAP_FIXED, fd, 0) != MAP_FAILED;
+  if (!ok) mprotect(at, len, prot);
+  close(fd);
+  g_released_ns = monotonic_ns();
+  g_holding = 0;
+  syscall(SYS_futex, &g_holding, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+  return ok;
+}
+
+bool share_at(uint64_t src, uint64_t len, uint64_t dst) {
+  // An old size of 0 maps a shared mapping's pages again and leaves the mapping where it is.
+  return mremap(reinterpret_cast<void*>(src), 0, len, MREMAP_MAYMOVE | MREMAP_FIXED,
+                reinterpret_cast<void*>(dst)) != MAP_FAILED;
+}
+
+bool write_held(uint64_t addr) {
+  if (addr < g_held_lo.load() || addr >= g_held_hi.load()) return false;
+  while (g_holding.load() == 1) shm::wait(&g_holding, 1, 100 * 1000000ll);
+  // One taken while the range was held; a fault there long after it is another matter.
+  return monotonic_ns() - g_released_ns.load() < 2 * 1000000000ll;
 }
 
 }  // namespace idroid::vm

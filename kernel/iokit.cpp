@@ -579,6 +579,8 @@ bool prop_match(const Node& n, const Value& want) {
 
 bool matches(int i, const Value& m) {
   const Node& n = g_nodes[i];
+  // A program kept from the GPU finds no accelerator, and Metal gives it no device.
+  if (n.cls == "RgfxAccelerator" && gpu::kept_from_here()) return false;
   if (const Value* v = m.get("IOProviderClass"))
     if (!conforms(n, v->s)) return false;
   if (const Value* v = m.get("IOClass"))

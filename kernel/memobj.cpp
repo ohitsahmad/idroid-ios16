@@ -328,6 +328,31 @@ int map_entry(uint64_t index, uint64_t* addr_io, uint64_t size, uint64_t mask, u
   return 0;
 }
 
+namespace {
+
+// mach_vm_remap without copy: the pages at [start, start + len) at dst too, so that a
+// write at either address is read at the other (AttributeGraph grows its table so and keeps
+// using pointers into the old one: with a copy, every SwiftUI program stopped at
+// "attribute failed to set an initial value" once its table had grown). Shared memory is
+// mapped again; private anonymous memory first becomes shared memory of this process. False,
+// with dst to be filled another way, where part of the range is neither.
+bool share_range(uint64_t start, uint64_t len, uint64_t dst) {
+  for (uint64_t p = start; p < start + len;) {
+    MapInfo mi;
+    if (!map_info(p, &mi)) return false;
+    const uint64_t n = (mi.hi < start + len ? mi.hi : start + len) - p;
+    if (!mi.shared) {
+      const bool anonymous = mi.path[0] == 0 || mi.path[0] == '[';
+      if (!anonymous || (mi.prot & PROT_EXEC) || !vm::make_shareable(p, n, mi.prot)) return false;
+    }
+    if (!vm::share_at(p, n, dst + (p - start))) return false;
+    p += n;
+  }
+  return true;
+}
+
+}  // namespace
+
 int remap(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, uint64_t src, bool copy,
           int* cur, int* max) {
   uint64_t off_in_page = src & (vm::kPage - 1);
@@ -341,7 +366,10 @@ int remap(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, uint6
   if (kr) return kr;
   bool whole = start + len <= mi.hi;
   bool done = false;
-  if (whole && mi.path[0] == '/') {
+  const bool shared = !copy && share_range(start, len, addr);
+  if (shared) {
+    done = true;
+  } else if (whole && mi.path[0] == '/') {
     // File-backed (shared cache, a memory entry): map the same file pages, shared for a
     // memory entry without copy, private otherwise; code stays executable.
     int fd = open(mi.path, (mi.prot & PROT_WRITE) && mi.shared ? O_RDWR | O_CLOEXEC : O_RDONLY | O_CLOEXEC);
@@ -375,7 +403,7 @@ int remap(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, uint6
   *cur = mi.prot;
   *max = 7;
   ILOG(kVm, "remap %#llx+%#llx -> %#llx (%s)", (unsigned long long)src, (unsigned long long)size,
-       (unsigned long long)*addr_io, done ? mi.path : "copy");
+       (unsigned long long)*addr_io, shared ? "the same pages" : done ? mi.path : "copy");
   return 0;
 }
 

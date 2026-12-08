@@ -1355,7 +1355,11 @@ int port_deallocate(uint32_t name) {
     return 0;
   }
   if (e->sonce) {
+    // Given up unused: its port is told (MACH_NOTIFY_SEND_ONCE). Core Animation's render
+    // server answers a commit's sync request this way, by letting go of the right.
+    uint32_t id = e->port;
     if (--e->sonce == 0 && !e->recv && !e->send_urefs) free_name(name);
+    notify_send_once(id);
     return 0;
   }
   return 17;
@@ -1399,8 +1403,10 @@ int port_mod_refs(uint32_t name, uint32_t right, int32_t delta) {
       return 0;
     case 2:  // SEND_ONCE
       if (delta < 0 && e->sonce) {
+        uint32_t id = e->port;
         e->sonce--;
         if (!e->sonce && !e->recv && !e->send_urefs) free_name(name);
+        notify_send_once(id);
       }
       return 0;
     case 3:  // PORT_SET
@@ -1426,6 +1432,9 @@ int port_insert_right(uint32_t name, uint32_t poly, uint32_t disposition) {
   if (!e) return 15;
   if (disposition == 20 || disposition == 19 || disposition == 17) {
     if (name != poly) return 4;
+    // A send right is made from the receive right and copied from a send right: a name
+    // that holds neither (a dead name, a port set) has no port to count them on.
+    if (disposition == 19 ? !e->send_urefs : !e->recv) return 17;  // KERN_INVALID_RIGHT
     if (disposition == 20) {
       g->ports[e->port].srights++;
       g->ports[e->port].mscount++;
@@ -1437,6 +1446,7 @@ int port_insert_right(uint32_t name, uint32_t poly, uint32_t disposition) {
     return 0;
   }
   if (disposition == 21) {
+    if (!e->recv) return 17;
     e->sonce++;
     return 0;
   }

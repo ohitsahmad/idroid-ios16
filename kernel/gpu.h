@@ -29,6 +29,11 @@ bool use_record(const char* host_path);
 bool use_host(const char* socket_path);
 // Whether there is a device: the registry has the accelerator only then.
 bool present();
+// --gpu-not NAME: a program (its file's name) that finds no accelerator, so Metal gives it no
+// device, as in a boot without a GPU. For one whose use of it the host's driver cannot take.
+void keep_from(const char* program);
+// Whether this process's program is one of those.
+bool kept_from_here();
 
 // IOServiceOpen on the accelerator with this connect type. Returns an IOReturn.
 int32_t open(uint32_t type);
