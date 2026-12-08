@@ -1,7 +1,7 @@
 // The host's end of the device's panel. The phone has a display and a touch sensor wired
-// to the SoC; here both end at a TCP socket on the loopback interface, where one host
-// program at a time (the Android app showing the screen) takes the frames the
-// framebuffer presents and sends the touches the digitizer reports.
+// to the SoC; here both end at a TCP socket on the loopback interface, where host programs
+// (the Android app showing the screen, a tool beside it) take the frames the framebuffer
+// presents and send the touches the digitizer reports.
 //
 // Server to client, 16-byte headers:
 //   a frame: u32 'IDFB', u32 width, u32 height, u32 sequence, then width * height * 4
@@ -11,7 +11,10 @@
 // Client to server, 20 bytes each:
 //   a touch change: u32 'IDTC', u32 finger, u32 phase (0 down, 1 move, 2 up), f32 x,
 //     f32 y (0..1 across the panel, origin top left);
-//   a button change: u32 'IDKY', u32 HID usage page, u32 usage, u32 down, u32 0.
+//   a button change: u32 'IDKY', u32 HID usage page, u32 usage, u32 down, u32 0;
+//   which pictures it takes: u32 'IDNP', u32 1, then zeros: none that the GPU's host shows
+//     itself (the display link, kernel/display_link.h), which the app that shows those has
+//     no use for. With u32 0, every picture again.
 // All little-endian. The process whose framebuffer or digitizer client comes first
 // (backboardd) serves the socket.
 //
@@ -55,7 +58,9 @@ struct Picture {
 };
 inline constexpr int kMaxFps = 30;
 void set_scanout(bool (*lock)(Picture*), void (*unlock)());
-void changed();
+// The picture changed. `shown_by_host`: the GPU's host shows this one itself, so only a client
+// that takes those too reads it.
+void changed(bool shown_by_host = false);
 
 // Opens the speaker (kAudioDevice in devfs): the descriptor the guest writes to, with
 // O_CLOEXEC if asked. Writes never wait. -1 with errno on failure.

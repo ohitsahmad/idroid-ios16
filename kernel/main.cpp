@@ -44,7 +44,8 @@ uint32_t parse_log(const char* s) {
   uint32_t m = 0;
   struct { const char* n; Log l; } kNames[] = {
       {"trap", Log::kTrap}, {"missing", Log::kMissing}, {"load", Log::kLoad},
-      {"vm", Log::kVm}, {"path", Log::kPath}, {"enter", Log::kEnter}, {"caller", Log::kCaller}};
+      {"vm", Log::kVm}, {"path", Log::kPath}, {"enter", Log::kEnter}, {"caller", Log::kCaller},
+      {"frames", Log::kFrames}};
   char buf[256];
   snprintf(buf, sizeof buf, "%s", s);
   for (char* tok = strtok(buf, ","); tok; tok = strtok(nullptr, ","))

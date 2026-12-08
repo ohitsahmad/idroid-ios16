@@ -76,5 +76,25 @@ void event_port_gone(uint64_t name);
 bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms);
 // Sets the event of port `name` to `value`.
 void event_signal(uint64_t name, uint64_t value);
+// Shows surface `surface` on the display from the GPU's own picture of it (the host's display
+// link, kernel/display_link.h). False where the host shows nothing now.
+bool present_surface(uint32_t surface);
+
+// ---- surfaces in place (with a host) -------------------------------------------------------------
+//
+// The GPU works on an IOSurface's own pages where they are bytes of the host's surface RAM, one
+// file every surface is then allocated from (kernel/iosurface.cpp, kernel/gpu_link.h): the
+// bundle's ask for the surface's block in place carries where the surface lies in it, and the
+// host's device keeps a copy of the surface in the GPU's memory, which meets the pages at a
+// CPU's lock of the surface.
+//
+// The surface RAM's file, open in this process, and its size: false where the host has none.
+bool surface_ram(int* fd, uint64_t* size);
+// A CPU's lock of surface `id`, one a block in place was asked for: returns once its pages
+// hold what the GPU drew; a lock that writes has the GPU read them again.
+void surface_lock(uint32_t id, bool read_only);
+// Surface `id` is gone from every process. False where the host still uses its pages, which
+// then are no other surface's.
+bool surface_gone(uint32_t id);
 
 }  // namespace idroid::gpu

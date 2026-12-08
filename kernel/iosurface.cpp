@@ -8,11 +8,15 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <utility>
+#include <vector>
 
+#include "gpu.h"
 #include "ipc.h"
 #include "log.h"
 #include "path.h"
@@ -34,12 +38,22 @@ constexpr uint64_t kState2 = 0x2000;        // the second shared block (timestam
 // State every client reads through the pointer at reply + 8 (offsets from
 // IOSurface.framework's accessors).
 constexpr uint64_t kStRegistryId = 0x0, kStSeed = 0xc, kStUseCount = 0x18, kStDisplayable = 0x2d;
+// ikernel's own word at the state page's end, which no client reads: nonzero once the GPU was
+// asked to work on the surface in place, so its CPU locks go to the GPU's host.
+constexpr uint64_t kStOnGpu = kStatePage - 8;
 
 struct Surface {
   bool used;
   uint32_t id;
   int32_t refs;  // client references in all processes (and one per port made for it)
   Props p;
+  // In the surface RAM: its state page and pixels are the `ram_len` bytes from `ram_at`.
+  bool in_ram;
+  // No longer a surface (find passes it by): its part of the surface RAM is not given out
+  // again until the GPU's host uses it no more.
+  bool dying;
+  bool on_gpu;  // the GPU was asked to work on it in place
+  uint64_t ram_at, ram_len;
 };
 
 struct Table {
@@ -56,6 +70,8 @@ struct Local {
   uint32_t id;
   uint64_t addr, len;
   int refs;
+  bool in_ram;
+  uint64_t ram_at;
 };
 std::mutex g_local_lock;
 std::vector<Local> g_local;
@@ -66,8 +82,27 @@ void file_of(uint32_t id, char* out, size_t cap) {
 
 Surface* find(uint32_t id) {
   for (auto& s : g->s)
-    if (s.used && s.id == id) return &s;
+    if (s.used && !s.dying && s.id == id) return &s;
   return nullptr;
+}
+
+// Room for `len` bytes in the surface RAM of `size` bytes, among the surfaces there (g->lock
+// held): the lowest that fits, whole pages. False where none does.
+bool ram_room(uint64_t len, uint64_t size, uint64_t* at) {
+  // The parts taken, in order: few enough (kMaxSurfaces) to sort at each create.
+  static thread_local std::vector<std::pair<uint64_t, uint64_t>> taken;
+  taken.clear();
+  for (const auto& s : g->s)
+    if (s.used && s.in_ram) taken.emplace_back(s.ram_at, s.ram_len);
+  std::sort(taken.begin(), taken.end());
+  uint64_t from = 0;
+  for (const auto& [start, bytes] : taken) {
+    if (start >= from && start - from >= len) break;
+    if (start + bytes > from) from = start + bytes;
+  }
+  if (from > size || len > size - from) return false;
+  *at = from;
+  return true;
 }
 
 // This process's mapping of surface id, as it is now.
@@ -126,32 +161,42 @@ bool layout(Props& p) {
   return p.alloc_size <= (1ull << 31);
 }
 
-// Maps surface id here (or adds a reference to its mapping).
-bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out) {
+// Maps surface id here (or adds a reference to its mapping): its own file, or with `in_ram`
+// its part of the surface RAM from `ram_at`.
+bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_ram = false, uint64_t ram_at = 0) {
   std::lock_guard<std::mutex> hold(g_local_lock);
   for (auto& l : g_local)
     if (l.id == id) { l.refs++; *out = l; return true; }
   char f[path::kMax + 64];
   uint64_t len = kStatePage + alloc_size;
-  if (create) {
-    mkdir(path::shm_dir(), 0777);
-  }
-  file_of(id, f, sizeof f);
-  int fd = open(f, create ? O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC : O_RDWR | O_CLOEXEC, 0600);
-  if (fd < 0 || (create && ftruncate(fd, static_cast<off_t>(len)) != 0)) {
-    logf("ikernel: IOSurface %u: %s: %s", id, f, strerror(errno));
-    if (fd >= 0) close(fd);
-    return false;
+  int fd = -1;
+  uint64_t ram_size = 0;
+  if (in_ram) {
+    if (!gpu::surface_ram(&fd, &ram_size) || ram_at > ram_size || len > ram_size - ram_at) {
+      logf("ikernel: IOSurface %u: no surface RAM here for its %llu bytes at %#llx", id, (unsigned long long)len,
+           (unsigned long long)ram_at);
+      return false;
+    }
+  } else {
+    if (create) mkdir(path::shm_dir(), 0777);
+    file_of(id, f, sizeof f);
+    fd = open(f, create ? O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC : O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0 || (create && ftruncate(fd, static_cast<off_t>(len)) != 0)) {
+      logf("ikernel: IOSurface %u: %s: %s", id, f, strerror(errno));
+      if (fd >= 0) close(fd);
+      return false;
+    }
   }
   uint64_t addr = vm::allocate(len, vm::kHeapRangeLo);
-  void* r = addr ? mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0)
+  void* r = addr ? mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd,
+                        static_cast<off_t>(in_ram ? ram_at : 0))
                  : MAP_FAILED;
-  close(fd);
+  if (!in_ram) close(fd);  // (the surface RAM's file is the process's, kept)
   if (r == MAP_FAILED) {
     if (addr) vm::release(addr, len);
     return false;
   }
-  g_local.push_back({id, addr, len, 1});
+  g_local.push_back({id, addr, len, 1, in_ram, ram_at});
   *out = g_local.back();
   return true;
 }
@@ -168,17 +213,40 @@ void detach(uint32_t id) {
 }
 
 void drop_global(uint32_t id) {
-  bool gone = false;
+  bool gone = false, in_ram = false, on_gpu = false;
+  uint64_t ram_at = 0, ram_len = 0;
   {
     shm::Hold h(g->lock);
     Surface* s = find(id);
-    if (s && --s->refs <= 0) { s->used = false; gone = true; }
+    if (s && --s->refs <= 0) {
+      gone = true;
+      in_ram = s->in_ram, on_gpu = s->on_gpu, ram_at = s->ram_at, ram_len = s->ram_len;
+      if (in_ram) s->dying = true;  // its part of the surface RAM stays its own for now
+      else s->used = false;
+    }
   }
-  if (gone) {
+  if (!gone) return;
+  if (!in_ram) {
     char f[path::kMax + 64];
     file_of(id, f, sizeof f);
     unlink(f);
+    return;
   }
+  // The GPU's host writes its copy of a surface to the pixels as it lets go of them, after the
+  // surface's last holder has: the part is given out again only once it has.
+  if (on_gpu && !gpu::surface_gone(id)) {
+    logf("ikernel: IOSurface %u is gone and the GPU's host still uses its pixels: their %llu bytes stay unused",
+         id, (unsigned long long)ram_len);
+    return;
+  }
+  // Its memory back to the system, and zeros for the surface that takes the part next.
+  int fd = -1;
+  uint64_t ram_size = 0;
+  if (gpu::surface_ram(&fd, &ram_size))
+    fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, static_cast<off_t>(ram_at), static_cast<off_t>(ram_len));
+  shm::Hold h(g->lock);
+  for (auto& s : g->s)
+    if (s.used && s.dying && s.id == id) s.used = false;
 }
 
 // The create/lookup reply ("lock result"): 0x88 bytes, then one 0x98-byte record per
@@ -226,15 +294,18 @@ std::atomic<uint32_t>* word(const Local& l, uint64_t off) {
 
 int32_t lookup(uint32_t id, std::vector<uint8_t>& out) {
   Props p;
+  bool in_ram;
+  uint64_t ram_at;
   {
     shm::Hold h(g->lock);
     Surface* s = find(id);
     if (!s) return kIOReturnNotFound;
     s->refs++;
     p = s->p;
+    in_ram = s->in_ram, ram_at = s->ram_at;
   }
   Local l;
-  if (!attach(id, p.alloc_size, false, &l)) { drop_global(id); return kIOReturnNoMemory; }
+  if (!attach(id, p.alloc_size, false, &l, in_ram, ram_at)) { drop_global(id); return kIOReturnNoMemory; }
   reply(p, id, l, out);
   return 0;
 }
@@ -264,18 +335,24 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       Props p = *props;
       if (!layout(p)) return kIOReturnBadArgument;
       uint32_t id = 0;
+      // In the surface RAM where the GPU's host has one with room; a file of its own otherwise.
+      int ram_fd = -1;
+      uint64_t ram_size = 0, ram_at = 0;
+      const uint64_t ram_len = kStatePage + p.alloc_size;
+      bool in_ram = gpu::surface_ram(&ram_fd, &ram_size);
       {
         shm::Hold h(g->lock);
+        in_ram = in_ram && ram_room(ram_len, ram_size, &ram_at);
         for (auto& s : g->s)
           if (!s.used) {
             id = g->next_id++;
-            s = {true, id, 1, p};
+            s = {true, id, 1, p, in_ram, false, false, ram_at, ram_len};
             break;
           }
       }
       if (!id) return kIOReturnNoMemory;
       Local l;
-      if (!attach(id, p.alloc_size, true, &l)) { drop_global(id); return kIOReturnNoMemory; }
+      if (!attach(id, p.alloc_size, true, &l, in_ram, ram_at)) { drop_global(id); return kIOReturnNoMemory; }
       uint64_t rid = 0x100001000ull + id;
       memcpy(reinterpret_cast<void*>(l.addr + kStRegistryId), &rid, 8);
       *reinterpret_cast<uint8_t*>(l.addr + kStDisplayable) = 1;
@@ -340,6 +417,9 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
       Local l;
       if (!local(id, &l)) return static_cast<uint32_t>(kIOReturnNotFound);
       bool read_only = p[1] & 1;
+      // A surface the GPU works on in place: its pixels hold what the GPU drew once the lock
+      // is given, and what a CPU writes under it the GPU reads at its next use.
+      if (index == 2 && word(l, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, read_only);
       uint32_t seed = (index == 3 && !read_only) ? word(l, kStSeed)->fetch_add(1) + 1 : word(l, kStSeed)->load();
       if (p[2]) memcpy(reinterpret_cast<void*>(p[2]), &seed, 4);
       return 0;
@@ -371,15 +451,18 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
 
 bool hold(uint32_t id, Props* layout_out, void** base) {
   Props p;
+  bool in_ram;
+  uint64_t ram_at;
   {
     shm::Hold h(g->lock);
     Surface* s = find(id);
     if (!s) return false;
     p = s->p;
     s->refs++;
+    in_ram = s->in_ram, ram_at = s->ram_at;
   }
   Local l;
-  if (!attach(id, p.alloc_size, false, &l)) { drop_global(id); return false; }
+  if (!attach(id, p.alloc_size, false, &l, in_ram, ram_at)) { drop_global(id); return false; }
   *layout_out = p;
   *base = reinterpret_cast<void*>(l.addr + kStatePage);
   return true;
@@ -388,6 +471,26 @@ bool hold(uint32_t id, Props* layout_out, void** base) {
 void unhold(uint32_t id) {
   detach(id);
   drop_global(id);
+}
+
+bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length) {
+  Local l;
+  if (!local(id, &l) || !l.in_ram || base != l.addr + kStatePage || length > l.len - kStatePage) return false;
+  {
+    shm::Hold h(g->lock);
+    Surface* s = find(id);
+    if (!s || !s->in_ram) return false;
+    s->on_gpu = true;
+  }
+  word(l, kStOnGpu)->store(1);
+  *at = l.ram_at + kStatePage;
+  *pages_length = l.len - kStatePage;
+  return true;
+}
+
+void cpu_reads(uint32_t id) {
+  Local l;
+  if (local(id, &l) && word(l, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, true);
 }
 
 }  // namespace idroid::iosurface

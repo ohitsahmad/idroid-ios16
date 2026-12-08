@@ -17,7 +17,14 @@ javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/classes" $(find app/src -nam
 (cd "$O/dex" && zip -q -j ../base.apk classes.dex)
 mkdir -p "$O/lib/arm64-v8a"
 cp build/android/ikernel "$O/lib/arm64-v8a/libikernel.so"
-(cd "$O" && zip -q base.apk lib/arm64-v8a/libikernel.so)
+# The display link's two native pieces: the app's library and the relay a host of another user
+# runs as the app's (tools/display-relay.c), a program named as a library so that it is unpacked.
+NDK="${ANDROID_NDK:-$SDK/ndk/29.0.14206865}"
+CC="$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1)/bin/aarch64-linux-android29-clang"
+"$CC" -O2 -Wall -Wextra -shared -fPIC -o "$O/lib/arm64-v8a/libidroidpanel.so" app/jni/display.c \
+  -landroid -lnativewindow -llog
+"$CC" -O2 -Wall -Wextra -fPIE -pie -o "$O/lib/arm64-v8a/libidroidrelay.so" tools/display-relay.c
+(cd "$O" && zip -q base.apk lib/arm64-v8a/libikernel.so lib/arm64-v8a/libidroidpanel.so lib/arm64-v8a/libidroidrelay.so)
 "$BT/zipalign" -f 4 "$O/base.apk" "$O/aligned.apk"
 # One signing key for every build, so a new build installs over the last one.
 KS=build/debug.keystore

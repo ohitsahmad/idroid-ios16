@@ -52,6 +52,28 @@ enum Op : uint32_t {
   kEventWait = 9,
   // Sets the event of port in[0] to in[1].
   kEventSignal = 10,
+  // Shows the surface in[0] names (an IOSurface's id, as the textures made of it name it) on
+  // the display, from the GPU's own picture of it, with no copy (kernel/display_link.h).
+  // kIOReturnUnsupported where nothing takes the host's pictures now: the caller shows the
+  // surface's pages itself.
+  kPresent = 11,
+
+  // Surfaces in place: the GPU works on an IOSurface's own pages (reims-vgpu's surface blocks,
+  // cached), which then are bytes of one file of the host's, the surface RAM, that ikernel
+  // allocates every surface from. A surface block's call (kMethod, the kext's selector 0x109 in
+  // its six-input form) then carries two inputs more: in[6] the offset of the surface's pixels
+  // in the surface RAM and in[7] their length, both whole 16 KiB pages.
+  //
+  // The surface RAM: out[0] its size in bytes, the file as SCM_RIGHTS. kIOReturnUnsupported
+  // where the device uses no surface in place. Of no client.
+  kSurfaceRam = 12,
+  // A CPU's lock of the surface in[0] (an IOSurface's id), in[1] nonzero for one that only
+  // reads: returns once the surface's pages hold what the GPU drew, and has the GPU read them
+  // again after a lock that writes. Of no client; at once for a surface with no block.
+  kSurfaceLock = 13,
+  // The surface in[0] is gone from every process: returns once no block names its pages, so
+  // they may be another surface's. kIOReturnTimeout where one still does. Of no client.
+  kSurfaceGone = 14,
 };
 
 struct Request {

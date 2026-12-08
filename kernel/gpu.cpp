@@ -18,6 +18,7 @@
 #include <new>
 
 #include "gpu_link.h"
+#include "iosurface.h"
 #include "log.h"
 #include "shm.h"
 #include "vm.h"
@@ -55,6 +56,7 @@ constexpr uint32_t kRgfxSelFeatures = 3;
 constexpr uint32_t kRgfxSelOpenContext = 0x100;
 constexpr uint32_t kRgfxSelFree = 0x102;
 constexpr uint32_t kRgfxSelWaitCompletions = 0x107;
+constexpr uint32_t kRgfxSelSurfaceBlock = 0x109;
 constexpr uint32_t kRgfxSelDeviceInfo = 0x10b;
 constexpr uint32_t kRgfxWireVersion = 3;
 constexpr uint64_t kRgfxAllocationsOffset = 4ull << 20;
@@ -156,6 +158,17 @@ bool adopt(const char* from, const std::vector<uint8_t>& bytes) {
 
 // The host's socket, "" for none. Set before the first fork.
 std::string g_host;
+
+// Connections of no client's, for the calls any thread makes (a surface's lock): one a call in
+// flight, kept for the next. A fork's child has none of its parent's.
+std::mutex g_plain_lock;
+std::vector<int> g_plain;
+int g_plain_pid = 0;
+
+// The surface RAM's file here: -1 before the first ask, -2 where the host has none.
+std::mutex g_ram_lock;
+int g_ram_fd = -1;
+uint64_t g_ram_size = 0;
 
 // This process's client at the host (g_lock).
 uint64_t g_client = 0, g_key = 0;
@@ -326,6 +339,17 @@ int32_t host_method(uint32_t selector, const std::vector<uint64_t>& in, const st
   if (in.size() > gpulink::kScalars || out.size() > gpulink::kScalars ||
       struct_in.size() > gpulink::kStructMax)
     return kIOReturnBadArgument;
+  if (selector == kRgfxSelSurfaceBlock && in.size() == 6 && op == gpulink::kMethod) {
+    // A surface's block in place (base, length, size, 1, IOSurfaceID, cacheable): the host
+    // hears where the surface's pixels lie in the surface RAM. One that lies in none is copied.
+    uint64_t at = 0, length = 0;
+    if (!iosurface::pages_for_gpu(static_cast<uint32_t>(in[4]), in[0], in[1], &at, &length))
+      return kIOReturnUnsupported;
+    std::vector<uint64_t> more(in);
+    more.push_back(at);
+    more.push_back(length);
+    return host_method(selector, more, struct_in, struct_out_max, out, struct_out, op);
+  }
   if (selector == kRgfxSelFree && in.size() == 1) {
     // The block leaves the process before the host learns of its release.
     std::lock_guard<std::mutex> hold(g_lock);
@@ -491,6 +515,8 @@ void reset_after_fork() {
   // The parent's client is the parent's: its connections are only closed here, which ends
   // nothing while the parent holds them, and its window's range is free again.
   new (&g_lock) std::mutex();
+  new (&g_plain_lock) std::mutex();
+  new (&g_ram_lock) std::mutex();
   if (g_host.empty()) {
     g_slot = -1;  // the parent's, by its pid in the table
   } else {
@@ -674,5 +700,70 @@ bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms) {
 }
 
 void event_signal(uint64_t name, uint64_t value) { display_call(gpulink::kEventSignal, {name, value}); }
+
+bool present_surface(uint32_t surface) { return display_call(gpulink::kPresent, {surface}) == 0; }
+
+namespace {
+int32_t any_call(gpulink::Op op, std::initializer_list<uint64_t> in) {
+  if (g_host.empty()) return kIOReturnUnsupported;
+  int fd = -1;
+  {
+    std::lock_guard<std::mutex> hold(g_plain_lock);
+    if (g_plain_pid != getpid()) {
+      for (int old : g_plain) ::close(old);
+      g_plain.clear();
+      g_plain_pid = getpid();
+    }
+    if (!g_plain.empty()) {
+      fd = g_plain.back();
+      g_plain.pop_back();
+    }
+  }
+  if (fd < 0) fd = dial();
+  if (fd < 0) return kIOReturnNotReady;
+  const int32_t r = plain_call(fd, op, in);
+  if (r == kIOReturnNotReady) {
+    ::close(fd);
+    return r;
+  }
+  std::lock_guard<std::mutex> hold(g_plain_lock);
+  if (g_plain_pid == getpid() && g_plain.size() < 4) g_plain.push_back(fd);
+  else ::close(fd);
+  return r;
+}
+
+}  // namespace
+
+bool surface_ram(int* fd, uint64_t* size) {
+  if (g_host.empty()) return false;
+  std::lock_guard<std::mutex> hold(g_ram_lock);
+  if (g_ram_fd == -1) {
+    g_ram_fd = -2;
+    const int link = dial();
+    if (link >= 0) {
+      gpulink::Request rq{};
+      rq.magic = gpulink::kMagic;
+      rq.op = gpulink::kSurfaceRam;
+      gpulink::Reply rp{};
+      std::vector<uint8_t> bytes;
+      int file = -1;
+      if (exchange(link, rq, nullptr, rp, bytes, &file) && rp.result == 0 && file >= 0 && rp.out[0] != 0) {
+        g_ram_fd = file;
+        g_ram_size = rp.out[0];
+      } else if (file >= 0) {
+        ::close(file);
+      }
+      ::close(link);
+    }
+  }
+  if (g_ram_fd < 0) return false;
+  *fd = g_ram_fd;
+  *size = g_ram_size;
+  return true;
+}
+
+void surface_lock(uint32_t id, bool read_only) { any_call(gpulink::kSurfaceLock, {id, read_only ? 1u : 0u}); }
+
+bool surface_gone(uint32_t id) { return any_call(gpulink::kSurfaceGone, {id}) == 0; }
 
 }  // namespace idroid::gpu

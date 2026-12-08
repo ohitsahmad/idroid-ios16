@@ -26,14 +26,21 @@ constexpr uint32_t kFrameMagic = 0x42464449;  // 'IDFB'
 constexpr uint32_t kPowerMagic = 0x57504449;  // 'IDPW'
 constexpr uint32_t kTouchMagic = 0x43544449;  // 'IDTC'
 constexpr uint32_t kKeyMagic = 0x594b4449;    // 'IDKY'
+constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
 
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
 uint32_t g_changes = 0;  // changed() calls (under g_lock)
+uint32_t g_host_changes = 0;  // those of pictures the GPU's host shows itself (under g_lock)
 std::atomic<bool (*)(Picture*)> g_scanout_lock{nullptr};
 std::atomic<void (*)()> g_scanout_unlock{nullptr};
 bool g_power = true;
-bool g_client_gone = false;
+// A client of the panel link: the app that shows the panel, a tool beside it (tools/panel.py).
+struct PanelClient {
+  int fd;
+  bool gone = false;  // its connection ended (under g_lock)
+  bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)
+};
 std::atomic<InputSink> g_sink{nullptr};
 std::atomic<bool> g_started{false};
 
@@ -51,7 +58,8 @@ bool write_all(int fd, const void* p, size_t n) {
 
 // Reads the client's input until it closes the connection.
 void* touch_main(void* arg) {
-  int fd = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+  PanelClient* client = static_cast<PanelClient*>(arg);
+  const int fd = client->fd;
   uint8_t pkt[20];
   size_t have = 0;
   while (true) {
@@ -75,13 +83,18 @@ void* touch_main(void* arg) {
       in.kind = Input::kKey;
       in.a = w[0] << 16 | (w[1] & 0xffff);
       in.b = w[2];
+    } else if (magic == kNoPicturesMagic) {
+      pthread_mutex_lock(&g_lock);
+      client->host_shown = w[0] == 0;
+      pthread_mutex_unlock(&g_lock);
+      continue;
     } else {
       break;
     }
     if (InputSink sink = g_sink.load()) sink(in);
   }
   pthread_mutex_lock(&g_lock);
-  g_client_gone = true;
+  client->gone = true;
   pthread_cond_broadcast(&g_cond);
   pthread_mutex_unlock(&g_lock);
   return nullptr;
@@ -120,24 +133,27 @@ uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
   return hash ? hash : 1;
 }
 
-// One client: it gets the picture as it is now, then every change of it.
-void serve_client(int fd) {
+// One client, on a thread of its own: it gets the picture as it is now, then every change of
+// it. Each client's input goes to the one sink.
+void* serve_client(void* arg) {
+  PanelClient client{static_cast<int>(reinterpret_cast<intptr_t>(arg))};
+  const int fd = client.fd;
   int one = 1;
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
   pthread_mutex_lock(&g_lock);
-  g_client_gone = false;
   uint32_t seen = g_changes - 1;  // the picture as it is counts as a change
+  uint32_t seen_host = g_host_changes;
   pthread_mutex_unlock(&g_lock);
   pthread_t reader;
-  create_host_thread(&reader, nullptr, touch_main, reinterpret_cast<void*>(static_cast<intptr_t>(fd)));
+  create_host_thread(&reader, nullptr, touch_main, &client);
   std::vector<uint8_t> out;
   uint64_t sent_hash = 0, scanned_at = 0;
   int sent_power = -1;
   while (true) {
     uint32_t hdr[4] = {};
     pthread_mutex_lock(&g_lock);
-    while (!g_client_gone && g_changes == seen && sent_power == g_power) pthread_cond_wait(&g_cond, &g_lock);
-    bool gone = g_client_gone;
+    while (!client.gone && g_changes == seen && sent_power == g_power) pthread_cond_wait(&g_cond, &g_lock);
+    bool gone = client.gone;
     bool power_changed = !gone && sent_power != g_power;
     if (power_changed) {
       sent_power = g_power;
@@ -154,8 +170,13 @@ void serve_client(int fd) {
     uint64_t now = now_ms(), gap = 1000 / kMaxFps;
     if (now - scanned_at < gap) usleep(static_cast<useconds_t>((gap - (now - scanned_at)) * 1000));
     pthread_mutex_lock(&g_lock);
+    // Nothing to read for a client that takes none of the host's pictures, where every change
+    // since was one of those.
+    const bool skip = !client.host_shown && g_changes - seen == g_host_changes - seen_host;
     seen = g_changes;  // changes from here on are another picture
+    seen_host = g_host_changes;
     pthread_mutex_unlock(&g_lock);
+    if (skip) continue;
     scanned_at = now_ms();
     uint32_t w = 0, h = 0;
     uint64_t hash = scan(&out, &w, &h);
@@ -170,6 +191,7 @@ void serve_client(int fd) {
   shutdown(fd, SHUT_RDWR);
   pthread_join(reader, nullptr);
   close(fd);
+  return nullptr;
 }
 
 void* listen_main(void*) {
@@ -180,7 +202,7 @@ void* listen_main(void*) {
   sa.sin_family = AF_INET;
   sa.sin_port = htons(static_cast<uint16_t>(g_port));
   sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, 1) != 0) {
+  if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, 4) != 0) {
     // Another process has the panel (a second framebuffer client), or no network.
     logf("ikernel: panel link: cannot listen on 127.0.0.1:%d: errno %d", g_port, errno);
     if (ls >= 0) close(ls);
@@ -193,7 +215,12 @@ void* listen_main(void*) {
       if (errno == EINTR) continue;
       break;
     }
-    serve_client(fd);
+    pthread_t thread;
+    if (create_host_thread(&thread, nullptr, serve_client, reinterpret_cast<void*>(static_cast<intptr_t>(fd))) != 0) {
+      close(fd);
+      continue;
+    }
+    pthread_detach(thread);
   }
   close(ls);
   return nullptr;
@@ -350,11 +377,12 @@ void set_scanout(bool (*lock)(Picture*), void (*unlock)()) {
   g_scanout_unlock.store(unlock);
 }
 
-void changed() {
+void changed(bool shown_by_host) {
   if (g_port <= 0) return;
   start();
   pthread_mutex_lock(&g_lock);
   ++g_changes;
+  if (shown_by_host) ++g_host_changes;
   pthread_cond_broadcast(&g_cond);
   pthread_mutex_unlock(&g_lock);
 }

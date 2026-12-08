@@ -2,6 +2,11 @@
 // surfaces are files beside the guest root that every process maps by id, a table of them
 // sits in the shared arena. Each file starts with one page of state shared by all clients
 // (seed, use count, ...) followed by the pixels.
+//
+// With a GPU whose host has a surface RAM (kernel/gpu.h), a surface is a part of that one file
+// instead, laid out the same, so the GPU works on its pixels in place: the host's device keeps
+// its own copy of a surface it draws into, and a CPU's lock of the surface (the lock trap) is
+// where that copy reaches the pixels.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -44,5 +49,14 @@ uint64_t trap(uint32_t index, const uint64_t* p);
 // until unhold. False if there is no such surface.
 bool hold(uint32_t id, Props* layout, void** base);
 void unhold(uint32_t id);
+
+// For the GPU (the bundle's ask for a surface's block in place): where the pixels of surface
+// `id`, which this process maps at `base` and asks `length` bytes of, lie in the surface RAM,
+// as whole pages. False for a surface that lies in none, or is not that. The surface's CPU
+// locks go to the GPU's host from here on.
+bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length);
+// Before this process reads the pixels of surface `id` without a lock of the client's (the
+// panel link's scan of the front buffer): they hold what the GPU drew.
+void cpu_reads(uint32_t id);
 
 }  // namespace idroid::iosurface

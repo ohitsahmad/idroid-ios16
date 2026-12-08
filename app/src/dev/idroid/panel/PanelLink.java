@@ -19,6 +19,7 @@ final class PanelLink {
     private static final int POWER = 0x57504449;  // 'IDPW'
     private static final int TOUCH = 0x43544449;  // 'IDTC'
     private static final int KEY = 0x594B4449;    // 'IDKY'
+    private static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
 
     static final int DOWN = 0, MOVE = 1, UP = 2;
     /** HID consumer page usages of the phone's buttons. */
@@ -83,6 +84,8 @@ final class PanelLink {
                 s.setTcpNoDelay(true);
                 outgoing.clear();
                 socket = s;
+                // The pictures the GPU's host shows come as its buffers (DisplayLink), not here.
+                if (DisplayLink.LOADED) send(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0));
                 listener.onConnection(true);
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 while (running) {

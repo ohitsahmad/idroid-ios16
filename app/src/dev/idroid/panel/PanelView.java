@@ -89,6 +89,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             surfaceReady = true;
             downSince = SystemClock.uptimeMillis();  // nobody saw how long it has been down
         }
+        DisplayLink.surface(holder.getSurface());
         draw();
         keepMoving();
     }
@@ -101,6 +102,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
+        DisplayLink.surface(null);
         synchronized (lock) {
             surfaceReady = false;
         }
@@ -117,6 +119,19 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         synchronized (lock) {
             screen.set(left, top, left + w, top + h);
         }
+        placeLayer();
+    }
+
+    /** Where the GPU's own pictures go, when the host sends those (DisplayLink). */
+    private void placeLayer() {
+        int l, t, w, h;
+        synchronized (lock) {
+            l = Math.round(screen.left);
+            t = Math.round(screen.top);
+            w = Math.round(screen.width());
+            h = Math.round(screen.height());
+        }
+        DisplayLink.panel(l, t, w, h, panelOn);
     }
 
     private void draw() {
@@ -204,6 +219,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     @Override
     public void onPower(boolean on) {
         panelOn = on;
+        placeLayer();
         draw();
     }
 
