@@ -8,7 +8,7 @@
 # in /data/local/tmp/idroid/root and unpacked in work/rootfs (README). The first run copies
 # the System volume from the staged root into the app (about 23 GB, two minutes) and makes
 # a new Data volume; the staged copy is not needed afterwards. The first boot of that
-# volume is slow (data migration and the installation of the system apps: 15 to 25 minutes
+# volume is slow (data migration and the installation of the system apps: about ten minutes
 # in the app, at the Apple logo with a progress bar); later boots take under a minute to
 # the lock screen. ANDROID_SERIAL selects the device.
 set -e
@@ -35,8 +35,7 @@ if ! dsh "[ -e $D/root/private/var/.data-volume ]"; then
   echo "making the Data volume (once)..."
   # As restore leaves it: what the firmware image has under /private/var (directories the
   # daemons expect, the staged system apps), from the unpacked image on this machine. The
-  # first boot does the rest (data migration, installing the system apps): about eight
-  # minutes at the Apple logo with a progress bar.
+  # first boot does the rest (data migration, installing the system apps).
   dsh "rm -rf $D/root/private/var $D/root/private/xarts"
   COPYFILE_DISABLE=1 tar cf - -C work/rootfs/private var | adb exec-in $AS tar xf - -C $D/root/private
   dsh "touch $D/root/private/var/.data-volume"

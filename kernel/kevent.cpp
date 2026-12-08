@@ -106,6 +106,10 @@ constexpr uint32_t NOTE_WL_THREAD_REQUEST = 0x1, NOTE_WL_SYNC_WAIT = 0x4, NOTE_W
                    NOTE_WL_IGNORE_ESTALE = 0x100;
 std::atomic<uint32_t> g_wl_seq{0};  // bumped on every SYNC_WAKE
 Knote g_knotes[kMaxKnotes];
+// One past the highest knote slot this process has used (slots are handed out lowest
+// first, so the used ones sit at the bottom): what a scan of the table has to cover. The
+// table is megabytes; a process has tens to hundreds of knotes.
+int g_knote_end;
 Kq g_kqs[kMaxKqs];
 Lock g_lock;
 int g_workq_kq = -1;
@@ -188,10 +192,20 @@ void* epoll_main(void*) {
   return nullptr;
 }
 
+// A free knote slot (the lowest), or -1. The caller marks it used.
+int free_knote() {
+  for (int j = 0; j < kMaxKnotes; ++j)
+    if (!g_knotes[j].used) {
+      if (j >= g_knote_end) g_knote_end = j + 1;
+      return j;
+    }
+  return -1;
+}
+
 // The thread holding a workloop's drain lock right now (0: free), read from the dispatch
 // queue state its thread request names (low 32 bits: owner port | DLOCK bits).
 uint32_t wl_lock_owner(int kq) {
-  for (int j = 0; j < kMaxKnotes; ++j) {
+  for (int j = 0; j < g_knote_end; ++j) {
     Knote& k = g_knotes[j];
     if (k.used && k.kq == kq && k.kev.filter == EVFILT_WORKLOOP && (k.kev.fflags & NOTE_WL_THREAD_REQUEST) &&
         k.kev.ext[1]) {
@@ -210,34 +224,37 @@ uint32_t wl_lock_owner(int kq) {
 uint8_t g_wl_stall[kMaxKqs];
 void wl_watchdog() {
   Hold h(g_lock);
+  // The first deliverable knote of each kqueue, in one pass over the knotes.
+  static int32_t ready[kMaxKqs];
+  for (int q = 0; q < kMaxKqs; ++q) ready[q] = -1;
+  for (int i = 0; i < g_knote_end; ++i) {
+    Knote& n = g_knotes[i];
+    if (n.used && n.enabled && n.active && !n.busy && n.kq >= 0 && n.kq < kMaxKqs && ready[n.kq] < 0) ready[n.kq] = i;
+  }
   for (int q = 0; q < kMaxKqs; ++q) {
     Kq& k = g_kqs[q];
     if (!k.used || !k.wl_id) { g_wl_stall[q] = 0; continue; }
-    int ready = -1;
-    for (int i = 0; i < kMaxKnotes; ++i) {
-      Knote& n = g_knotes[i];
-      if (n.used && n.kq == q && n.enabled && n.active && !n.busy) { ready = i; break; }
-    }
-    bool stalled = ready >= 0 && !k.requested && !k.servicing && !k.owner && !wl_lock_owner(q);
+    bool stalled = ready[q] >= 0 && !k.requested && !k.servicing && !k.owner && !wl_lock_owner(q);
     if (!stalled) { g_wl_stall[q] = 0; continue; }
     if (++g_wl_stall[q] < 2) continue;
     g_wl_stall[q] = 0;
-    Knote& n = g_knotes[ready];
+    Knote& n = g_knotes[ready[q]];
     logf("ikernel: workloop %#llx stalled (pid %d): knote %d ident %#llx filter %d, owner %#x: thread requested",
-         (unsigned long long)k.wl_id, proc::self_pid(), ready, (unsigned long long)n.kev.ident, n.kev.filter, k.owner);
+         (unsigned long long)k.wl_id, proc::self_pid(), ready[q], (unsigned long long)n.kev.ident, n.kev.filter, k.owner);
     k.requested = true;
     threads::workloop_request(k.wl_id, k.wl_qos);
   }
 }
 
 void* timer_main(void*) {
+  uint64_t watchdog_at = 0;
   while (true) {
     uint32_t seq = g_timer_seq.load();
     uint64_t next = UINT64_MAX;
     {
       Hold h(g_lock);
       uint64_t now = now_abs();
-      for (int i = 0; i < kMaxKnotes; ++i) {
+      for (int i = 0; i < g_knote_end; ++i) {
         Knote& k = g_knotes[i];
         if (!k.used || k.kev.filter != EVFILT_TIMER || !k.deadline) continue;
         if (k.deadline <= now) {
@@ -254,11 +271,14 @@ void* timer_main(void*) {
         if (k.deadline && k.deadline < next) next = k.deadline;
       }
     }
-    wl_watchdog();
-    // At most a second between watchdog passes.
+    // The watchdog runs once a second (this loop also turns whenever a timer is set).
     {
       uint64_t now = now_abs(), sec = ns_to_abs(1000000000ull);
-      if (next == UINT64_MAX || next > now + sec) next = now + sec;
+      if (now >= watchdog_at) {
+        wl_watchdog();
+        watchdog_at = now_abs() + sec;
+      }
+      if (next == UINT64_MAX || next > watchdog_at) next = watchdog_at;
     }
     struct timespec ts, *tp = nullptr;
     if (next != UINT64_MAX) {
@@ -308,7 +328,7 @@ void* proc_main(void*) {
     bool children = proc::poll_children();
     {
       Hold h(g_lock);
-      for (int i = 0; i < kMaxKnotes; ++i)
+      for (int i = 0; i < g_knote_end; ++i)
         if (g_knotes[i].used && g_knotes[i].kev.filter == EVFILT_PROC) proc_check(i);
     }
     shm::wait(w, seq, children ? 1000000000ll : -1);
@@ -370,7 +390,7 @@ void timer_set(Knote& k) {
 }
 
 int find(int kq, uint64_t ident, int16_t filter, uint64_t udata, bool udata_specific) {
-  for (int i = 0; i < kMaxKnotes; ++i) {
+  for (int i = 0; i < g_knote_end; ++i) {
     Knote& k = g_knotes[i];
     if (k.used && !k.dying && k.kq == kq && k.kev.ident == ident && k.kev.filter == filter &&
         (!udata_specific || k.kev.udata == udata))
@@ -439,8 +459,7 @@ int apply(int kq, const Kev& c) {
   }
   if (i < 0) {
     if (!(c.flags & EV_ADD)) return d::ENOENT_;
-    for (int j = 0; j < kMaxKnotes; ++j)
-      if (!g_knotes[j].used) { i = j; break; }
+    i = free_knote();
     if (i < 0) return d::ENOMEM_;
     Knote& k = g_knotes[i];
     k = {};
@@ -677,7 +696,7 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
 int collect(int kq, Kev* out, int max, uint64_t* data_top, uint64_t data_bottom, bool stack_data,
             int manager = -1) {
   int n = 0;
-  for (int i = 0; i < kMaxKnotes && n < max; ++i) {
+  for (int i = 0; i < g_knote_end && n < max; ++i) {
     Knote& k = g_knotes[i];
     if (!k.used || k.kq != kq || !k.enabled || !k.active) continue;
     if (manager >= 0 && is_manager(k.kev.qos) != (manager == 1)) continue;
@@ -763,7 +782,7 @@ void store(uint64_t addr, int which, const Kev& k) {
 int reclaim_workloops() {
   static uint16_t knotes[kMaxKqs];
   memset(knotes, 0, sizeof knotes);
-  for (int i = 0; i < kMaxKnotes; ++i)
+  for (int i = 0; i < g_knote_end; ++i)
     if (g_knotes[i].used && g_knotes[i].kq >= 0 && g_knotes[i].kq < kMaxKqs && knotes[g_knotes[i].kq] < 0xffff)
       knotes[g_knotes[i].kq]++;
   int freed = 0;
@@ -840,7 +859,7 @@ int apply_workloop(int kq, const Kev& c) {
   }
   if (!q.owner && !q.servicing && !q.requested && !wl_lock_owner(kq)) {
     // Ownership ended (or was never held): pending work gets a thread now.
-    for (int j = 0; j < kMaxKnotes; ++j) {
+    for (int j = 0; j < g_knote_end; ++j) {
       Knote& k = g_knotes[j];
       if (k.used && k.kq == kq && k.enabled && k.active) {
         q.requested = true;
@@ -857,8 +876,7 @@ int apply_workloop(int kq, const Kev& c) {
       return 0;  // ASYNC_LEAVE: request withdrawn
     }
     if (i < 0) {
-      for (int j = 0; j < kMaxKnotes; ++j)
-        if (!g_knotes[j].used) { i = j; break; }
+      i = free_knote();
       if (i < 0) return d::ENOMEM_;
       g_knotes[i] = {};
       g_knotes[i].used = true;
@@ -886,8 +904,7 @@ int apply_workloop(int kq, const Kev& c) {
       return 0;
     }
     if (i < 0) {
-      for (int j = 0; j < kMaxKnotes; ++j)
-        if (!g_knotes[j].used) { i = j; break; }
+      i = free_knote();
       if (i < 0) return d::ENOMEM_;
       g_knotes[i] = {};
       g_knotes[i].used = true;
@@ -903,8 +920,7 @@ int apply_workloop(int kq, const Kev& c) {
   }
   if (c.fflags & NOTE_WL_SYNC_WAIT) {
     if (i < 0) {
-      for (int j = 0; j < kMaxKnotes; ++j)
-        if (!g_knotes[j].used) { i = j; break; }
+      i = free_knote();
       if (i < 0) return d::ENOMEM_;
       g_knotes[i] = {};
       g_knotes[i].used = true;
@@ -978,7 +994,7 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
   // servicer then); other events still go to this thread.
   int held[64], nheld = 0;
   if (q.owner && q.owner != thread) {
-    for (int j = 0; j < kMaxKnotes && nheld < 64; ++j) {
+    for (int j = 0; j < g_knote_end && nheld < 64; ++j) {
       Knote& k = g_knotes[j];
       if (k.used && k.kq == kq && k.enabled && k.kev.filter == EVFILT_WORKLOOP) {
         k.enabled = false;
@@ -994,7 +1010,7 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
   q.servicer = n > 0 ? thread : 0;
   if (n == 0 && !q.requested && !q.owner && !wl_lock_owner(kq)) {
     // Work that arrived while it was being served gets a new thread.
-    for (int i = 0; i < kMaxKnotes; ++i) {
+    for (int i = 0; i < g_knote_end; ++i) {
       Knote& k = g_knotes[i];
       if (k.used && k.kq == kq && k.enabled && k.active) {
         q.requested = true;
@@ -1028,8 +1044,9 @@ void reset_after_fork() {
   new (&g_lock) Lock();
   // Only what the parent used is written: the tables are megabytes, and a page that is
   // written becomes this process's own (every guest process is a fork of its parent).
-  for (auto& k : g_knotes)
-    if (k.used) k = {};
+  for (int i = 0; i < g_knote_end; ++i)
+    if (g_knotes[i].used) g_knotes[i] = {};
+  g_knote_end = 0;
   for (auto& q : g_kqs) {
     if (!q.used) continue;
     if (q.fd >= 0) close(q.fd);
@@ -1241,7 +1258,7 @@ void workq_apply(uint64_t changes, int nchanges) {
 bool workq_pending(bool manager) {
   Hold h(g_lock);
   if (g_workq_kq < 0) return false;
-  for (int i = 0; i < kMaxKnotes; ++i) {
+  for (int i = 0; i < g_knote_end; ++i) {
     Knote& k = g_knotes[i];
     if (k.used && k.kq == g_workq_kq && k.enabled && k.active && is_manager(k.kev.qos) == manager)
       return true;
@@ -1256,7 +1273,7 @@ static void dump_state() {
     if (!k.used) continue;
     logf("  kq %d%s wl %#llx servicing %d servicer %#x requested %d owner %#x qos %d", q, k.workq ? " (workq)" : "",
          (unsigned long long)k.wl_id, k.servicing, k.servicer, k.requested, k.owner, k.wl_qos);
-    for (int i = 0; i < kMaxKnotes; ++i) {
+    for (int i = 0; i < g_knote_end; ++i) {
       const Knote& n = g_knotes[i];
       if (!n.used || n.kq != q) continue;
       logf("    knote ident %#llx filter %d flags %#x fflags %#x udata %#llx enabled %d active %d busy %d dying %d deferred %d delivered %u",
