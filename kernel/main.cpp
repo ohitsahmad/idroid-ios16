@@ -1,0 +1,146 @@
+// ikernel: runs one iOS program from the firmware root with this process as its kernel.
+//
+//   ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... /guest/path [args...]
+#include <cstdint>
+#include <dirent.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "hostlink.h"
+#include "commpage.h"
+#include "loader.h"
+#include "log.h"
+#include "path.h"
+#include "signals.h"
+#include "threads.h"
+#include "ipc.h"
+#include "shm.h"
+#include "proc.h"
+#include "iosurface.h"
+#include "memobj.h"
+#include "vm.h"
+
+using namespace idroid;
+
+namespace idroid {
+char g_exe_path[1024];
+}
+
+namespace {
+
+void usage() {
+  fprintf(stderr,
+          "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
+          "[--panel-port N] "
+          "/guest/program [args...]\n");
+  exit(2);
+}
+
+uint32_t parse_log(const char* s) {
+  uint32_t m = 0;
+  struct { const char* n; Log l; } kNames[] = {
+      {"trap", Log::kTrap}, {"missing", Log::kMissing}, {"load", Log::kLoad},
+      {"vm", Log::kVm}, {"path", Log::kPath}, {"enter", Log::kEnter}, {"caller", Log::kCaller}};
+  char buf[256];
+  snprintf(buf, sizeof buf, "%s", s);
+  for (char* tok = strtok(buf, ","); tok; tok = strtok(nullptr, ","))
+    for (auto& n : kNames)
+      if (strcmp(tok, n.n) == 0) m |= static_cast<uint32_t>(n.l);
+  return m;
+}
+
+// Until the guest's handlers are in place: a system call the host's own seccomp filter
+// rejects (an Android app's processes run under one) would end the process silently.
+void host_rejects_syscall(int, siginfo_t* si, void*) {
+  char line[96];
+  int n = snprintf(line, sizeof line, "ikernel: the host's seccomp filter rejects system call %d\n", si->si_syscall);
+  if (write(2, line, static_cast<size_t>(n)) < 0) {}
+  _exit(126);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  {
+    struct sigaction sa{};
+    sa.sa_sigaction = host_rejects_syscall;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSYS, &sa, nullptr);
+  }
+  const char* root = nullptr;
+  int first_pid = -1;
+  const char* envs[64];
+  int nenv = 0;
+  envs[nenv++] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin";
+  envs[nenv++] = "HOME=/var/root";
+  envs[nenv++] = "TMPDIR=/tmp/";
+  int i = 1;
+  for (; i < argc && argv[i][0] == '-'; ++i) {
+    if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];
+    else if (!strcmp(argv[i], "--log") && i + 1 < argc) g_log_mask |= parse_log(argv[++i]);
+    else if (!strcmp(argv[i], "-e") && i + 1 < argc && nenv < 62) envs[nenv++] = argv[++i];
+    else if (!strcmp(argv[i], "--guest-env") && i + 1 < argc && proc::g_nguest_env < 16)
+      proc::g_guest_env[proc::g_nguest_env++] = argv[++i];
+    else if (!strcmp(argv[i], "--probe-after") && i + 1 < argc) g_probe_after = static_cast<uint32_t>(atoi(argv[++i]));
+    else if (!strcmp(argv[i], "--poke") && i + 1 < argc) {
+      char* end;
+      uint64_t addr = strtoull(argv[++i], &end, 16);
+      if (*end == '=') poke_add(addr, static_cast<uint32_t>(strtoul(end + 1, nullptr, 16)));
+    }
+    else if (!strcmp(argv[i], "--probe") && i + 1 < argc) {
+      char* end;
+      uint64_t addr = strtoull(argv[++i], &end, 16);
+      int hits = 1, reg = -1;
+      long long off = 0, off2 = INT64_MIN;
+      if (*end == ':') hits = static_cast<int>(strtol(end + 1, &end, 10));
+      if (*end == ':') reg = static_cast<int>(strtol(end + 1, &end, 10));
+      if (*end == ':') off = strtoll(end + 1, &end, 16);
+      if (*end == ':') off2 = strtoll(end + 1, &end, 16);
+      probe_add(addr, hits, reg, off, off2);
+    }
+    else if (!strcmp(argv[i], "--pid") && i + 1 < argc) first_pid = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--panel-port") && i + 1 < argc) hostlink::g_port = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--only") && i + 1 < argc) snprintf(g_log_only, sizeof g_log_only, "%s", argv[++i]);
+    else usage();
+  }
+  if (!root || i >= argc) usage();
+  envs[nenv] = nullptr;
+  const char* program = argv[i];
+  snprintf(g_exe_path, sizeof g_exe_path, "%s", program);
+
+  log_init();
+  path::set_root(root);
+  {
+    // A boot starts with no POSIX shared memory objects.
+    char cmd[path::kMax + 64];
+    snprintf(cmd, sizeof cmd, "%s/../.ikernel-shm", root);
+    if (DIR* d = opendir(cmd)) {
+      while (dirent* e = readdir(d)) {
+        if (e->d_name[0] == '.') continue;
+        char f[path::kMax + 300];
+        snprintf(f, sizeof f, "%s/%s", cmd, e->d_name);
+        unlink(f);
+      }
+      closedir(d);
+    }
+  }
+  shm::init();
+  // launchd is pid 1; other first programs (tests) get an ordinary pid, since pid 1
+  // makes dyld point stdin/stdout/stderr at /dev/null.
+  if (first_pid < 0) first_pid = strcmp(program, "/sbin/launchd") == 0 ? 1 : 100;
+  ipc::init(first_pid);
+  proc::init_first(first_pid);
+  memobj::init();
+  iosurface::init();
+  vm::reserve_all();
+  install_signal_handlers();
+  install_seccomp();
+  char* gargv[64];
+  int gargc = 0;
+  for (int k = i; k < argc && gargc < 63; ++k) gargv[gargc++] = argv[k];
+  gargv[gargc] = nullptr;
+  proc::exec_image(program, gargv, envs);
+}

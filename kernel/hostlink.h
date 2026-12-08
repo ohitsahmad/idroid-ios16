@@ -1,0 +1,52 @@
+// The host's end of the device's panel. The phone has a display and a touch sensor wired
+// to the SoC; here both end at a TCP socket on the loopback interface, where one host
+// program at a time (the Android app showing the screen) takes the frames the
+// framebuffer presents and sends the touches the digitizer reports.
+//
+// Server to client, 16-byte headers:
+//   a frame: u32 'IDFB', u32 width, u32 height, u32 sequence, then width * height * 4
+//     bytes of RGBA (sent when the picture is not the one sent last);
+//   the panel's power: u32 'IDPW', u32 on, u32 0, u32 0 (off: the screen is dark whatever
+//     the last frame was).
+// Client to server, 20 bytes each:
+//   a touch change: u32 'IDTC', u32 finger, u32 phase (0 down, 1 move, 2 up), f32 x,
+//     f32 y (0..1 across the panel, origin top left);
+//   a button change: u32 'IDKY', u32 HID usage page, u32 usage, u32 down, u32 0.
+// All little-endian. The process whose framebuffer or digitizer client comes first
+// (backboardd) serves the socket.
+#pragma once
+#include <cstdint>
+
+namespace idroid::hostlink {
+
+inline constexpr int kDefaultPort = 27042;
+extern int g_port;  // --panel-port; 0: no socket
+
+struct Input {
+  enum Kind : uint32_t { kTouch, kKey } kind;
+  uint32_t a, b;  // touch: finger, phase; key: usage page << 16 | usage, down
+  float x, y;     // touch
+};
+using InputSink = void (*)(const Input&);
+
+// Starts serving (once per process). Input goes to the sink, on the link's thread.
+void start();
+void set_input_sink(InputSink sink);
+
+// The panel is switched on or off (it starts on).
+void power(bool on);
+
+// The picture: what the framebuffer shows now, BGRA rows of bytes_per_row bytes. The link
+// reads it between lock and unlock (lock: false if there is none), when it is told the
+// picture changed and has a client to send it to: at most kMaxFps times a second, and
+// not at all if what it reads is what it sent last.
+struct Picture {
+  const uint8_t* bgra;
+  uint32_t width, height;
+  uint64_t bytes_per_row;
+};
+inline constexpr int kMaxFps = 30;
+void set_scanout(bool (*lock)(Picture*), void (*unlock)());
+void changed();
+
+}  // namespace idroid::hostlink

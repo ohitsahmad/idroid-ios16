@@ -1,0 +1,363 @@
+#include "iosurface.h"
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+
+#include "ipc.h"
+#include "log.h"
+#include "path.h"
+#include "shm.h"
+#include "vm.h"
+
+namespace idroid::iosurface {
+namespace {
+
+constexpr int32_t kIOReturnBadArgument = static_cast<int32_t>(0xe00002c2);
+constexpr int32_t kIOReturnNoMemory = static_cast<int32_t>(0xe00002bd);
+constexpr int32_t kIOReturnNotFound = static_cast<int32_t>(0xe00002f0);
+constexpr int32_t kIOReturnUnsupported = static_cast<int32_t>(0xe00002c7);
+
+constexpr int kMaxSurfaces = 4096;
+constexpr uint64_t kStatePage = vm::kPage;  // the shared state before the pixels
+constexpr uint64_t kState2 = 0x2000;        // the second shared block (timestamps, ...)
+
+// State every client reads through the pointer at reply + 8 (offsets from
+// IOSurface.framework's accessors).
+constexpr uint64_t kStRegistryId = 0x0, kStSeed = 0xc, kStUseCount = 0x18, kStDisplayable = 0x2d;
+
+struct Surface {
+  bool used;
+  uint32_t id;
+  int32_t refs;  // client references in all processes (and one per port made for it)
+  Props p;
+};
+
+struct Table {
+  shm::Lock lock;
+  uint32_t next_id;
+  Surface s[kMaxSurfaces];
+};
+
+Table* g;
+
+// This process's mappings.
+struct Local {
+  uint32_t id;
+  uint64_t addr, len;
+  int refs;
+};
+std::vector<Local> g_local;
+
+void file_of(uint32_t id, char* out, size_t cap) {
+  snprintf(out, cap, "%s/../.ikernel-shm/ios-%u", path::root(), id);
+}
+
+Surface* find(uint32_t id) {
+  for (auto& s : g->s)
+    if (s.used && s.id == id) return &s;
+  return nullptr;
+}
+
+Local* local(uint32_t id) {
+  for (auto& l : g_local)
+    if (l.id == id) return &l;
+  return nullptr;
+}
+
+uint64_t align(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
+
+// Fills in what the creator left out, the way IOSurface derives it.
+bool layout(Props& p) {
+  if (!p.pixel_format && !p.bytes_per_element && !p.plane_count && !p.alloc_size) p.pixel_format = 0x42475241;  // BGRA
+  if (!p.element_width) p.element_width = 1;
+  if (!p.element_height) p.element_height = 1;
+  bool biplanar = p.pixel_format == 0x34323076 || p.pixel_format == 0x34323066 ||  // 420v 420f
+                  p.pixel_format == 0x78343230 || p.pixel_format == 0x78663230;    // x420 xf20
+  if (biplanar && !p.plane_count) {
+    bool ten = (p.pixel_format >> 24) == 'x';
+    p.plane_count = 2;
+    p.planes[0] = {p.width, p.height, 0, 0, 0, static_cast<uint16_t>(ten ? 2 : 1), 1, 1};
+    p.planes[1] = {(p.width + 1) / 2, (p.height + 1) / 2, 0, 0, 0, static_cast<uint16_t>(ten ? 4 : 2), 1, 1};
+  }
+  if (p.plane_count > 4) return false;
+  if (p.plane_count) {
+    uint64_t at = 0;
+    for (uint32_t i = 0; i < p.plane_count; ++i) {
+      Plane& pl = p.planes[i];
+      if (!pl.element_width) pl.element_width = 1;
+      if (!pl.element_height) pl.element_height = 1;
+      if (!pl.bytes_per_element) pl.bytes_per_element = 1;
+      if (!pl.bytes_per_row) pl.bytes_per_row = align(pl.width * pl.bytes_per_element, 64);
+      if (!pl.size) pl.size = pl.bytes_per_row * pl.height;
+      if (!pl.offset && i) pl.offset = align(at, 64);
+      if (pl.offset + pl.size > at) at = pl.offset + pl.size;
+    }
+    if (!p.alloc_size) p.alloc_size = at;
+    if (!p.bytes_per_row) p.bytes_per_row = p.planes[0].bytes_per_row;
+    if (!p.bytes_per_element) p.bytes_per_element = p.planes[0].bytes_per_element;
+  } else {
+    if (!p.bytes_per_element) {
+      switch (p.pixel_format) {
+        case 0x4c303038: case 0x41303038: p.bytes_per_element = 1; break;  // L008 A008
+        case 0x4c303136: case 0x32433038: p.bytes_per_element = 2; break;  // L016 2C08
+        case 0x52476841: case 0x52476641: p.bytes_per_element = 8; break;  // RGhA RGfA (half)
+        default: p.bytes_per_element = 4;
+      }
+    }
+    if (!p.bytes_per_row) p.bytes_per_row = align(p.width * p.bytes_per_element, 64);
+    if (!p.alloc_size) p.alloc_size = p.bytes_per_row * p.height;
+  }
+  if (!p.alloc_size) p.alloc_size = vm::kPage;
+  p.alloc_size = vm::round_up(p.alloc_size);
+  return p.alloc_size <= (1ull << 31);
+}
+
+// Maps surface id here (or adds a reference to its mapping).
+Local* attach(uint32_t id, uint64_t alloc_size, bool create) {
+  if (Local* l = local(id)) { l->refs++; return l; }
+  char f[path::kMax + 64];
+  uint64_t len = kStatePage + alloc_size;
+  if (create) {
+    snprintf(f, sizeof f, "%s/../.ikernel-shm", path::root());
+    mkdir(f, 0777);
+  }
+  file_of(id, f, sizeof f);
+  int fd = open(f, create ? O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC : O_RDWR | O_CLOEXEC, 0600);
+  if (fd < 0 || (create && ftruncate(fd, static_cast<off_t>(len)) != 0)) {
+    logf("ikernel: IOSurface %u: %s: %s", id, f, strerror(errno));
+    if (fd >= 0) close(fd);
+    return nullptr;
+  }
+  uint64_t addr = vm::allocate(len, vm::kHeapRangeLo);
+  void* r = addr ? mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0)
+                 : MAP_FAILED;
+  close(fd);
+  if (r == MAP_FAILED) {
+    if (addr) vm::release(addr, len);
+    return nullptr;
+  }
+  g_local.push_back({id, addr, len, 1});
+  return &g_local.back();
+}
+
+void detach(uint32_t id) {
+  for (size_t i = 0; i < g_local.size(); ++i) {
+    if (g_local[i].id != id) continue;
+    if (--g_local[i].refs > 0) return;
+    vm::release(g_local[i].addr, g_local[i].len);
+    g_local.erase(g_local.begin() + static_cast<long>(i));
+    return;
+  }
+}
+
+void drop_global(uint32_t id) {
+  bool gone = false;
+  {
+    shm::Hold h(g->lock);
+    Surface* s = find(id);
+    if (s && --s->refs <= 0) { s->used = false; gone = true; }
+  }
+  if (gone) {
+    char f[path::kMax + 64];
+    file_of(id, f, sizeof f);
+    unlink(f);
+  }
+}
+
+// The create/lookup reply ("lock result"): 0x88 bytes, then one 0x98-byte record per
+// plane (at least one).
+void reply(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& out) {
+  uint32_t n = p.plane_count ? p.plane_count : 1;
+  out.assign(0x88 + n * 0x98ull, 0);
+  uint8_t* b = out.data();
+  auto u64 = [&](size_t off, uint64_t v) { memcpy(b + off, &v, 8); };
+  auto u32 = [&](size_t off, uint32_t v) { memcpy(b + off, &v, 4); };
+  auto u16 = [&](size_t off, uint16_t v) { memcpy(b + off, &v, 2); };
+  u64(0x00, l.addr + kStatePage);
+  u64(0x08, l.addr);
+  u64(0x10, l.addr + kState2);
+  u32(0x18, id);
+  u64(0x20, p.alloc_size);
+  u64(0x28, p.width);
+  u64(0x30, p.height);
+  u64(0x38, p.bytes_per_row);
+  u64(0x40, 0);  // offset
+  u32(0x48, p.pixel_format);
+  u32(0x58, p.plane_count);
+  u16(0x60, p.bytes_per_element);
+  b[0x62] = p.element_width;
+  b[0x63] = p.element_height;
+  u32(0x64, p.cache_mode);
+  u64(0x78, 0x100001000ull + id);  // trace id
+  for (uint32_t i = 0; i < p.plane_count; ++i) {
+    size_t o = 0x88 + i * 0x98ull;
+    const Plane& pl = p.planes[i];
+    u64(o + 0x00, pl.width);
+    u64(o + 0x08, pl.height);
+    u64(o + 0x18, pl.offset);
+    u64(o + 0x20, pl.bytes_per_row);
+    u64(o + 0x28, pl.size);
+    u16(o + 0x30, pl.bytes_per_element);
+    b[o + 0x32] = pl.element_width;
+    b[o + 0x33] = pl.element_height;
+  }
+}
+
+std::atomic<uint32_t>* word(const Local& l, uint64_t off) {
+  return reinterpret_cast<std::atomic<uint32_t>*>(l.addr + off);
+}
+
+int32_t lookup(uint32_t id, std::vector<uint8_t>& out) {
+  Props p;
+  {
+    shm::Hold h(g->lock);
+    Surface* s = find(id);
+    if (!s) return kIOReturnNotFound;
+    s->refs++;
+    p = s->p;
+  }
+  Local* l = attach(id, p.alloc_size, false);
+  if (!l) { drop_global(id); return kIOReturnNoMemory; }
+  reply(p, id, *l, out);
+  return 0;
+}
+
+}  // namespace
+
+void init() {
+  if (!g) g = shm::make<Table>();
+  g->next_id = 1;
+}
+
+void reset() { g_local.clear(); }
+
+int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::string& struct_in,
+               const Props* props, std::vector<uint64_t>& out, std::vector<uint8_t>& struct_out) {
+  switch (selector) {
+    case 0: {  // create(parent id; serialized properties) -> lock result
+      if (!props) return kIOReturnBadArgument;
+      Props p = *props;
+      if (!layout(p)) return kIOReturnBadArgument;
+      uint32_t id = 0;
+      {
+        shm::Hold h(g->lock);
+        for (auto& s : g->s)
+          if (!s.used) {
+            id = g->next_id++;
+            s = {true, id, 1, p};
+            break;
+          }
+      }
+      if (!id) return kIOReturnNoMemory;
+      Local* l = attach(id, p.alloc_size, true);
+      if (!l) { drop_global(id); return kIOReturnNoMemory; }
+      uint64_t rid = 0x100001000ull + id;
+      memcpy(reinterpret_cast<void*>(l->addr + kStRegistryId), &rid, 8);
+      *reinterpret_cast<uint8_t*>(l->addr + kStDisplayable) = 1;
+      word(*l, kStSeed)->store(1);
+      reply(p, id, *l, struct_out);
+      ILOG(kMissing, "IOSurface create id %u %llux%llu fmt %#x planes %u size %#llx at %#llx", id,
+           (unsigned long long)p.width, (unsigned long long)p.height, p.pixel_format, p.plane_count,
+           (unsigned long long)p.alloc_size, (unsigned long long)l->addr);
+      return 0;
+    }
+    case 4:  // lookup(id) -> lock result
+      if (in.empty()) return kIOReturnBadArgument;
+      return lookup(static_cast<uint32_t>(in[0]), struct_out);
+    case 13: {  // limits: maximum bytes per row, width, height; version 1 at 0x22
+      struct_out.assign(40, 0);
+      uint64_t v[3] = {16384ull * 16, 16384, 16384};
+      memcpy(struct_out.data() + 8, v, sizeof v);
+      uint16_t one = 1;
+      memcpy(struct_out.data() + 0x22, &one, 2);
+      return 0;
+    }
+    case 34: {  // lookup from a mach port(name) -> lock result
+      if (in.empty()) return kIOReturnBadArgument;
+      uint64_t id = 0;
+      if (ipc::kobject_of(static_cast<uint32_t>(in[0]), &id) != mig::Kobj::kIoSurface) return kIOReturnBadArgument;
+      return lookup(static_cast<uint32_t>(id), struct_out);
+    }
+    case 35: {  // create a mach port(id, options) -> name
+      if (in.empty()) return kIOReturnBadArgument;
+      {
+        shm::Hold h(g->lock);
+        Surface* s = find(static_cast<uint32_t>(in[0]));
+        if (!s) return kIOReturnNotFound;
+        s->refs++;  // the port keeps the surface (never returned: ports are not tracked)
+      }
+      if (out.empty()) out.resize(1);
+      out[0] = ipc::kobject_port(mig::Kobj::kIoSurface, in[0]);
+      return 0;
+    }
+    // Properties and bookkeeping the kernel only stores: values, attachments, purgeable
+    // state, ownership, timestamps, accelerator binding, notifications.
+    case 5: case 9: case 11: case 12: case 17: case 18: case 19: case 20: case 21: case 22: case 24:
+    case 27: case 31: case 33: case 43: case 44: case 50: case 52: case 54:
+      return 0;
+    default:
+      return kIOReturnUnsupported;
+  }
+}
+
+uint64_t trap(uint32_t index, const uint64_t* p) {
+  uint32_t id = static_cast<uint32_t>(p[0]);
+  switch (index) {
+    case 0: case 1: {  // increment / decrement the global use count (id, category)
+      Local* l = local(id);
+      if (!l) return static_cast<uint32_t>(kIOReturnNotFound);
+      auto* n = reinterpret_cast<std::atomic<uint64_t>*>(l->addr + kStUseCount);
+      if (index == 0) n->fetch_add(1);
+      else if (n->load()) n->fetch_sub(1);
+      return 0;
+    }
+    case 2: case 3: {  // lock / unlock (id, options, seed*): writers change the seed
+      Local* l = local(id);
+      if (!l) return static_cast<uint32_t>(kIOReturnNotFound);
+      bool read_only = p[1] & 1;
+      uint32_t seed = (index == 3 && !read_only) ? word(*l, kStSeed)->fetch_add(1) + 1 : word(*l, kStSeed)->load();
+      if (p[2]) memcpy(reinterpret_cast<void*>(p[2]), &seed, 4);
+      return 0;
+    }
+    case 4: case 5:  // release (id)
+      if (!local(id)) return static_cast<uint32_t>(kIOReturnNotFound);
+      detach(id);
+      drop_global(id);
+      return 0;
+    case 8: case 9:  // remove bridged values / bulk attachments
+      return 0;
+    default:
+      ILOG(kMissing, "IOSurface trap %u", index);
+      return static_cast<uint32_t>(kIOReturnUnsupported);
+  }
+}
+
+bool hold(uint32_t id, Props* layout_out, void** base) {
+  Props p;
+  {
+    shm::Hold h(g->lock);
+    Surface* s = find(id);
+    if (!s) return false;
+    p = s->p;
+    s->refs++;
+  }
+  Local* l = attach(id, p.alloc_size, false);
+  if (!l) { drop_global(id); return false; }
+  *layout_out = p;
+  *base = reinterpret_cast<void*>(l->addr + kStatePage);
+  return true;
+}
+
+void unhold(uint32_t id) {
+  detach(id);
+  drop_global(id);
+}
+
+}  // namespace idroid::iosurface

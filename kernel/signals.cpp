@@ -1,0 +1,352 @@
+#include "signals.h"
+
+#include <cstdint>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cstddef>
+#include <cerrno>
+#include <cstring>
+#include <initializer_list>
+
+#include "kevent.h"
+#include "log.h"
+#include "proc.h"
+#include "trap.h"
+#include "vm.h"
+
+extern "C" void idroid_signal_entry(int, siginfo_t*, void*);
+
+namespace idroid {
+extern char g_exe_path[1024];
+
+namespace {
+
+// The blocks (a thread's ThreadHost and the stack its traps run on) of threads that have
+// ended. A thread cannot unmap the stack it is ending on, so its block waits here until
+// the thread is gone and the next new thread takes it over.
+struct Retired {
+  uint64_t base;
+  int32_t tid;
+};
+constexpr int kMaxRetired = 256;
+Retired g_retired[kMaxRetired];
+int g_nretired = 0;
+std::atomic<int> g_retired_lock{0};
+
+struct RetiredHold {
+  RetiredHold() { while (g_retired_lock.exchange(1, std::memory_order_acquire)) sched_yield(); }
+  ~RetiredHold() { g_retired_lock.store(0, std::memory_order_release); }
+};
+
+bool thread_gone(int32_t tid) { return syscall(SYS_tgkill, getpid(), tid, 0) != 0 && errno == ESRCH; }
+
+// A retired block whose thread is gone (0: none).
+uint64_t take_retired() {
+  RetiredHold h;
+  for (int i = 0; i < g_nretired; ++i)
+    if (thread_gone(g_retired[i].tid)) {
+      uint64_t base = g_retired[i].base;
+      g_retired[i] = g_retired[--g_nretired];
+      return base;
+    }
+  return 0;
+}
+
+}  // namespace
+
+void thread_retire() {
+  ThreadHost* th = current_thread();
+  if (!th) return;
+  RetiredHold h;
+  if (g_nretired == kMaxRetired) {
+    // Full: give back the ones whose threads are gone.
+    for (int i = 0; i < g_nretired;) {
+      if (thread_gone(g_retired[i].tid)) {
+        munmap(reinterpret_cast<void*>(g_retired[i].base), ThreadHost::kStackSize);
+        g_retired[i] = g_retired[--g_nretired];
+      } else {
+        ++i;
+      }
+    }
+  }
+  if (g_nretired < kMaxRetired) g_retired[g_nretired++] = {reinterpret_cast<uint64_t>(th), static_cast<int32_t>(gettid())};
+}
+
+void threads_retired_reset() {
+  // After fork: the list's lock may have been held by a thread that is not here. The
+  // blocks listed are threads' of the parent, gone here: the next new threads take them.
+  g_retired_lock.store(0);
+}
+
+ThreadHost* thread_prepare() {
+  // 256 KiB, aligned to its size so the handler finds the block from sp.
+  constexpr uint64_t kSize = ThreadHost::kStackSize;
+  uint64_t base = take_retired();
+  if (!base) {
+    auto* raw = static_cast<uint8_t*>(mmap(nullptr, 2 * kSize, PROT_READ | PROT_WRITE,
+                                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    if (raw == MAP_FAILED) fatal("alt stack");
+    base = (reinterpret_cast<uint64_t>(raw) + kSize - 1) & ~(kSize - 1);
+    if (base > reinterpret_cast<uint64_t>(raw)) munmap(raw, base - reinterpret_cast<uint64_t>(raw));
+    uint64_t end = reinterpret_cast<uint64_t>(raw) + 2 * kSize;
+    if (end > base + kSize) munmap(reinterpret_cast<void*>(base + kSize), end - base - kSize);
+  }
+  auto* th = reinterpret_cast<ThreadHost*>(base);
+  memset(th, 0, sizeof *th);
+  th->magic = ThreadHost::kMagic;
+  uint64_t x18;
+  asm volatile("mov %0, x18" : "=r"(x18));
+  th->host_x18 = x18;
+  uint64_t tpidr;
+  asm volatile("mrs %0, tpidr_el0" : "=r"(tpidr));
+  th->host_tpidr = tpidr;
+  th->host_tid = static_cast<int32_t>(gettid());
+  stack_t ss{};
+  ss.ss_sp = reinterpret_cast<void*>(base + 4096);
+  ss.ss_size = kSize - 4096;
+  if (sigaltstack(&ss, nullptr) != 0) fatal("sigaltstack");
+  // Apple's code signs pointers; with the address keys off every PAC* leaves the
+  // pointer as it is and every AUT* passes, as the preprocessed cache expects.
+  if (prctl(60 /* PR_PAC_SET_ENABLED_KEYS */, 0xf, 0, 0, 0) != 0)
+    ILOG(kLoad, "PR_PAC_SET_ENABLED_KEYS failed (no PAuth or kernel < 5.13)");
+  return th;
+}
+
+ThreadHost* current_thread() {
+  uint64_t sp = reinterpret_cast<uint64_t>(__builtin_frame_address(0));
+  auto* th = reinterpret_cast<ThreadHost*>(sp & ~(ThreadHost::kStackSize - 1));
+  return th->magic == ThreadHost::kMagic ? th : nullptr;
+}
+
+namespace {
+
+// --probe: debugging breakpoints in guest code. A probe logs the registers when its
+// address is reached, up to its hit limit. The instruction is put back to run; a second
+// breakpoint on the next instruction re-arms the probe (not after a branch: one hit).
+struct Probe {
+  uint64_t addr;
+  uint32_t orig, next_orig;
+  int hits_left;
+  bool armed, rearm_armed;
+  int reg;         // -1, or: also log the 8 bytes at x[reg] + off
+  int64_t off;
+  int64_t off2;    // INT64_MIN, or: and the 8 bytes at that value + off2
+};
+Probe g_probes[64];
+int g_nprobes = 0;
+constexpr uint32_t kProbeBrk = 0xD420FA00, kRearmBrk = 0xD420FA20;  // brk #0x7d0 / #0x7d1
+
+bool poke(uint64_t addr, uint32_t insn) {
+  uint64_t page = addr & ~0xFFFull;
+  if (mprotect(reinterpret_cast<void*>(page), 4096, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return false;
+  memcpy(reinterpret_cast<void*>(addr), &insn, 4);
+  __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + 4));
+  mprotect(reinterpret_cast<void*>(page), 4096, PROT_READ | PROT_EXEC);
+  return true;
+}
+
+bool is_branch(uint32_t i) {
+  return (i & 0x7C000000) == 0x14000000 ||  // b, bl
+         (i & 0xFF000010) == 0x54000000 ||  // b.cond
+         (i & 0x7E000000) == 0x34000000 ||  // cbz, cbnz
+         (i & 0x7E000000) == 0x36000000 ||  // tbz, tbnz
+         (i & 0xFE000000) == 0xD6000000;    // br, blr, ret (and the authenticated forms)
+}
+
+bool probe_hit(ucontext_t* uc) {
+  auto& m = uc->uc_mcontext;
+  for (int k = 0; k < g_nprobes; ++k) {
+    Probe& p = g_probes[k];
+    if (m.pc == p.addr && p.armed) {
+      logf("probe %#llx tid %d: x0 %#llx x1 %#llx x2 %#llx x3 %#llx x8 %#llx x9 %#llx x19 %#llx x20 %#llx lr %#llx",
+           (unsigned long long)p.addr, static_cast<int>(gettid()), (unsigned long long)m.regs[0],
+           (unsigned long long)m.regs[1], (unsigned long long)m.regs[2], (unsigned long long)m.regs[3],
+           (unsigned long long)m.regs[8], (unsigned long long)m.regs[9], (unsigned long long)m.regs[19],
+           (unsigned long long)m.regs[20], (unsigned long long)m.regs[30]);
+      if (p.reg >= 0) {
+        uint64_t a = m.regs[p.reg] + p.off, v = 0, v2 = 0;
+        if (vm::range_in_guest(a, 8)) memcpy(&v, reinterpret_cast<void*>(a), 8);
+        if (p.off2 != INT64_MIN && vm::range_in_guest(v + p.off2, 8))
+          memcpy(&v2, reinterpret_cast<void*>(v + p.off2), 8);
+        logf("  [x%d+%#llx] = %#llx%s%#llx", p.reg, (unsigned long long)p.off, (unsigned long long)v,
+             p.off2 != INT64_MIN ? " -> " : " ", (unsigned long long)v2);
+      }
+      poke(p.addr, p.orig);
+      p.armed = false;
+      if (--p.hits_left > 0 && !is_branch(p.orig)) {
+        memcpy(&p.next_orig, reinterpret_cast<void*>(p.addr + 4), 4);
+        p.rearm_armed = poke(p.addr + 4, kRearmBrk);
+      }
+      return true;
+    }
+    if (m.pc == p.addr + 4 && p.rearm_armed) {
+      poke(p.addr + 4, p.next_orig);
+      p.rearm_armed = false;
+      p.armed = poke(p.addr, kProbeBrk);
+      return true;
+    }
+  }
+  return false;
+}
+
+void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
+  auto& m = uc->uc_mcontext;
+  if (sig == SIGTRAP || sig == SIGSEGV) kevent::dump_recent();
+  logf("ikernel: guest %s (%s pid %d): signal %d code %d pc %#llx lr %#llx sp %#llx fault %#llx", why,
+       g_exe_path, proc::self_pid(), sig, si->si_code, (unsigned long long)m.pc, (unsigned long long)m.regs[30],
+       (unsigned long long)m.sp, (unsigned long long)reinterpret_cast<uint64_t>(si->si_addr));
+  for (int i = 0; i < 30; i += 4)
+    logf("  x%-2d %016llx x%-2d %016llx x%-2d %016llx x%-2d %016llx", i,
+         (unsigned long long)m.regs[i], i + 1, (unsigned long long)m.regs[i + 1], i + 2,
+         (unsigned long long)(i + 2 < 31 ? m.regs[i + 2] : 0), i + 3,
+         (unsigned long long)(i + 3 < 31 ? m.regs[i + 3] : 0));
+  // Frame-pointer walk through guest frames.
+  uint64_t fp = m.regs[29];
+  for (int i = 0; i < 32 && vm::in_guest(fp) && (fp & 7) == 0; ++i) {
+    uint64_t next = reinterpret_cast<uint64_t*>(fp)[0], ret = reinterpret_cast<uint64_t*>(fp)[1];
+    logf("  frame %2d %#llx", i, (unsigned long long)(ret & 0x0000007FFFFFFFFFull));
+    if (next <= fp) break;
+    fp = next;
+  }
+}
+
+// Apple implementation-defined system registers some cache code touches; emulated
+// here because the host CPU has none of them.
+bool emulate_sysreg(ucontext_t* uc) {
+  auto& m = uc->uc_mcontext;
+  uint32_t insn;
+  memcpy(&insn, reinterpret_cast<void*>(m.pc), 4);
+  if ((insn & 0xFFD00000) != 0xD5100000) return false;  // MSR/MRS (op0=2/3)
+  bool read = insn & (1u << 21);
+  uint32_t reg = (insn >> 5) & 0xFFFF;
+  uint32_t rt = insn & 31;
+  uint64_t value = 0;
+  switch (reg) {
+    case 0xF78D:  // S3_6_C15_C1_5: SPRR/TPRO permission (JIT write protect): no-op
+    case 0xDE85:  // S3_3_C13_C0_5: TPIDR2_EL0 (SME) when the host lacks it
+      break;
+    case 0xE7D6:  // S3_4_C15_C10_6: ACNTPCT_EL0 -> CNTVCT
+    case 0xE7D5:  // S3_4_C15_C10_5
+      asm volatile("isb; mrs %0, cntvct_el0" : "=r"(value));
+      break;
+    default:
+      return false;
+  }
+  if (read && rt != 31) m.regs[rt] = value;
+  m.pc += 4;
+  return true;
+}
+
+}  // namespace
+
+extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
+  auto* uc = static_cast<ucontext_t*>(ctx);
+  uint64_t pc = uc->uc_mcontext.pc;
+  if (!vm::in_guest(pc)) {
+    // A fault in the kernel itself: report and die with the default action.
+    logf("ikernel: host fault signal %d pc %#llx lr %#llx addr %#llx (%s)", sig, (unsigned long long)pc,
+         (unsigned long long)uc->uc_mcontext.regs[30],
+         (unsigned long long)reinterpret_cast<uint64_t>(si->si_addr), g_exe_path);
+    // Host frame chain (symbolize with llvm-addr2line -e build/android/ikernel).
+    uint64_t fp = uc->uc_mcontext.regs[29];
+    for (int i = 0; i < 12 && fp && !(fp & 7); ++i) {
+      uint64_t f[2];
+      memcpy(f, reinterpret_cast<void*>(fp), 16);
+      logf("  host frame %d %#llx", i, (unsigned long long)f[1]);
+      if (f[0] <= fp) break;
+      fp = f[0];
+    }
+    if (si->si_code <= 0) kevent::dump_recent();  // sent by kill(1): a state dump was asked for
+    signal(sig, SIG_DFL);
+    return;
+  }
+  switch (sig) {
+    case SIGSYS:
+      trap::dispatch(uc);
+      return;
+    case SIGILL:
+      if (emulate_sysreg(uc)) return;
+      crash_report(sig, si, uc, "illegal instruction");
+      break;
+    case SIGTRAP:
+      if (probe_hit(uc)) return;
+      crash_report(sig, si, uc, "breakpoint (brk)");
+      break;
+    default:
+      crash_report(sig, si, uc, "fault");
+      break;
+  }
+  trap::guest_crashed(sig);
+}
+
+void probe_add(uint64_t addr, int hits, int reg, int64_t off, int64_t off2) {
+  if (g_nprobes < 64) g_probes[g_nprobes++] = {addr, 0, 0, hits, false, false, reg, off, off2};
+}
+
+bool g_probes_on = false;
+std::atomic<uint32_t> g_probe_traps{0};
+uint32_t g_probe_after = 2000;  // --probe-after N: arm at the program's Nth trap
+extern int g_npokes;
+void probes_arm();
+void probes_enable(bool on) {
+  g_probes_on = on;
+  g_probe_traps = 0;  // counted from this program's start
+}
+void probe_tick() {
+  if (g_probes_on && (g_nprobes || g_npokes) && g_probe_traps.fetch_add(1) == g_probe_after) probes_arm();
+}
+
+// --poke ADDR=INSN: an instruction written over guest code (experiments before a patch
+// goes into fw/cache_apply.py); applied with the probes.
+struct Poke { uint64_t addr; uint32_t insn; };
+Poke g_pokes[16];
+int g_npokes = 0;
+void poke_add(uint64_t addr, uint32_t insn) {
+  if (g_npokes < 16) g_pokes[g_npokes++] = {addr, insn};
+}
+
+void probes_arm() {
+  for (int k = 0; k < g_npokes; ++k)
+    logf("ikernel: poke %#llx = %#x: %s", (unsigned long long)g_pokes[k].addr, g_pokes[k].insn,
+         poke(g_pokes[k].addr, g_pokes[k].insn) ? "done" : "cannot write");
+  for (int k = 0; k < g_nprobes; ++k) {
+    Probe& p = g_probes[k];
+    memcpy(&p.orig, reinterpret_cast<void*>(p.addr), 4);
+    p.armed = poke(p.addr, kProbeBrk);
+    logf("ikernel: probe %#llx (%#x): %s", (unsigned long long)p.addr, p.orig, p.armed ? "armed" : "cannot write");
+  }
+}
+
+void install_signal_handlers() {
+  struct sigaction sa{};
+  sa.sa_sigaction = reinterpret_cast<void (*)(int, siginfo_t*, void*)>(idroid_signal_entry);
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+  sigemptyset(&sa.sa_mask);
+  for (int s : {SIGSYS, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE})
+    if (sigaction(s, &sa, nullptr) != 0) fatal("sigaction %d", s);
+}
+
+void install_seccomp() {
+  // Trap every syscall whose pc is in [4 GiB, 64 GiB): the guest's code.
+  struct sock_filter f[] = {
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, instruction_pointer) + 4),
+      BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, static_cast<uint32_t>(vm::kGuestLo >> 32), 0, 2),
+      BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, static_cast<uint32_t>(vm::kGuestHi >> 32), 1, 0),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+  };
+  struct sock_fprog prog = {sizeof f / sizeof f[0], f};
+  if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) fatal("no_new_privs");
+  // TSYNC: every thread of the process gets the filter.
+  if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &prog) != 0)
+    fatal("seccomp: %s", strerror(errno));
+}
+
+}  // namespace idroid

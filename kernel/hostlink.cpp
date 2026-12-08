@@ -1,0 +1,234 @@
+#include "hostlink.h"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cerrno>
+#include <cstring>
+#include <ctime>
+#include <vector>
+
+#include "log.h"
+
+namespace idroid::hostlink {
+int g_port = kDefaultPort;
+namespace {
+
+constexpr uint32_t kFrameMagic = 0x42464449;  // 'IDFB'
+constexpr uint32_t kPowerMagic = 0x57504449;  // 'IDPW'
+constexpr uint32_t kTouchMagic = 0x43544449;  // 'IDTC'
+constexpr uint32_t kKeyMagic = 0x594b4449;    // 'IDKY'
+
+pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
+uint32_t g_changes = 0;  // changed() calls (under g_lock)
+std::atomic<bool (*)(Picture*)> g_scanout_lock{nullptr};
+std::atomic<void (*)()> g_scanout_unlock{nullptr};
+bool g_power = true;
+bool g_client_gone = false;
+std::atomic<InputSink> g_sink{nullptr};
+std::atomic<bool> g_started{false};
+
+bool write_all(int fd, const void* p, size_t n) {
+  const uint8_t* b = static_cast<const uint8_t*>(p);
+  while (n) {
+    ssize_t w = send(fd, b, n, MSG_NOSIGNAL);
+    if (w < 0 && errno == EINTR) continue;
+    if (w <= 0) return false;
+    b += w;
+    n -= static_cast<size_t>(w);
+  }
+  return true;
+}
+
+// Reads the client's input until it closes the connection.
+void* touch_main(void* arg) {
+  int fd = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+  uint8_t pkt[20];
+  size_t have = 0;
+  while (true) {
+    ssize_t r = recv(fd, pkt + have, sizeof pkt - have, 0);
+    if (r < 0 && errno == EINTR) continue;
+    if (r <= 0) break;
+    have += static_cast<size_t>(r);
+    if (have < sizeof pkt) continue;
+    have = 0;
+    uint32_t magic, w[4];
+    memcpy(&magic, pkt, 4);
+    memcpy(w, pkt + 4, 16);
+    Input in{};
+    if (magic == kTouchMagic) {
+      in.kind = Input::kTouch;
+      in.a = w[0];
+      in.b = w[1];
+      memcpy(&in.x, &w[2], 4);
+      memcpy(&in.y, &w[3], 4);
+    } else if (magic == kKeyMagic) {
+      in.kind = Input::kKey;
+      in.a = w[0] << 16 | (w[1] & 0xffff);
+      in.b = w[2];
+    } else {
+      break;
+    }
+    if (InputSink sink = g_sink.load()) sink(in);
+  }
+  pthread_mutex_lock(&g_lock);
+  g_client_gone = true;
+  pthread_cond_broadcast(&g_cond);
+  pthread_mutex_unlock(&g_lock);
+  return nullptr;
+}
+
+uint64_t now_ms() {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000 + static_cast<uint64_t>(ts.tv_nsec) / 1000000;
+}
+
+// Reads the picture into `out` as RGBA. Returns a hash of it, or 0 if there is none.
+uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
+  auto lock = g_scanout_lock.load();
+  auto unlock = g_scanout_unlock.load();
+  Picture p;
+  if (!lock || !unlock || !lock(&p)) return 0;
+  out->resize(static_cast<size_t>(p.width) * p.height * 4);
+  uint8_t* d = out->data();
+  uint64_t hash = 0xcbf29ce484222325ull ^ (static_cast<uint64_t>(p.width) << 32 | p.height);
+  for (uint32_t y = 0; y < p.height; ++y) {
+    const uint8_t* s = p.bgra + y * p.bytes_per_row;
+    for (uint32_t x = 0; x < p.width; ++x, s += 4, d += 4) {
+      uint32_t px;
+      memcpy(&px, s, 4);
+      hash = (hash ^ px) * 0x100000001b3ull;
+      d[0] = s[2];
+      d[1] = s[1];
+      d[2] = s[0];
+      d[3] = 0xff;
+    }
+  }
+  unlock();
+  *width = p.width;
+  *height = p.height;
+  return hash ? hash : 1;
+}
+
+// One client: it gets the picture as it is now, then every change of it.
+void serve_client(int fd) {
+  int one = 1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+  pthread_mutex_lock(&g_lock);
+  g_client_gone = false;
+  uint32_t seen = g_changes - 1;  // the picture as it is counts as a change
+  pthread_mutex_unlock(&g_lock);
+  pthread_t reader;
+  pthread_create(&reader, nullptr, touch_main, reinterpret_cast<void*>(static_cast<intptr_t>(fd)));
+  std::vector<uint8_t> out;
+  uint64_t sent_hash = 0, scanned_at = 0;
+  int sent_power = -1;
+  while (true) {
+    uint32_t hdr[4] = {};
+    pthread_mutex_lock(&g_lock);
+    while (!g_client_gone && g_changes == seen && sent_power == g_power) pthread_cond_wait(&g_cond, &g_lock);
+    bool gone = g_client_gone;
+    bool power_changed = !gone && sent_power != g_power;
+    if (power_changed) {
+      sent_power = g_power;
+      hdr[0] = kPowerMagic;
+      hdr[1] = g_power;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (gone) break;
+    if (power_changed) {
+      if (!write_all(fd, hdr, sizeof hdr)) break;
+      continue;
+    }
+    // The picture changed. Not more often than the client can use.
+    uint64_t now = now_ms(), gap = 1000 / kMaxFps;
+    if (now - scanned_at < gap) usleep(static_cast<useconds_t>((gap - (now - scanned_at)) * 1000));
+    pthread_mutex_lock(&g_lock);
+    seen = g_changes;  // changes from here on are another picture
+    pthread_mutex_unlock(&g_lock);
+    scanned_at = now_ms();
+    uint32_t w = 0, h = 0;
+    uint64_t hash = scan(&out, &w, &h);
+    if (!hash || hash == sent_hash) continue;  // nothing to show, or the same picture again
+    sent_hash = hash;
+    hdr[0] = kFrameMagic;
+    hdr[1] = w;
+    hdr[2] = h;
+    hdr[3] = seen;
+    if (!write_all(fd, hdr, sizeof hdr) || !write_all(fd, out.data(), out.size())) break;
+  }
+  shutdown(fd, SHUT_RDWR);
+  pthread_join(reader, nullptr);
+  close(fd);
+}
+
+void* listen_main(void*) {
+  int ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  int one = 1;
+  setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  sockaddr_in sa{};
+  sa.sin_family = AF_INET;
+  sa.sin_port = htons(static_cast<uint16_t>(g_port));
+  sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (ls < 0 || bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(ls, 1) != 0) {
+    // Another process has the panel (a second framebuffer client), or no network.
+    logf("ikernel: panel link: cannot listen on 127.0.0.1:%d: errno %d", g_port, errno);
+    if (ls >= 0) close(ls);
+    return nullptr;
+  }
+  logf("ikernel: panel link on 127.0.0.1:%d", g_port);
+  while (true) {
+    int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
+    if (fd < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    serve_client(fd);
+  }
+  close(ls);
+  return nullptr;
+}
+
+}  // namespace
+
+void start() {
+  if (g_port <= 0 || g_started.exchange(true)) return;
+  pthread_t t;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_create(&t, &attr, listen_main, nullptr);
+  pthread_attr_destroy(&attr);
+}
+
+void set_input_sink(InputSink sink) { g_sink.store(sink); }
+
+void power(bool on) {
+  pthread_mutex_lock(&g_lock);
+  g_power = on;
+  pthread_cond_broadcast(&g_cond);
+  pthread_mutex_unlock(&g_lock);
+}
+
+void set_scanout(bool (*lock)(Picture*), void (*unlock)()) {
+  g_scanout_lock.store(lock);
+  g_scanout_unlock.store(unlock);
+}
+
+void changed() {
+  if (g_port <= 0) return;
+  start();
+  pthread_mutex_lock(&g_lock);
+  ++g_changes;
+  pthread_cond_broadcast(&g_cond);
+  pthread_mutex_unlock(&g_lock);
+}
+
+}  // namespace idroid::hostlink
