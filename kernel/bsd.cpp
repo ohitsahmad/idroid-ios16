@@ -948,6 +948,24 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         if (args[3]) *gp<char>(args[2]) = 0;
         return Sys::ok();
       }
+      if (policy && strcmp(policy, "Sandbox") == 0 && (call == 0 || call == 1 || call == 0x1e)) {
+        // sandbox_apply_bytecode, sandbox_init_with_parameters, sandbox_init_from_pid: the
+        // process enters a sandbox. The profile is not evaluated (nothing is denied).
+        proc::set_sandboxed();
+        return Sys::ok();
+      }
+      if (policy && strcmp(policy, "Sandbox") == 0 && call == 2) {
+        // sandbox_check: {result*, pid, operation, type, ...}. The answer goes to result
+        // (the caller presets 0): nonzero for "denied", or, with no operation, for "is
+        // sandboxed".
+        uint64_t args[3];
+        if (!vm::range_in_guest(a[2], sizeof args)) return Sys::fail(d::EFAULT_);
+        memcpy(args, gp<uint8_t>(a[2]), sizeof args);
+        if (!vm::range_in_guest(args[0], 8)) return Sys::fail(d::EFAULT_);
+        uint64_t result = !args[2] && proc::sandboxed(static_cast<int32_t>(args[1]));
+        memcpy(gp<uint8_t>(args[0]), &result, 8);
+        return Sys::ok();
+      }
       if (policy && strcmp(policy, "Sandbox") == 0) return Sys::ok();
       ILOG(kMissing, "__mac_syscall %s %u", policy ? policy : "?", call);
       return Sys::fail(d::ENOSYS_);

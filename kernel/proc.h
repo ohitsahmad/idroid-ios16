@@ -61,6 +61,9 @@ extern int g_nguest_env;
 // The persona a process runs in (kNoPersona: none, or no such process).
 inline constexpr uint32_t kNoPersona = 0xffffffffu;
 uint32_t persona_of_pid(int32_t pid);
+// Whether a sandbox profile has been applied to a process (at spawn, or by itself).
+void set_sandboxed();
+bool sandboxed(int32_t pid);
 // Another process's credentials (false: no such process).
 bool cred_of_pid(int32_t pid, Cred* out);
 trap::Sys suspend_resume(int32_t pid, bool suspend);

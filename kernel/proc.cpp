@@ -54,6 +54,7 @@ struct Proc {
   Cred cred;                      // inherited by spawned children
   uint32_t persona;               // kNoPersona, or the persona it was spawned into (inherited)
   bool task_gone;                 // its task (port space) has been destroyed
+  bool sandboxed;                 // a sandbox profile was applied to it (inherited); see set_sandboxed
 };
 
 struct Table {
@@ -236,6 +237,18 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     on_exit(127 << 8);
     _exit(127);
   }
+  // The Sandbox policy puts a program into a sandbox as it is entered when its signature
+  // names a profile, or when it is an app (those run in containers). "temporary-sandbox"
+  // is the profile of daemons that have none of their own yet: it restricts nothing, and
+  // such a process does not count as sandboxed (LaunchServices lets it map its database).
+  static const char* const kProfileKeys[] = {"com.apple.private.sandbox.profile:embedded",
+                                             "com.apple.private.sandbox.profile", "seatbelt-profiles"};
+  bool profile = strstr(path_buf, "/var/containers/Bundle/Application/") != nullptr;
+  char value[128];
+  for (const char* key : kProfileKeys)
+    if (trap::entitlement(path_buf, key, value, sizeof value) && strcmp(value, "temporary-sandbox")) profile = true;
+  if (trap::entitlement(path_buf, "com.apple.private.security.container-required", value, sizeof value)) profile = true;
+  if (profile) set_sandboxed();
   probes_enable(only_matches(path_buf));
   ThreadHost* th = current_thread();
   if (!th) th = thread_prepare();
@@ -330,11 +343,21 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   uint32_t sigmask = 0;
   uint32_t persona[4] = {};
   bool have_persona = false;
+  bool spawn_sandbox = false;
   if (a[2]) {
     const uint64_t* desc = reinterpret_cast<const uint64_t*>(a[2]);
     uint64_t attr = desc[1];
     fa = desc[3];
     pa = desc[5];
+    if (desc[6] >= 8 && desc[7]) {
+      // _posix_spawn_mac_policy_extensions: {alloc, count, {policy name[128], data, length}...}.
+      // Data for the "Sandbox" policy is the profile the process starts in.
+      const uint8_t* mx = reinterpret_cast<const uint8_t*>(desc[7]);
+      int32_t count;
+      memcpy(&count, mx + 4, 4);
+      for (int32_t i = 0; i < count && 8 + (i + 1) * 144ull <= desc[6]; ++i)
+        if (!strncmp(reinterpret_cast<const char*>(mx + 8 + i * 144ull), "Sandbox", 128)) spawn_sandbox = true;
+    }
     if (desc[10] >= 16 && desc[11]) {
       // _posix_spawn_persona_info: id, flags, uid, gid, ...
       memcpy(persona, reinterpret_cast<void*>(desc[11]), 16);
@@ -363,6 +386,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       shm::Hold h(g->lock);
       adopt_persona(self(), persona);
     }
+    if (spawn_sandbox) self().sandboxed = true;
   } else {
     shm::Hold h(g->lock);
     pslot = -1;
@@ -379,6 +403,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     p.ppid = self().pid;
     p.cred = self().cred;
     p.persona = self().persona;
+    p.sandboxed = self().sandboxed || spawn_sandbox;
     if (have_persona) adopt_persona(p, persona);
     self().forks++;
     shm::wake_all(&g->events);
@@ -499,6 +524,7 @@ trap::Sys fork() {
     p.ppid = self().pid;
     p.cred = self().cred;
     p.persona = self().persona;
+    p.sandboxed = self().sandboxed;
     p.task = slot;
     snprintf(p.path, sizeof p.path, "%s", self().path);
     self().forks++;
@@ -554,6 +580,17 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
 }
 
 Cred& cred() { return self().cred; }
+
+// The Sandbox policy. Profiles are not evaluated here, so nothing is ever denied; what is
+// kept is whether a process has had one applied, which programs ask about themselves
+// (sandbox_check with no operation) and some insist on.
+void set_sandboxed() { self().sandboxed = true; }
+
+bool sandboxed(int32_t pid) {
+  shm::Hold h(g->lock);
+  Proc* p = by_pid(pid);
+  return p && p->sandboxed;
+}
 
 uint32_t persona_of_pid(int32_t pid) {
   shm::Hold h(g->lock);

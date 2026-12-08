@@ -19,6 +19,8 @@ voucher_t voucher_copy_with_persona_mach_voucher(mach_voucher_t);
 voucher_t voucher_adopt(voucher_t);
 uid_t voucher_get_current_persona(void);
 int sandbox_container_path_for_pid(pid_t, char* buffer, size_t size);
+int sandbox_check(pid_t pid, const char* operation, int type, ...);
+int sandbox_init_with_parameters(const char* profile, uint64_t flags, const char* const parameters[], char** errorbuf);
 
 static mach_voucher_t persona_voucher(uint32_t persona) {
   struct {
@@ -88,6 +90,20 @@ int main(void) {
   int sr = sandbox_container_path_for_pid(getpid(), path, sizeof path);
   printf("sandbox container path: %d, '%s'\n", sr, path[0] == (char)0xEE ? "<not written>" : path);
   bad += sr != 0 || path[0] != 0;
+
+  // sandbox_check with no operation asks whether a process is sandboxed. This program has
+  // no profile and launchd has none; nothing is denied (profiles are not evaluated). Once
+  // it applies a profile to itself it is sandboxed, and still nothing is denied.
+  int self_boxed = sandbox_check(getpid(), NULL, 0);
+  int init_boxed = sandbox_check(1, NULL, 0);
+  int denied = sandbox_check(getpid(), "mach-lookup", 2 /*SANDBOX_FILTER_GLOBAL_NAME*/, "com.apple.cfprefsd.daemon");
+  char* err = NULL;
+  int applied = sandbox_init_with_parameters("temporary-sandbox", 2 /*SANDBOX_NAMED_BUILTIN*/, NULL, &err);
+  int now_boxed = sandbox_check(getpid(), NULL, 0);
+  int now_denied = sandbox_check(getpid(), "mach-lookup", 2, "com.apple.cfprefsd.daemon");
+  printf("sandbox_check: sandboxed %d, launchd %d, denied %d; profile applied %d (%s): sandboxed %d, denied %d\n",
+         self_boxed, init_boxed, denied, applied, err ? err : "", now_boxed, now_denied);
+  bad += self_boxed != 0 || init_boxed != 0 || denied != 0 || applied != 0 || now_boxed != 1 || now_denied != 0;
 
   printf(bad ? "FAILED\n" : "done\n");
   return 0;

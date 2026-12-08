@@ -133,6 +133,40 @@ int copy_token(const void* start, uint32_t length, uint64_t usize, uint64_t uadd
 
 }  // namespace
 
+// The value of an entitlement in a program's signature, read from the XML form
+// (<key>NAME</key> followed by the value): "" when the entitlement is absent or false, the
+// text of its first string when it is a string or a list of strings, "true" otherwise.
+bool entitlement(const char* guest_path, const char* key, char* out, size_t cap) {
+  out[0] = 0;
+  const Sig* s = sig_of(guest_path);
+  if (!s->ents || s->ents_len <= 8) return false;
+  char want[200];
+  int n = snprintf(want, sizeof want, "<key>%s</key>", key);
+  const char* p = static_cast<const char*>(memmem(s->ents + 8, s->ents_len - 8, want, static_cast<size_t>(n)));
+  if (!p) return false;
+  const char* end = reinterpret_cast<const char*>(s->ents) + s->ents_len;
+  p += n;
+  auto skip = [&](const char* tag) {
+    while (p < end && (*p == ' ' || *p == '\n' || *p == '\t' || *p == '\r')) ++p;
+    size_t len = strlen(tag);
+    if (static_cast<size_t>(end - p) < len || memcmp(p, tag, len)) return false;
+    p += len;
+    return true;
+  };
+  if (skip("<false/>")) return false;
+  skip("<array>");
+  if (skip("<string>")) {
+    const char* e = static_cast<const char*>(memmem(p, static_cast<size_t>(end - p), "</string>", 9));
+    size_t len = e ? static_cast<size_t>(e - p) : 0;
+    if (len >= cap) len = cap - 1;
+    memcpy(out, p, len);
+    out[len] = 0;
+  } else {
+    snprintf(out, cap, "true");
+  }
+  return true;
+}
+
 // csops(pid, ops, useraddr, usersize) / csops_audittoken(..., token)
 Sys csops(Ctx&, const uint64_t* a) {
   int32_t pid = static_cast<int32_t>(a[0]);
