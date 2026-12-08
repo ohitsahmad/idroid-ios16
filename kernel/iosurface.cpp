@@ -50,7 +50,8 @@ struct Table {
 
 Table* g;
 
-// This process's mappings (g_local_lock: its threads make and drop them at the same time).
+// This process's mappings (g_local_lock: its threads make and drop them at the same time,
+// the one that shows the display's swaps among them).
 struct Local {
   uint32_t id;
   uint64_t addr, len;
@@ -60,7 +61,7 @@ std::mutex g_local_lock;
 std::vector<Local> g_local;
 
 void file_of(uint32_t id, char* out, size_t cap) {
-  snprintf(out, cap, "%s/../.ikernel-shm/ios-%u", path::root(), id);
+  snprintf(out, cap, "%s/ios-%u", path::shm_dir(), id);
 }
 
 Surface* find(uint32_t id) {
@@ -133,8 +134,7 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out) {
   char f[path::kMax + 64];
   uint64_t len = kStatePage + alloc_size;
   if (create) {
-    snprintf(f, sizeof f, "%s/../.ikernel-shm", path::root());
-    mkdir(f, 0777);
+    mkdir(path::shm_dir(), 0777);
   }
   file_of(id, f, sizeof f);
   int fd = open(f, create ? O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC : O_RDWR | O_CLOEXEC, 0600);

@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "darwin.h"
+#include "gpu.h"
 #include "log.h"
 #include "path.h"
 #include "vm.h"
@@ -120,6 +121,30 @@ void make_dynamic_region(const char* guest_dir) {
   (void)guest_dir;
 }
 
+// Where there is a GPU, the window server composites with Metal as it does on a phone:
+// the two functions of QuartzCore that fw/cache_apply.py turned to the CPU renderer in
+// the cache's file (CODE_PATCHES there) get their first instructions back, in this
+// process's copy of the pages. A word that is neither the patch's nor the original's is
+// another cache: left alone.
+void restore_metal_compositor() {
+  struct Word { uint64_t addr; uint32_t patched, original; };
+  static const Word kWords[] = {
+      {0x184301BB4, 0x140DBE09, 0xD503237F},  // AccelServer::renderer: b sw_renderer / pacibsp
+      {0x1846BA540, 0xD2800000, 0xD503237F},  // CAMetalContextCreate: mov x0, #0 / pacibsp
+      {0x1846BA544, 0xD65F03C0, 0xA9BE4FF4},  //   ret / stp x20, x19, [sp, #-0x20]!
+  };
+  for (const Word& w : kWords) {
+    auto* p = reinterpret_cast<uint32_t*>(w.addr);
+    if (!vm::range_in_guest(w.addr, 4) || (*p != w.patched && *p != w.original)) {
+      logf("ikernel: the cache's QuartzCore is not the one known: the window server stays on the CPU");
+      return;
+    }
+  }
+  for (const Word& w : kWords)
+    if (*reinterpret_cast<uint32_t*>(w.addr) != w.original && !vm::write_code(w.addr, &w.original, 4))
+      fatal("cache code at %#llx: %s", (unsigned long long)w.addr, strerror(errno));
+}
+
 }  // namespace
 
 namespace {
@@ -161,6 +186,7 @@ void map_shared_cache(const char* guest_dir) {
     map_cache_file(p, false);
   }
   closedir(d);
+  if (gpu::present()) restore_metal_compositor();
   make_dynamic_region(guest_dir);
   ILOG(kLoad, "shared cache base %#llx size %#llx dyld %#llx entry %#llx",
        (unsigned long long)g_cache.base, (unsigned long long)g_cache.size,

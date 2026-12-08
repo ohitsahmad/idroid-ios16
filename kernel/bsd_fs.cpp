@@ -785,9 +785,8 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       size_t k = 0;
       for (const char* q = nm; *q && k < sizeof safe - 1; ++q) safe[k++] = *q == '/' ? '_' : *q;
       safe[k] = 0;
-      // A host directory beside the guest root: the guest cannot list or clean it.
-      char hdir[path::kMax];
-      snprintf(hdir, sizeof hdir, "%s/../.ikernel-shm", path::root());
+      // A host directory outside the guest root: the guest cannot list or clean it.
+      const char* hdir = path::shm_dir();
       mkdir(hdir, 0777);
       snprintf(hp, sizeof hp, "%s/%s", hdir, safe);
       if (n == B_shm_unlink) { *out = host(unlink(hp)); return true; }
@@ -803,8 +802,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       size_t k = 0;
       for (const char* q = nm; *q && k < sizeof safe - 1; ++q) safe[k++] = *q == '/' ? '_' : *q;
       safe[k] = 0;
-      char hdir[path::kMax];
-      snprintf(hdir, sizeof hdir, "%s/../.ikernel-shm", path::root());
+      const char* hdir = path::shm_dir();
       mkdir(hdir, 0777);
       snprintf(hp, sizeof hp, "%s/sem-%s", hdir, safe);
       if (n == B_sem_unlink) { *out = host(unlink(hp)); return true; }

@@ -13,6 +13,7 @@
 #include <ctime>
 
 #include "commpage.h"
+#include "gpu.h"
 #include "lock.h"
 #include "log.h"
 #include "memobj.h"
@@ -335,6 +336,9 @@ void drop_send(uint32_t id) {
     }
     if (p.used && p.kind == Kind::kKobj && handle_object(p.kobj)) {
       if (p.kobj == mig::Kobj::kMemEntry && p.alive) memobj::port_gone(p.kobj_data);
+      // A shared event's port of the GPU's: its name goes with it.
+      if (p.kobj == mig::Kobj::kIoConnect && p.alive && (p.kobj_data & gpu::kEventPortTag))
+        gpu::event_port_gone(p.kobj_data & ~gpu::kEventPortTag);
       kill_port(id);
     }
   }

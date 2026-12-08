@@ -13,6 +13,7 @@ namespace idroid::path {
 namespace {
 
 char g_root[kMax];
+char g_shm[kMax + 32];
 size_t g_root_len;
 char g_cwd[kMax] = "/";
 
@@ -50,9 +51,17 @@ void set_root(const char* r_in) {
   while (g_root_len > 1 && r[g_root_len - 1] == '/') --g_root_len;
   memcpy(g_root, r, g_root_len);
   g_root[g_root_len] = 0;
+  if (!g_shm[0]) snprintf(g_shm, sizeof g_shm, "%s/../.ikernel-shm", g_root);
 }
 
 const char* root() { return g_root; }
+
+void set_shm_parent(const char* dir) {
+  char abs[kMax];
+  snprintf(g_shm, sizeof g_shm, "%s/.ikernel-shm", realpath(dir, abs) ? abs : dir);
+}
+
+const char* shm_dir() { return g_shm; }
 const char* cwd() { return g_cwd; }
 
 int chdir(const char* guest) {

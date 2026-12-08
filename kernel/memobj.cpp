@@ -57,7 +57,7 @@ void ensure_table() {
 // Entries live in files beside the guest root, so every process can open them by name
 // (another process's memfd cannot be reopened through /proc under Android's policy).
 void file_of(int i, char* out, size_t cap) {
-  snprintf(out, cap, "%s/../.ikernel-shm/mem-%d", path::root(), i);
+  snprintf(out, cap, "%s/mem-%d", path::shm_dir(), i);
 }
 
 // An fd for entry i in this process.
@@ -160,8 +160,7 @@ int new_backing(uint64_t len, int* index) {
     return -1;
   }
   char p[path::kMax + 64];
-  snprintf(p, sizeof p, "%s/../.ikernel-shm", path::root());
-  mkdir(p, 0777);
+  mkdir(path::shm_dir(), 0777);
   file_of(idx, p, sizeof p);
   int fd = open(p, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   if (fd < 0 || ftruncate(fd, static_cast<off_t>(len)) != 0) {

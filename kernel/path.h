@@ -10,6 +10,12 @@ inline constexpr size_t kMax = 4096;
 
 void set_root(const char* host_root);
 const char* root();
+// The host directory of this boot's shared memory files (POSIX shared memory and
+// semaphores, IOSurfaces, memory entries): .ikernel-shm beside the root, where the guest
+// cannot list or clean it. A boot empties it. set_shm_parent puts it in another directory
+// (--scratch), so that a program can run beside a system booted on the same root.
+void set_shm_parent(const char* host_dir);
+const char* shm_dir();
 // The guest's working directory (a resolved guest path).
 const char* cwd();
 // Changes the working directory; returns 0 or a Darwin errno.

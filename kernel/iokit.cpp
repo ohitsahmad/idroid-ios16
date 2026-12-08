@@ -6,18 +6,25 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <mutex>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "gpu.h"
 #include "hostlink.h"
 #include "iosurface.h"
 #include "ipc.h"
 #include "log.h"
 #include "path.h"
+#include "signals.h"
 #include "vm.h"
 
 namespace idroid::iokit {
@@ -411,6 +418,41 @@ int add_node(const Value& v, int parent) {
   return idx;
 }
 
+// The GPU, as Metal looks for it: an IOAcceleratorES that names the bundle in
+// /System/Library/Extensions to load and the device class in it (reims-vgpu's guest Metal
+// bundle). Published only where there is a GPU device (kernel/gpu.cpp): Metal takes the
+// hardware path in every process that finds one.
+void add_accelerator() {
+  if (!gpu::present()) return;
+  int platform = -1;
+  uint64_t top = 0;
+  for (size_t i = 0; i < g_nodes.size(); ++i) {
+    if (platform < 0 && g_nodes[i].cls == "AppleARMPE") platform = static_cast<int>(i);
+    if (g_nodes[i].id > top) top = g_nodes[i].id;
+  }
+  if (platform < 0) return;
+  auto str = [](const char* s) {
+    Value v;
+    v.t = Value::kString;
+    v.s = s;
+    return v;
+  };
+  Node n;
+  n.name = n.cls = "RgfxAccelerator";
+  n.chain = {"RgfxAccelerator", gpu::kServiceClass, "IOService", "IORegistryEntry", "OSObject"};
+  n.id = top + 1;
+  n.planes = 1;
+  n.props.t = Value::kDict;
+  n.props.dict = {{"IOClass", str("RgfxAccelerator")},
+                  {"IOProviderClass", str("IOResources")},
+                  {"IOMatchCategory", str(gpu::kServiceClass)},
+                  {"MetalPluginName", str("reims-graphics")},
+                  {"MetalPluginClassName", str("RgfxMetalDevice")}};
+  n.parent = platform;
+  g_nodes[platform].children.push_back(static_cast<int>(g_nodes.size()));
+  g_nodes.push_back(std::move(n));
+}
+
 void load() {
   if (g_loaded) return;
   g_loaded = true;
@@ -433,6 +475,7 @@ void load() {
   Value root;
   if (!BinParser(buf.data(), buf.size()).parse(&root)) fatal("IOKit registry: bad file");
   add_node(root, -1);
+  add_accelerator();
   ILOG(kLoad, "IOKit registry: %zu nodes", g_nodes.size());
 }
 
@@ -733,6 +776,109 @@ void present(uint32_t swap_id, uint32_t surface_id) {
   hostlink::set_scanout(front_lock, front_unlock);
   hostlink::changed();
 }
+
+// A swap names, for each layer, a shared event to wait on and one to signal: the GPU's work
+// on the layer's surface gives the first its value once the picture is in it, and the
+// display gives the second its value once the surface is off the glass, which is what the
+// compositor's next frame into that surface waits for (QuartzCore's CA::shared_event_submit
+// and IOMobileFramebuffer.framework's kern_SwapSetEventWait and kern_SwapSetEventSignal;
+// measured: its third frame waits for the first surface's event to reach the value its
+// first swap named). A phone's framebuffer driver does both in the kernel. Here a thread of
+// the process that swaps does, in the swaps' order, so SwapEnd returns at once as the
+// driver's does; the events are the GPU's (kernel/gpu.h), a port of theirs a kernel object.
+struct SwapEvent {
+  uint64_t name;  // the event's port's
+  uint64_t value;
+};
+struct Swap {
+  uint32_t id = 0;
+  uint32_t surface = 0;
+  std::vector<SwapEvent> waits, signals;
+};
+// How long a swap waits for its picture before it is shown as it is.
+constexpr uint32_t kSwapWaitMs = 1000;
+
+std::mutex g_swaps_lock;
+std::condition_variable g_swaps_changed;
+std::deque<Swap> g_swaps;
+int g_swaps_pid = 0;  // the process whose thread shows them
+
+void* show_swaps(void*) {
+  std::vector<SwapEvent> shown;  // the signals of the swap on the glass
+  bool settle = false;
+  for (;;) {
+    Swap swap;
+    {
+      std::unique_lock<std::mutex> hold(g_swaps_lock);
+      while (g_swaps.empty()) {
+        if (!settle) {
+          g_swaps_changed.wait(hold);
+        } else if (g_swaps_changed.wait_for(hold, std::chrono::milliseconds(100)) == std::cv_status::timeout) {
+          // The last swap's picture is whole by now, where its event came before its copy.
+          settle = false;
+          hold.unlock();
+          hostlink::changed();
+          hold.lock();
+        }
+      }
+      swap = std::move(g_swaps.front());
+      g_swaps.pop_front();
+    }
+    for (const SwapEvent& e : swap.waits)
+      if (!gpu::event_wait(e.name, e.value, kSwapWaitMs))
+        ILOG(kMissing, "framebuffer: swap %u is shown before its event %llu reached %llu", swap.id,
+             (unsigned long long)e.name, (unsigned long long)e.value);
+    if (swap.surface) present(swap.id, swap.surface);
+    // The surfaces of the swap before are off the glass.
+    for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
+    shown = std::move(swap.signals);
+    settle = true;
+  }
+  return nullptr;
+}
+
+// The event a port of the caller's names in a swap's state: 0 where it is none of the GPU's.
+uint64_t swap_event_name(uint32_t port) {
+  uint64_t data = 0;
+  if (!port || ipc::kobject_of(port, &data) != Kobj::kIoConnect || !(data & gpu::kEventPortTag)) return 0;
+  return data & ~gpu::kEventPortTag;
+}
+
+void swap_end(Swap swap) {
+  std::unique_lock<std::mutex> hold(g_swaps_lock);
+  if (g_swaps_pid != getpid()) {
+    // No thread of this process shows swaps (yet, or it was a fork's parent's).
+    if (swap.waits.empty() && swap.signals.empty()) {
+      hold.unlock();
+      if (swap.surface) present(swap.id, swap.surface);
+      return;
+    }
+    g_swaps.clear();
+    pthread_t thread;
+    if (create_host_thread(&thread, nullptr, show_swaps, nullptr) != 0) {
+      logf("ikernel: no thread for the display's swaps (errno %d)", errno);
+      hold.unlock();
+      if (swap.surface) present(swap.id, swap.surface);
+      return;
+    }
+    pthread_detach(thread);
+    g_swaps_pid = getpid();
+  }
+  g_swaps.push_back(std::move(swap));
+  g_swaps_changed.notify_all();
+}
+
+}  // namespace
+
+void reset_after_fork() {
+  // Held, perhaps, by a thread that is not here; the swaps in it are the parent's to show.
+  new (&g_swaps_lock) std::mutex();
+  new (&g_swaps_changed) std::condition_variable();
+  g_swaps.clear();
+  g_swaps_pid = 0;
+}
+
+namespace {
 
 // ---- input: the touch sensor and the buttons -------------------------------------------------
 //
@@ -1303,6 +1449,9 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
     case 2828: case 2821: case 2816: case 2832: case 2890: case 2851:
       // set_properties, connect_set_properties,
       // service_close, wait_quiet(_with_options), acknowledge_notification
+      if (rq.id == 2816 && kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size() &&
+          conforms(g_nodes[g_conns[rq.kobj_data].node], gpu::kServiceClass))
+        gpu::close(g_conns[rq.kobj_data].type);
       if (rq.id == 2828 || rq.id == 2821) out.u32(0);  // result
       return true;
     case 2831:  // io_service_get_busy_state
@@ -1316,8 +1465,20 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
     case 2862: {  // io_service_open_extended(owningTask, connect_type, ndr, properties)
       if (!need_node()) return true;
       uint32_t type = rd.u32();
-      g_conns.push_back({node, type});
       ILOG(kMissing, "IOServiceOpen %s type %u", g_nodes[node].cls.c_str(), type);
+      if (conforms(g_nodes[node], gpu::kServiceClass) && type == gpu::kEventClient) {
+        // A shared event's port: no connection of this process's, an object every process
+        // that is handed it reads the same.
+        const uint64_t name = gpu::event_port_open();
+        if (!name) { out.ret = kIOReturnUnsupported; return true; }
+        out.ports.push_back(ipc::kobject_port(Kobj::kIoConnect, gpu::kEventPortTag | name));
+        out.u32(0);  // result
+        return true;
+      }
+      if (conforms(g_nodes[node], gpu::kServiceClass)) {
+        if (int32_t r = gpu::open(type)) { out.ret = r; return true; }
+      }
+      g_conns.push_back({node, type});
       if (conforms(g_nodes[node], "IOHIDEventService")) {
         if (type != kHidEventServiceClientType) { out.ret = kIOReturnUnsupported; return true; }
         std::lock_guard<std::mutex> hold(g_hid_lock);
@@ -1329,6 +1490,18 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       out.u32(0);  // result
       return true;
     }
+    case 2820: {  // io_connect_add_client(connect_to)
+      // The GPU bundle asks its own connection whether a port it was handed is a shared
+      // event's port of the accelerator's, before it calls on it.
+      uint64_t data = 0;
+      const bool ours = kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size() &&
+                        g_conns[rq.kobj_data].type == gpu::kBundleClient &&
+                        conforms(g_nodes[g_conns[rq.kobj_data].node], gpu::kServiceClass);
+      if (!ours || !rq.nports || ipc::kobject_of(rq.ports[0], &data) != Kobj::kIoConnect ||
+          !(data & gpu::kEventPortTag))
+        out.ret = kIOReturnBadArgument;
+      return true;
+    }
     case 2817: {  // io_connect_get_service
       if (kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size())
         out.ports.push_back(object_port(g_conns[rq.kobj_data].node));
@@ -1336,13 +1509,22 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       return true;
     }
     case 2865: case 2866: {  // io_connect_method, io_connect_async_method
-      if (log_on(Log::kMissing)) {
+      // The GPU bundle's calls are every frame's: in the log only with the traps.
+      const bool event_port = kind == Kobj::kIoConnect && (rq.kobj_data & gpu::kEventPortTag);
+      const bool gpu_call = (event_port || (kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size() &&
+                                            g_conns[rq.kobj_data].type == gpu::kBundleClient &&
+                                            conforms(g_nodes[g_conns[rq.kobj_data].node], gpu::kServiceClass))) &&
+                            !log_on(Log::kTrap);
+      if (log_on(Log::kMissing) && !gpu_call) {
         char hex[400] = {};
         uint32_t n = rq.size > 24 + 120 ? 120 : rq.size - 24;
         for (uint32_t k = 0; k < n; ++k) snprintf(hex + 3 * k, 4, "%02x ", rq.body[k]);
         logf("  io_connect_method body(%u): %s", rq.size, hex);
       }
-      if (kind != Kobj::kIoConnect || rq.kobj_data >= g_conns.size()) { out.ret = kIOReturnBadArgument; return true; }
+      if (kind != Kobj::kIoConnect || (!event_port && rq.kobj_data >= g_conns.size())) {
+        out.ret = kIOReturnBadArgument;
+        return true;
+      }
       bool async = rq.id == 2866;
       if (async) {
         // (wake_port, reference[*:8], ...): the completion would go to wake_port with
@@ -1357,12 +1539,31 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (ool_in && ool_in_size && ool_in_size <= (64u << 20))
         inband.assign(reinterpret_cast<const char*>(ool_in), ool_in_size);
       uint32_t inband_out = rd.u32(), scalar_out = rd.u32();
-      rd.u64();  // ool_output
+      // A struct output of more than 4096 bytes is written at ool_output, in the caller.
+      uint64_t ool_addr = rd.u64();
       uint64_t ool_out = rd.u64();
-      const Connection& cn = g_conns[rq.kobj_data];
+      uint64_t ool_written = 0;
+      if (event_port) {
+        if (scalar_out > 16) scalar_out = 16;
+        std::vector<uint64_t> oscal(scalar_out);
+        int32_t r = gpu::event_method(rq.kobj_data & ~gpu::kEventPortTag, selector, scalars, oscal);
+        if (r) {
+          ILOG(kMissing, "GPU event port %llu method %u -> %#x",
+               (unsigned long long)(rq.kobj_data & ~gpu::kEventPortTag), selector, r);
+          out.ret = r;
+          return true;
+        }
+        out.inband(nullptr, 0);
+        out.u32(scalar_out);
+        for (uint32_t k = 0; k < scalar_out; ++k) out.u64(oscal[k]);
+        out.u64(0);  // ool_output_size
+        return true;
+      }
+      const Connection cn = g_conns[rq.kobj_data];
       const std::string& cls = g_nodes[cn.node].cls;
-      ILOG(kMissing, "IOConnectCall %s type %u selector %u (in %zu/%zu, out %u/%u/%llu)", cls.c_str(), cn.type,
-           selector, scalars.size(), inband.size(), scalar_out, inband_out, (unsigned long long)ool_out);
+      if (!gpu_call)
+        ILOG(kMissing, "IOConnectCall %s type %u selector %u (in %zu/%zu, out %u/%u/%llu)", cls.c_str(), cn.type,
+             selector, scalars.size(), inband.size(), scalar_out, inband_out, (unsigned long long)ool_out);
       if (inband_out > 4096) inband_out = 4096;
       if (scalar_out > 16) scalar_out = 16;
       std::vector<uint8_t> obytes(inband_out);
@@ -1374,6 +1575,27 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         static const uint16_t kRoles[] = {0x1, 0x40, 0x10, 0x8, 0xC0, 0x100, 0x140};
         if (idx >= 7) { out.ret = kIOReturnNotFound; return true; }
         memcpy(obytes.data(), &kRoles[idx], 2);
+      } else if (conforms(g_nodes[cn.node], gpu::kServiceClass)) {
+        std::vector<uint8_t> so;
+        int32_t r = gpu::method(cn.type, selector, scalars, inband, ool_addr && ool_out ? ool_out : inband_out,
+                                oscal, so);
+        if (r) {
+          ILOG(kMissing, "GPU client %#x method %u -> %#x", cn.type, selector, r);
+          out.ret = r;
+          return true;
+        }
+        if (ool_addr && ool_out) {
+          if (so.size() > ool_out || !vm::range_in_guest(ool_addr, so.size())) {
+            out.ret = kIOReturnBadArgument;
+            return true;
+          }
+          memcpy(reinterpret_cast<void*>(ool_addr), so.data(), so.size());
+          ool_written = so.size();
+          inband_out = 0;
+        } else {
+          obytes = so;
+          inband_out = static_cast<uint32_t>(so.size());
+        }
       } else if (cls == "IOSurfaceRoot" && async) {
         // Notification registrations (surface events for this client): accepted, never
         // fired.
@@ -1427,10 +1649,27 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           }
           // The state IOMobileFramebuffer.framework builds between SwapBegin and SwapEnd:
           // the swap id at 0x98, then the IOSurface id of each of the 4 layers.
+          // Where it names events (its 5 slots of them: the value to wait for at 0x50 and
+          // the value to signal at 0x78, 8 bytes each; the two events' ports at 0x2a8 and
+          // 0x2bc, 4 bytes each), the swap is shown once those it waits on are there.
           uint32_t ids[5];
           memcpy(ids, inband.data() + 0x98, sizeof ids);
-          for (int l = 1; l <= 4; ++l)
-            if (ids[l]) { present(ids[0], ids[l]); break; }
+          Swap swap;
+          swap.id = ids[0];
+          for (int l = 1; l <= 4 && !swap.surface; ++l) swap.surface = ids[l];
+          if (inband.size() >= 0x2d0) {
+            for (int slot = 0; slot < 5; ++slot) {
+              uint32_t ports[2];
+              uint64_t values[2];
+              memcpy(&ports[0], inband.data() + 0x2a8 + 4 * slot, 4);
+              memcpy(&ports[1], inband.data() + 0x2bc + 4 * slot, 4);
+              memcpy(&values[0], inband.data() + 0x50 + 8 * slot, 8);
+              memcpy(&values[1], inband.data() + 0x78 + 8 * slot, 8);
+              if (uint64_t name = swap_event_name(ports[0])) swap.waits.push_back({name, values[0]});
+              if (uint64_t name = swap_event_name(ports[1])) swap.signals.push_back({name, values[1]});
+            }
+          }
+          swap_end(std::move(swap));
         }
       } else if (cls == "AppleKeyStore" && selector == 7 && scalar_out >= 1) {
         // aks_get_lock_state(handle) -> keybag state bits: locked 1, no passcode set 2,
@@ -1473,7 +1712,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       out.inband(obytes.data(), inband_out);
       out.u32(scalar_out);
       for (uint32_t k = 0; k < scalar_out; ++k) out.u64(oscal[k]);
-      out.u64(0);  // ool_output_size
+      out.u64(ool_written);  // ool_output_size
       return true;
     }
     default:

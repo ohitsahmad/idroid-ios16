@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "gpu.h"
 #include "hostlink.h"
 #include "commpage.h"
 #include "loader.h"
@@ -34,7 +35,7 @@ namespace {
 void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
-          "[--panel-port N] "
+          "[--panel-port N] [--gpu SOCKET | --gpu-record FILE] [--scratch DIR] "
           "/guest/program [args...]\n");
   exit(2);
 }
@@ -71,6 +72,9 @@ int main(int argc, char** argv) {
     sigaction(SIGSYS, &sa, nullptr);
   }
   const char* root = nullptr;
+  const char* gpu_record = nullptr;
+  const char* gpu_host = nullptr;
+  const char* scratch = nullptr;
   int first_pid = -1;
   const char* envs[64];
   int nenv = 0;
@@ -103,6 +107,9 @@ int main(int argc, char** argv) {
     }
     else if (!strcmp(argv[i], "--pid") && i + 1 < argc) first_pid = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--panel-port") && i + 1 < argc) hostlink::g_port = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--gpu-record") && i + 1 < argc) gpu_record = argv[++i];
+    else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];
+    else if (!strcmp(argv[i], "--scratch") && i + 1 < argc) scratch = argv[++i];
     else if (!strcmp(argv[i], "--only") && i + 1 < argc) snprintf(g_log_only, sizeof g_log_only, "%s", argv[++i]);
     else usage();
   }
@@ -112,11 +119,11 @@ int main(int argc, char** argv) {
   snprintf(g_exe_path, sizeof g_exe_path, "%s", program);
 
   log_init();
+  if (scratch) path::set_shm_parent(scratch);
   path::set_root(root);
   {
     // A boot starts with no POSIX shared memory objects.
-    char cmd[path::kMax + 64];
-    snprintf(cmd, sizeof cmd, "%s/../.ikernel-shm", root);
+    const char* cmd = path::shm_dir();
     if (DIR* d = opendir(cmd)) {
       while (dirent* e = readdir(d)) {
         if (e->d_name[0] == '.') continue;
@@ -135,6 +142,8 @@ int main(int argc, char** argv) {
   proc::init_first(first_pid);
   memobj::init();
   iosurface::init();
+  // A GPU device recorded on a host: the accelerator Metal finds answers for it.
+  if (gpu_host ? !gpu::use_host(gpu_host) : gpu_record && !gpu::use_record(gpu_record)) exit(2);
   vm::reserve_all();
   install_signal_handlers();
   install_seccomp();
