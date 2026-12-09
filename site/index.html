@@ -594,7 +594,7 @@ footer p { margin: 6px 0; max-width: 60em; }
   }
   var saved = null;
   try { saved = localStorage.getItem('lang'); } catch (e) {}
-  set(saved === 'zh' ? 'zh' : 'en');
+  set(saved || (/^zh/i.test(navigator.language || '') ? 'zh' : 'en'));
   document.getElementById('lang').addEventListener('click', function () {
     var l = root.getAttribute('data-lang') === 'zh' ? 'en' : 'zh';
     set(l);
