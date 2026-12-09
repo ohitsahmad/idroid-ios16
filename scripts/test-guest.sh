@@ -1,8 +1,9 @@
 #!/bin/sh
 # Runs the guest tests that check themselves (each prints "done" when everything held) on
 # the device, one ikernel per test, and the host-side tests. Needs scripts/build.sh and
-# scripts/build-guest.sh to have run. Stops a system booted with scripts/boot.sh (not the
-# one in the app).
+# scripts/build-guest.sh to have run. Stops a system booted with scripts/boot.sh; with
+# IDROID_TARGET=app the tests run on the app's firmware beside the app's system, which goes
+# on (scripts/run.sh).
 #   scripts/test-guest.sh [test...]
 cd "$(dirname "$0")/.."
 TESTS="${*:-foundation spawn fork xpcreply xpcburst manyports portsets bigdir volattr clone mementry workloops killed mincore persona portchurn devid workgroup remapshare sendonce rwlock}"

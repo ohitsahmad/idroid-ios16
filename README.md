@@ -125,6 +125,22 @@ scripts/boot.sh [options]   # boots iOS as adb's shell user, outside the app
 scripts/sym.sh 0x18053efd8  # guest address -> symbol in the firmware's cache
 ```
 
+Two places on a device can hold the firmware, and the scripts take either
+(`IDROID_TARGET`, `scripts/device.sh`): `shell`, the default, is `/data/local/tmp/idroid`,
+run as adb's shell user; `app` is the app's own data, reached as the app's user with
+`run-as`. One is enough, and the firmware is 28 GB: on a device that has the app's, the
+tests run on it, beside the app's system and without ending it:
+
+```sh
+IDROID_TARGET=app scripts/run.sh /usr/local/bin/foundation
+IDROID_TARGET=app scripts/test-guest.sh
+```
+
+There this build's `ikernel` is put into the app's `files/dev` and run from it, with a
+scratch directory of its own (`run-as` may execute the app's files, which the app itself
+may not): a change needs no new package to be tried. The app's system takes ikernel
+options from `files/ikernel.args`, one argument a line, at its next boot.
+
 `scripts/boot.sh` runs the same system from `/data/local/tmp/idroid` as the shell user,
 where logs are within reach and any `ikernel` option can be given:
 
@@ -176,7 +192,9 @@ Things that cost time:
   `--only` names.
 - `scripts/run.sh` under the shell target ends the system booted there (they share the
   directory's arena); a guest run beside a booted system needs `--scratch`, as
-  `scripts/test-gpu.sh` does it.
+  `scripts/test-gpu.sh` and `run.sh` under the app target do it.
+- As the app's user, a walk over all of `/proc` takes eight seconds on a phone (every
+  other user's process is refused, one by one): `ps -o pid= -u $(id -u)` first.
 - A boot that is slow is usually waiting for a daemon that hangs or keeps dying, not
   working: look for what restarts, and for watchdogs at 10, 60, 240 and 300 seconds.
 - The first boot of a new Data volume takes minutes (the migration, 49 system apps); with

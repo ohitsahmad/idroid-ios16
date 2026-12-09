@@ -95,7 +95,8 @@ adb shell am start -n dev.idroid.panel/.MainActivity
 `/data/local/tmp/idroid/root`, the registry, a Data volume): a second copy of the
 firmware beside the app's, 28 GB. The app must not be booting iOS itself: it shows this
 system's frames when it is opened after the boot and has no firmware of its own
-(`scripts/demo.sh` not run on this device).
+(`scripts/demo.sh` not run on this device). A device with the app's firmware alone needs
+none of this: the tests and the measurements below take the app's (`IDROID_TARGET=app`).
 
 What the boot switches off, and why, is in `scripts/boot-gpu.sh`: Core Animation's
 precompiled pipelines and compressed images, the GPU for `cameracaptured`, SwiftUI's
@@ -107,10 +108,18 @@ RenderBox on the GPU.
 scripts/build-guest.sh                           # tests/guest: metaldev, metaltri, metalsurf
 scripts/test-gpu.sh /usr/local/bin/metaltri      # a triangle and a compute pass, read back
 scripts/test-gpu.sh --record /usr/local/bin/metaldev   # a device object from the record
+scripts/test-gpu.sh --script gpu/tests/regress.sh      # ikernel's tests with a host beside them
+scripts/test-gpu.sh --script gpu/tests/stress.sh       # several at once, one killed in flight
+scripts/test-gpu.sh --script gpu/tests/kill.sh         # killed at points of its run
 ```
 
-`gpu/tests/regress.sh`, `stress.sh` and `kill.sh` run on the device (their first lines say
-how); `gpu/tests/lib-tests.sh` runs the library's own tests there.
+`test-gpu.sh` runs a program with a host of its own (its own socket and directory), this
+build's, beside whatever system runs on the device. With `IDROID_TARGET=app` in the
+environment it does so on the app's firmware and as the app's user: ikernel, the host and
+the library go to the app's `files/dev` and run from there, so the package is not
+involved and a change needs no new one. The Metal bundle is the root's, shared with the
+system of that root: the script puts the build's there where it differs and refuses while
+that system runs. `gpu/tests/lib-tests.sh` runs the library's own tests on the device.
 
 ## Measuring frame rates
 
@@ -119,6 +128,10 @@ gpu/perf/boot-wait.sh           # boots with --log frames, opens the app, unlock
 gpu/perf/cpu.sh                 # until it shows the system quiet (a few minutes)
 gpu/perf/drag.sh                # Home Screen pages; `drag.sh settings` scrolls Settings
 ```
+
+All three take `IDROID_TARGET`: with `app`, `boot-wait.sh` has the app boot its own
+system anew (the frame log through `files/ikernel.args`, for that boot), and the other
+two read the app's log and processes.
 
 `drag.sh` prints ikernel's swaps a second and the frames on the glass. It needs root on
 the phone, and its coordinates are one phone's. On that phone (120 Hz) a page drag shows
@@ -130,16 +143,17 @@ at night, and 60 Hz whenever the screen is not being touched through Android's i
 
 `gpu-host -v` (the default) logs once a second per client its calls and the GPU's time;
 `HOST_FLAGS=--trace` a line per command buffer; `kill -USR1` of the host dumps its rings
-and queues to `host.log`.
+and queues to its log.
 
 ## Finding out what happens
 
 - `adb shell kill -USR1 $(adb shell cat /data/local/tmp/idroid-gpu/host.pid)`: the host's
   rings, queues, each buffer's operations, the display's events and the surfaces, into
   `host.log`. `-USR2`: every thread's frames; one at a time (sampled every 130 ms, it
-  ended the host once).
+  ended the host once). The app's host: `adb shell run-as dev.idroid.panel sh -c 'kill
+  -USR1 $(pidof libgpuhost.so)'`, into `files/gpu-host.log`.
 - `adb shell kill -30 PID`: a guest process's threads, into `boot.log` (the top-level
-  README).
+  README); the app's, as the app's user, into `files/ikernel.log`.
 - `HOST_ENV='REIMS_VGPU_LOG=warn,reims_vgpu::trip=debug'`: the library's own times for
   each stage of a command buffer (it costs frame rate).
 - `ikernel --log frames`: besides the swaps, the calls made to the host a second, with

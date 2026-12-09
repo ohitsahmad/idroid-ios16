@@ -6,10 +6,14 @@
 # SurfaceFlinger refresh above 60 Hz. That takes root (`su`; adb's shell may not inject
 # input on this phone). The swipes' coordinates are for a 1220 x 2656 screen, the Settings
 # icon's place for the Home Screen as a new Data volume lays it out.
-: "${ANDROID_SERIAL:?the device}"
+# IDROID_TARGET (scripts/device.sh) says whose system: the log read is that one's (app: the
+# app's files/ikernel.log, which has the swaps when files/ikernel.args says `--log` and
+# `frames`, as after boot-wait.sh).
 HERE=$(cd "$(dirname "$0")" && pwd)
-P=$HERE/../../scripts/panel.sh
-OUT=$HERE/../../build/gpu
+. "$HERE/../env.sh"
+gpu_target
+P=$REPO/scripts/panel.sh
+OUT=$GPU_OUT
 mkdir -p "$OUT"
 # The swipes go to whatever is in front: only when that is the panel (the phone's owner
 # may have opened something else meanwhile).
@@ -25,12 +29,12 @@ else
   SW='for i in 1 2 3 4; do input swipe 1037 1328 183 1328 500; input swipe 183 1328 1037 1328 500; done'
 fi
 L=$(adb shell "dumpsys SurfaceFlinger --list | grep -a -o 'iDroid panel#[0-9]*' | head -1")
-n0=$(adb shell 'grep -a -c "frames:" /data/local/tmp/idroid/boot.log')
+n0=$(dsh "grep -a -c 'frames:' $IOS_LOG")
 adb shell "dumpsys SurfaceFlinger --latency-clear '$L'" > /dev/null
 (adb shell "su -c '$SW'" > /dev/null 2>&1 &)
 adb shell 'su -c "i=0; while [ \$i -lt 20 ]; do echo \$(cat /sys/class/kgsl/kgsl-3d0/gpuclk) \$(cat /sys/class/kgsl/kgsl-3d0/gpubusy); sleep 0.2; i=\$((i+1)); done"' | awk 'NF==3{printf "%d/%d%% ", $1/1000000, ($3>0? 100*$2/$3 : 0)} END{print ""}'
 adb shell "dumpsys SurfaceFlinger --latency '$L'" > "$OUT/latency.txt"
-adb shell "grep -a 'frames:' /data/local/tmp/idroid/boot.log | tail -n +$((n0+1)) | cut -c1-${WIDTH:-100}"
+dsh "grep -a 'frames:' $IOS_LOG | tail -n +$((n0+1)) | cut -c1-${WIDTH:-100}"
 python3 - "$OUT/latency.txt" <<'PY'
 import sys, statistics
 rows=[l.split() for l in open(sys.argv[1]).read().splitlines()[1:] if len(l.split())==3]

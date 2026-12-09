@@ -3,11 +3,22 @@
 # SECONDS (5), by program, with the programs started meanwhile; the whole phone's; and how far
 # the phone holds its processors' clocks down (it does when warm). A system just booted is
 # busy for minutes: frame rates are worth measuring once this shows it quiet.
-: "${ANDROID_SERIAL:?the device}"
+# IDROID_TARGET (scripts/device.sh) says whose system: the app's processes are seen as the
+# app's user alone.
+HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/../env.sh"
+gpu_target
 S=${1:-5}
-adb shell "snap() { for p in \$(pidof ikernel) \$(pidof gpu-host); do echo \"\$p \$(cut -d' ' -f14,15 /proc/\$p/stat 2>/dev/null) \$(cat /proc/\$p/comm 2>/dev/null)\"; done; }; snap; echo ====; head -1 /proc/stat; sleep $S; head -1 /proc/stat; echo ====; snap" 2>/dev/null | python3 -c "
+# The whole phone's counters are adb's shell user's to read, the system's processes their
+# owner's: the two at once.
+WHOLE=$(mktemp)
+adb shell "head -1 /proc/stat; sleep $S; head -1 /proc/stat" > "$WHOLE" &
+dsh "snap() { for p in \$(pidof ikernel libikernel.so) \$(pidof gpu-host libgpuhost.so); do echo \"\$p \$(cut -d' ' -f14,15 /proc/\$p/stat 2>/dev/null) \$(cat /proc/\$p/comm 2>/dev/null)\"; done; }; snap; echo ====; sleep $S; snap" 2>/dev/null > "$WHOLE.snap"
+wait
+python3 - "$WHOLE" "$WHOLE.snap" <<PY
 import sys,collections
-a,m,b=sys.stdin.read().split('====')
+a,b=open(sys.argv[2]).read().split('====')
+m=open(sys.argv[1]).read()
 def rows(t): return {l.split()[0]:(int(l.split()[1])+int(l.split()[2]),l.split()[3]) for l in t.strip().splitlines() if len(l.split())==4}
 A,B=rows(a),rows(b)
 S=$S
@@ -24,5 +35,6 @@ if new: print('  started:',', '.join('%s x%d'%(n,k) for n,k in new.most_common(1
 t=[l.split() for l in m.strip().splitlines()]
 d=[int(y)-int(x) for x,y in zip(t[0][1:8],t[1][1:8])]
 print('the whole phone: %.0f%% of one CPU'%((sum(d)-d[3]-d[4])/S))
-"
+PY
+rm -f "$WHOLE" "$WHOLE.snap"
 adb shell 'echo "cpu0 max $(($(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq)/1000)) of $(($(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq)/1000)) MHz, cpu6 max $(($(cat /sys/devices/system/cpu/cpu6/cpufreq/scaling_max_freq)/1000)) of $(($(cat /sys/devices/system/cpu/cpu6/cpufreq/cpuinfo_max_freq)/1000)) MHz; battery $(dumpsys battery | grep -a temperature | tr -dc 0-9) (tenths of a degree)"'
