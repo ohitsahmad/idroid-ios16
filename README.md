@@ -6,7 +6,8 @@ runs natively on the Android device's arm64 CPU, inside an ordinary app, without
 There is no CPU emulation and no hypervisor: a small program, `ikernel`, stands in for
 the XNU kernel.
 
-**Work in progress.** iDroid contains no Apple software. You supply the firmware yourself.
+**Work in progress.** iDroid contains no Apple software: the app downloads the firmware
+from Apple's servers onto the device. Website: [idroid.run](https://idroid.run/).
 
 ## How it works
 
@@ -23,7 +24,7 @@ the XNU kernel.
 - **The hardware is described, not emulated.** The IOKit registry is built from the
   phone's own device tree (`fwprep registry`). The display is a framebuffer service
   that Core Animation's software renderer draws into; touch and the buttons are HID event
-  services. The speaker is the one piece of iDroid that runs inside iOS: an audio driver
+  services. The speaker is iDroid's own code inside iOS: an audio driver
   (`guest/audio`), loaded by the phone's audio server as a third party's would be, that
   hands the mixed sound to `ikernel`.
 - **The Android app is the phone.** It carries `ikernel` as a native library, keeps the
@@ -33,66 +34,80 @@ the XNU kernel.
 
 ## Requirements
 
-- An arm64 Android device or emulator with Armv8.3 (LSE, RCpc, JSCVT, PAuth), Linux 5.13
-  or later, 8 GB of memory and 50 GB of free storage, reachable with `adb`.
-- A Mac with Xcode (the iOS SDK builds the guest test programs), the Android SDK
-  (platform 33, build-tools) and NDK 29, CMake and Ninja, a JDK,
-  Go, [`ipsw`](https://github.com/blacktop/ipsw) and [`uv`](https://github.com/astral-sh/uv).
-  The scripts find the SDK in `ANDROID_HOME` and the NDK in `ANDROID_NDK`, and talk to
-  the device named by `ANDROID_SERIAL` (default `emulator-5554`).
-- The firmware: the IPSW of iOS 27.2.1 (24B156) for iPhone14,7. It is Apple's; getting
-  it and complying with its license is up to you.
+- An arm64 Android device with Armv8.3 (LSE, RCpc, JSCVT, PAuth), Linux 5.13 or later,
+  8 GB of memory and 50 GB of free storage. The emulator works too, drawing on the CPU.
+- To build: a Mac with Xcode (the iOS SDK builds the parts that run inside iOS), the
+  Android SDK (platform 36, build-tools) and NDK 29, CMake and Ninja, a JDK, Go and Python 3
+  ([`uv`](https://github.com/astral-sh/uv) for `fw/isa_census.py`); for the scripts that
+  work with a device, `adb`. The scripts find the SDK in `ANDROID_HOME` and the NDK in
+  `ANDROID_NDK`, and talk to the device named by `ANDROID_SERIAL` (default
+  `emulator-5554`). Hardware rendering needs more ([gpu/README.md](gpu/README.md)).
+- The firmware: the IPSW of iOS 27.2.1 (24B156) for iPhone14,7. The app downloads the
+  parts of it that it uses from Apple's servers. It is Apple's software, under Apple's
+  license; complying with that license is up to you.
 
 ## Getting started
 
-Preparing the firmware is the part that is not scripted yet. The scripts expect, under
-`work/` (git-ignored):
-
-| Path | What |
-| --- | --- |
-| `work/fw/24B156-iPhone14,7/…/dyld_shared_cache_arm64e*` | the shared cache as it is in the IPSW (for symbols) |
-| `work/cache/24B156/` | the prepared cache: `scripts/build-fwprep.sh host && build/host/fwprep cache -from CACHE_DIR work/cache/24B156` (APFS clones of the firmware's files, prepared in place) |
-| `work/fw/dt/d27ap.dtree` | the phone's device tree |
-| `work/rootfs/` | the root file system, unpacked |
-
-and on the device, in `/data/local/tmp/idroid/root`, that root file system with the
-prepared cache in `private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld`
-(`System/Cryptexes/OS` links there) and the firmware's `usr/lib/dyld`.
-
-Then:
+There is no prebuilt app yet. Build it:
 
 ```sh
-scripts/build.sh            # ikernel            -> build/android/ikernel
-scripts/build-audio.sh      # the speaker's driver -> build/guest-audio (needs the iOS SDK)
-scripts/build-apk.sh        # the Android app    -> build/apk/idroid.apk
-scripts/demo.sh             # installs the app and the firmware, and opens it
-scripts/demo.sh stop
+scripts/build.sh            # ikernel                -> build/android/ikernel
+scripts/build-audio.sh      # the speaker's driver   -> build/guest-audio
+scripts/build-installer.sh  # the IPA installer      -> build/guest-installer
+scripts/build-apk.sh        # the Android app        -> build/apk/idroid.apk
 ```
 
-The first `demo.sh` puts the firmware into the app: the System volume is copied from the
-staged root (the app is debuggable, so `run-as` can write its data directory), and a new
-Data volume is made from the firmware image's `/private/var`. It also raises Android's
-limit on an app's child processes ("phantom processes": 32 by default, a boot has
-hundreds) with `device_config`; that setting is the device's and stays.
+`build-apk.sh` also builds `tools/fwprep` for Android (with Go) and packs what is built of
+the rest; without a part it says what the app will lack. With `scripts/gpu-sources.sh` and
+`scripts/build-gpu.sh` run before, the app draws with the GPU
+([Hardware rendering](#hardware-rendering)).
 
-Without a computer, the app has a first-run guide (`SetupActivity`) that it opens until the
-device is set up: it checks the processor, kernel, memory and free storage, probes the GPU,
-has the user lift the child-process limit (Developer options from Android 13, ADB on 12)
-and allow background running, downloads the firmware's three members from Apple's CDN
-with HTTP ranges (resumable, checked against the archive's CRCs, `files/firmware/`), and
-says what the first boot is like. After the download, `tools/fwprep` (Go, packed as
-`libfwprep.so`) makes the root on the device: it reads the APFS images straight out of the
-AEA archives (the key from the URL Apple puts in them), unpacks the System volume and the
-OS cryptex, prepares the shared cache, writes the IOKit registry and makes the Data
-volume's restore leftovers, about two minutes on a phone.
-`demo.sh` leaves `files/setup-by-script` beside the root: the app then boots without the
-guide. `files/setup-ignore-space` lets the guide go on without the free storage it asks for.
+Install `build/apk/idroid.apk` and open it. Until the device is set up, the app opens a
+first-run guide (`SetupActivity`) that:
 
-Opening the app boots iOS. The first boot of a new Data volume is the phone's first boot
-after a restore, and takes a long time at the Apple logo with a progress bar. Later boots
-take under a minute and end at the Home Screen: there is no lock screen (the Android
-device has its own), the screen stays on, and the side button does not lock.
-iOS keeps running while the app is in the background; force-stopping the app ends it.
+1. checks the processor, kernel, memory and free storage, and probes the GPU;
+2. has the user lift Android's limit on an app's child processes ("phantom processes": 32
+   by default, a boot has hundreds; Developer options from Android 13, ADB on 12) and
+   allow background running;
+3. downloads the firmware's three members it needs (the device tree, the System volume and
+   the OS cryptex, about 11 GB) from Apple's CDN with HTTP ranges, resumable and checked
+   against the archive's CRCs, into `files/firmware/`;
+4. makes the root with `tools/fwprep` (Go, packed as `libfwprep.so`): it reads the APFS
+   images straight out of the AEA archives (the key from the URL Apple puts in them),
+   unpacks the System volume and the OS cryptex, prepares the shared cache, writes the
+   IOKit registry and makes the Data volume, about two minutes on a phone.
+
+Then it boots iOS. The first boot of a new Data volume is the phone's first boot after a
+restore, and takes minutes at the Apple logo with a progress bar. Later boots take under
+a minute and end at the Home Screen: there is no lock screen (the Android device has its
+own), the screen stays on, and the side button does not lock. iOS keeps running while the
+app is in the background; force-stopping the app ends it.
+
+### From a computer
+
+`scripts/demo.sh` installs the app over adb and opens it; `scripts/demo.sh stop` stops
+iOS and the app. Where the app has no root yet, it puts a firmware staged by hand into
+the app: the System volume is copied from `/data/local/tmp/idroid/root` (the app is
+debuggable, so `run-as` can write its data directory) and a new Data volume is made from
+`work/rootfs/private/var`. Every run writes the IOKit registry from
+`work/fw/dt/d27ap.dtree` and brings the Data volume's preparation (`fwprep data`) up to
+date. It also lifts
+the child-process limit with `device_config`; that setting is the device's and stays.
+`demo.sh` leaves `files/setup-by-script` beside the root, and the app then boots without
+the guide; `files/setup-ignore-space` lets the guide go on without the free storage it
+asks for.
+
+Some scripts also read the firmware on the computer, under `work/` (git-ignored):
+
+| Path | What | Used by |
+| --- | --- | --- |
+| `work/fw/24B156-iPhone14,7/…/dyld_shared_cache_arm64e*` | the shared cache as it is in the IPSW | `scripts/sym.sh`, `scripts/build-gpu.sh` |
+| `work/cache/24B156/` | the prepared cache: `build/host/fwprep cache -from CACHE_DIR work/cache/24B156` (`scripts/build-fwprep.sh host` builds it) | `fwprep cache -patch-only` |
+| `work/fw/dt/d27ap.dtree` | the phone's device tree | `scripts/boot.sh`, `scripts/demo.sh` |
+| `work/rootfs/` | the root file system, unpacked | `scripts/demo.sh` with a staged root |
+
+`fwprep ls`, `fwprep extract` and `fwprep decrypt` read the IPSW's AEA archives and
+APFS images on the computer as well; [`ipsw`](https://github.com/blacktop/ipsw) does too.
 
 ## Hardware rendering
 
@@ -124,6 +139,13 @@ robot tips its head open like a lid, the apple hops in), but the animation is sw
 off for now (`PanelView.ANIMATE`), because redrawing the screen sixty times a second
 takes the processors iOS is booting on. The launcher icon is the same picture;
 `tools/gen_logo.py` writes its vectors and `assets/idroid-logo.svg`.
+
+An `.ipa` shared to the app or opened with it from Android ("Install in iOS") is
+installed in iOS and shows on the last Home Screen page. `Installer.java` unpacks the
+`.app` into an inbox in the root; a daemon inside iOS (`guest/installer`, the launchd job
+`dev.idroid.installd`) makes its containers, moves it in and has the app database rebuilt.
+Only apps whose code is not encrypted run: an App Store download is encrypted, a build of
+one's own is not.
 
 iOS's log: `adb shell run-as dev.idroid.panel cat files/ikernel.log`.
 
@@ -249,12 +271,14 @@ to a cache prepared before (`work/cache/24B156`, or a device's
 | `fw/` | `isa_census.py` (which instructions the firmware's cache uses) |
 | `tools/fwprep/` | the firmware's preparation (Go), on the device and on a computer alike: the images out of the AEA archives, the shared cache (`cache.go`), the IOKit registry from the device tree (`registry.go`), the Data volume (`data.go`); `scripts/build-fwprep.sh` builds it for Android and for this machine |
 | `tools/` | also `panel.py` (panel and audio link client), `gen_logo.py` |
-| `guest/audio/` | the speaker's driver, the one part that runs as iOS code (built with the iOS SDK, arm64e) |
+| `guest/audio/` | the speaker's driver, loaded by iOS's audio server (built with the iOS SDK, arm64e) |
+| `guest/installer/` | the IPA installer's daemon inside iOS (`scripts/build-installer.sh`) |
 | `gpu/` | hardware rendering: the GPU's host process, patches to reims-vgpu and metal2vulkan, the Metal bundle's build, tests ([gpu/README.md](gpu/README.md)) |
 | `app/` | the Android app |
 | `scripts/` | build, run, boot, demo, tests; `device.sh` says where iOS lives on the device (`IDROID_TARGET=shell` or `app`) |
 | `tests/guest/` | test programs that run as iOS processes (built with the iOS SDK, arm64e) |
 | `tests/host/` | tests of `ikernel`'s own parts, run on the device |
+| `site/` | the website, [idroid.run](https://idroid.run/), published to GitHub Pages by `.github/workflows/site.yml` on a push to `main` |
 | `spikes/p0probe.c` | checks what a host allows (seccomp traps, PAuth keys, …) |
 | `work/` (ignored) | firmware, root file system, prepared cache; under `work/src`, Apple's open sources (for reference; `kernel/gen/` was made from the tables of [xnu](https://github.com/apple-oss-distributions/xnu) at `xnu-12377.1.9`) and the reims-vgpu and metal2vulkan working copies |
 | `build/` (ignored) | everything built |
