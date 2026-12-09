@@ -10,15 +10,18 @@ import (
 
 // Bump whenever launchdDisabledLabels or launchdCoreKeepLabels changes so existing roots
 // automatically re-prune from launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p0-1-v1\n"
+const launchdPruneVersion = "p1-2-v1\n"
 
-// Daemons disabled in both /private/var/db/com.apple.xpc.launchd/disabled.plist and
-// /System/Library/xpc/launchd.plist. Limited to hardware drivers absent on Android,
-// Apple Watch/Vision companion services, always-crashing daemons, and background telemetry /
-// proactive / Duet schedulers that no foreground iOS app depends on.
+// Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
+// from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
+// Apple Watch/Vision companion services, always-crashing daemons, background telemetry /
+// proactive / Duet schedulers, and non-essential system services (HomeKit, Siri/AI,
+// cellular/telephony, iCloud/Apple ID/Store/Wallet, Find My/Health, Screen Time/MDM,
+// Continuity/AirDrop, widgets/Spotlight) that no foreground iOS app depends on.
 //
-// Daemons whose live clients retry-loop on bootstrap_look_up (bluetoothd, wifid,
-// WirelessRadioManager, PerfPowerServices, seld, aonsensed) are intentionally NOT here.
+// Daemons whose live clients retry-loop on bootstrap_look_up or break Home Screen boot
+// (bluetoothd, wifid, WirelessRadioManager, PerfPowerServices, seld, aonsensed,
+// biometrickitd.pearl, mobileactivationd, manageddeviced, sleepd) are intentionally NOT here.
 var launchdDisabledLabels = []string{
 	// Absent SEP DRM, IOWatchdog, NVMe panic dump, CoreDevice TCP pairing.
 	"com.apple.fairplayd.H2",
@@ -120,6 +123,117 @@ var launchdDisabledLabels = []string{
 	"com.apple.fitcore.session",
 	"com.apple.activityawardsd",
 	"com.apple.activitysharingd",
+
+	// HomeKit / Thread.
+	"com.apple.homed",
+	"com.apple.ThreadCommissionerService",
+
+	// Siri / Speech / AI / MicroLocation / AppIntents.
+	"com.apple.assistantd",
+	"com.apple.sirittsd",
+	"com.apple.corespeechd",
+	"com.apple.generativeexperiencesd",
+	"com.apple.siriactionsd",
+	"com.apple.ospredictiond",
+	"com.apple.intelligentroutingd",
+	"com.apple.milod",
+	"com.apple.linkd",
+
+	// Cellular / Telephony / FaceTime / iMessage / Voicemail.
+	"com.apple.CommCenter",
+	"com.apple.CommCenterMobileHelper",
+	"com.apple.telephonyutilities.callservicesd",
+	"com.apple.callverificationd",
+	"com.apple.voicemail.vmd",
+	"com.apple.identityservicesd",
+	"com.apple.imagent",
+	"com.apple.transparencyd",
+	"com.apple.StatusKitAgent",
+	"com.apple.sociallayerd",
+	"com.apple.cmfsyncagent",
+
+	// iCloud / Push / Apple ID / Store / TV / Books / GameCenter / Wallet / Finance.
+	"com.apple.cloudd",
+	"com.apple.apsd",
+	"com.apple.syncdefaultsd",
+	"com.apple.backupd",
+	"com.apple.appleaccountd",
+	"com.apple.appleidsetupd",
+	"com.apple.akd",
+	"com.apple.cdpd",
+	"com.apple.ind",
+	"com.apple.followupd",
+	"com.apple.ndoagent",
+	"com.apple.devicecheckd",
+	"com.apple.adid",
+	"com.apple.amsengagementd",
+	"com.apple.amsaccountsd",
+	"com.apple.appstored",
+	"com.apple.itunesstored",
+	"com.apple.bookassetd",
+	"com.apple.jetpackassetd",
+	"com.apple.watchlistd",
+	"com.apple.videosubscriptionsd",
+	"com.apple.gamed",
+	"com.apple.gamepolicyd",
+	"com.apple.passd",
+	"com.apple.financed",
+	"com.apple.seserviced",
+	"com.apple.frauddefensed",
+
+	// Location / Routine / Find My / Maps Push / Health.
+	"com.apple.locationd",
+	"com.apple.routined",
+	"com.apple.Maps.mapspushd",
+	"com.apple.findmy.findmylocated",
+	"com.apple.icloud.findmydeviced",
+	"com.apple.icloud.searchpartyd",
+	"com.apple.healthd",
+
+	// Screen Time / Family Controls / MDM / Device Configuration.
+	"com.apple.ScreenTimeAgent",
+	"com.apple.ScreenTimeSettingsAgent",
+	"com.apple.UsageTrackingAgent",
+	"com.apple.FamilyControlsAgent",
+	"com.apple.ManagedSettingsAgent",
+	"com.apple.familycircled",
+	"com.apple.askpermissiond",
+	"com.apple.dmd",
+	"com.apple.deviceconfigurationd",
+	"com.apple.DeviceConfigurationAgent",
+	"com.apple.appmanagedfeaturesd",
+
+	// Continuity / AirDrop / CarPlay / External Accessories / OTA Assets / Telemetry / Indexers.
+	"com.apple.rapportd",
+	"com.apple.sharingd",
+	"com.apple.cloudpaird",
+	"com.apple.coreservices.useractivityd",
+	"com.apple.carkitd",
+	"com.apple.deviceaccessd",
+	"com.apple.bluetoothuserd",
+	"com.apple.wifip2pd",
+	"com.apple.MobileInternetSharing",
+	"com.apple.mobileassetd",
+	"com.apple.analyticsd",
+	"com.apple.privacyaccountingd",
+	"com.apple.batteryintelligenced",
+	"com.apple.powerexperienced",
+	"com.apple.ctkd",
+	"com.apple.remoted",
+	"com.apple.centaurid",
+	"com.apple.networkserviceproxy",
+	"com.apple.symptomsd",
+	"com.apple.pfd",
+	"com.apple.donotdisturbd",
+	"com.apple.liveactivitiesd",
+	"com.apple.mediaanalysisd",
+	"com.apple.photoanalysisd",
+	"com.apple.videocodecd",
+
+	// Widgets / Spotlight / Accessibility Angel.
+	"com.apple.chronod",
+	"com.apple.searchd",
+	"com.apple.AccessibilityUIServer",
 }
 
 // Core system daemons whose launchd.plist definitions stay completely untouched (eager
@@ -165,12 +279,14 @@ var launchdCoreKeepLabels = map[string]bool{
 	"com.apple.PerfPowerServices":                true,
 	"com.apple.seld":                             true,
 	"com.apple.aonsensed":                        true,
+	"dev.idroid.installd":                        true,
 }
 
 // pruneLaunchdCache rewrites /System/Library/xpc/launchd.plist (the firmware's sole job
-// cache) from a preserved .orig copy: core daemons stay untouched, absent/telemetry/duet
-// daemons are marked Disabled, and all other daemons lose eager RunAtLoad/KeepAlive/
-// LaunchEvents while keeping their MachServices intact so they still launch on demand.
+// cache) from a preserved .orig copy: core daemons stay untouched, disabled daemons are
+// removed from LaunchDaemons (so launchd never registers their MachServices or spawns them
+// on demand), and all other daemons lose eager RunAtLoad/KeepAlive/LaunchEvents while
+// keeping their MachServices intact so they still launch on demand.
 func pruneLaunchdCache(root string) error {
 	xpcDir := filepath.Join(root, "System/Library/xpc")
 	cachePath := filepath.Join(xpcDir, "launchd.plist")
@@ -236,7 +352,7 @@ func pruneLaunchdDoc(doc map[string]any) {
 	for _, l := range launchdDisabledLabels {
 		disabled[l] = true
 	}
-	for _, rawJob := range lds {
+	for key, rawJob := range lds {
 		job, ok := rawJob.(map[string]any)
 		if !ok {
 			continue
@@ -246,10 +362,7 @@ func pruneLaunchdDoc(doc map[string]any) {
 			continue
 		}
 		if disabled[label] {
-			job["Disabled"] = true
-			delete(job, "RunAtLoad")
-			delete(job, "KeepAlive")
-			delete(job, "LaunchEvents")
+			delete(lds, key)
 			continue
 		}
 		// Keep MachServices (and all other attributes) so user-facing daemons start on demand.
