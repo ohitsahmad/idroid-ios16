@@ -2,7 +2,7 @@
 <resources>
     <string name="status_starting">正在启动 iOS</string>
     <string name="status_first_boot">正在首次启动 iOS</string>
-    <string name="status_first_boot_detail">需要 3 到 10 分钟，以后启动不到一分钟。</string>
+    <string name="status_first_boot_detail">大约需要一分钟，以后启动会更快。</string>
     <string name="status_failed">iOS 没有启动</string>
     <string name="status_failed_detail">日志在 files/ikernel.log</string>
 
@@ -95,7 +95,7 @@
     <string name="firmware_delete">删除下载</string>
 
     <string name="first_boot_title">首次启动</string>
-    <string name="first_boot_body">iOS 的首次启动相当于新 iPhone 的第一次开机：要迁移数据、安装自带的 App，停在 Apple 标志和进度条上<b>3 到 10 分钟</b>。以后启动不到一分钟。\n\n• 保持 iDroid 在前台、屏幕常亮。不要从最近任务里划掉它：那会结束 iOS。\n• 最好接上充电器：处理器会满负荷工作。\n• 从左边缘滑动的 Android 返回手势就是 iOS 的返回；音量键就是 iPhone 的音量键。</string>
+    <string name="first_boot_body">iOS 的首次启动会建立应用注册库和主屏幕，<b>大约需要一分钟</b>，以后启动会更快。\n\n• 保持 iDroid 在前台、屏幕常亮。不要从最近任务里划掉它：那会结束 iOS。\n• 最好接上充电器：处理器会满负荷工作。\n• 从左边缘滑动的 Android 返回手势就是 iOS 的返回；音量键就是 iPhone 的音量键。</string>
     <string name="first_boot_start">启动 iOS</string>
     <string name="first_boot_no_firmware">固件还没有安装。</string>
 

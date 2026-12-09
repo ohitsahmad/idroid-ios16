@@ -59,11 +59,11 @@ final class Setup {
     }
 
     /**
-     * The first boot of a Data volume migrates it (and installs the system apps): slow.
-     * The migrator leaves its record once it has run.
+     * The first boot of a Data volume builds the LaunchServices database and Home Screen
+     * layout. SpringBoard writes IconState.plist once it reaches the Home Screen.
      */
     static boolean firstBoot(Context c) {
-        return !new File(Kernel.home(c), "root/private/var/mobile/Library/Preferences/com.apple.migration.plist").exists();
+        return !new File(Kernel.home(c), "root/private/var/mobile/Library/SpringBoard/IconState.plist").exists();
     }
 
     // ---- the device ----
