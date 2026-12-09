@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -156,15 +158,36 @@ func prepareCache(dir string, progress func(done, total int)) error {
 			files = append(files, p)
 		}
 	}
-	for i, p := range files {
-		if err := prepareCacheFile(p); err != nil {
-			return fmt.Errorf("%s: %w", filepath.Base(p), err)
-		}
-		if progress != nil {
-			progress(i+1, len(files))
-		}
+	// The files are independent of each other: `workers` at once.
+	var done atomic.Int64
+	var failure error
+	var mu sync.Mutex
+	next := make(chan string)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for p := range next {
+				err := prepareCacheFile(p)
+				mu.Lock()
+				if err != nil && failure == nil {
+					failure = fmt.Errorf("%s: %w", filepath.Base(p), err)
+				}
+				n := int(done.Add(1))
+				if progress != nil {
+					progress(n, len(files))
+				}
+				mu.Unlock()
+			}
+		}()
 	}
-	return nil
+	for _, p := range files {
+		next <- p
+	}
+	close(next)
+	wg.Wait()
+	return failure
 }
 
 func prepareCacheFile(path string) error {

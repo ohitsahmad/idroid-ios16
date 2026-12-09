@@ -6,7 +6,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	apfs "github.com/blacktop/go-apfs"
@@ -15,61 +17,101 @@ import (
 	"idroid/tools/fwprep/aea"
 )
 
-// openImage opens an APFS image: a plain one, or an AEA archive of one (decrypted as it is
-// read, with the key from Apple's key server; keyFile, where given, holds the PEM key).
-func openImage(path string) (*apfs.Reader, io.Closer, error) {
+// image is an APFS image open for reading: a plain one, or an AEA archive of one,
+// decrypted as it is read (with the key from Apple's key server). Its source allows
+// concurrent reads; an apfs.Reader does not, so each goroutine takes one of its own.
+type image struct {
+	path   string
+	file   *os.File
+	source io.ReaderAt
+	size   int64
+}
+
+// workers is how many files are unpacked at once: one a processor.
+var workers = runtime.NumCPU()
+
+func openImage(path string) (*image, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	info, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, nil, err
+		return nil, err
 	}
-	var source io.ReaderAt = f
-	size := info.Size()
+	img := &image{path: path, file: f, source: f, size: info.Size()}
 	magic := make([]byte, 4)
 	if _, err := f.ReadAt(magic, 0); err == nil && string(magic) == "AEA1" {
-		key, err := archiveKey(f, size)
+		key, err := archiveKey(f, img.size, path+".key")
 		if err != nil {
 			f.Close()
-			return nil, nil, err
+			return nil, err
 		}
-		r, err := aea.NewReader(f, size, key)
+		// A few segments (1 MiB each) for every worker: the one it reads, and the ones
+		// beside it that small files and the metadata share.
+		r, err := aea.NewReader(f, img.size, key, (workers*8+32)<<20)
 		if err != nil {
 			f.Close()
-			return nil, nil, fmt.Errorf("%s: %w", path, err)
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		source, size = r, r.Size()
+		img.source, img.size = r, r.Size()
 	}
-	r, err := apfs.OpenReader(source, size)
-	if err != nil {
-		f.Close()
-		return nil, nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return r, f, nil
+	return img, nil
 }
 
+func (img *image) reader() (*apfs.Reader, error) {
+	r, err := apfs.OpenReader(img.source, img.size)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", img.path, err)
+	}
+	return r, nil
+}
+
+func (img *image) Close() error { return img.file.Close() }
+
 // archiveKey is the symmetric key of an AEA archive: unwrapped with the private key that
-// Apple's key server publishes at the URL in the archive's metadata.
-func archiveKey(f io.ReaderAt, size int64) ([]byte, error) {
+// Apple's key server publishes at the URL in the archive's metadata. The private key (a
+// PEM, public like the URL) is kept in keyFile and taken from there when it is: a second
+// try needs no network, nor one that has none (an app in the background on Android).
+func archiveKey(f io.ReaderAt, size int64, keyFile string) ([]byte, error) {
 	md, err := aea.ReadMetadata(f, size)
 	if err != nil {
 		return nil, err
 	}
-	return md.SymmetricKey(nil)
+	if pem, err := os.ReadFile(keyFile); err == nil && len(pem) > 0 {
+		if key, err := md.SymmetricKey(pem); err == nil {
+			return key, nil
+		}
+	}
+	keys, err := md.GetPrivateKey(nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, pem := range keys {
+		key, err := md.SymmetricKey(pem)
+		if err != nil {
+			return nil, err
+		}
+		os.WriteFile(keyFile, pem, 0o600) // a cache: without it, the next try fetches again
+		return key, nil
+	}
+	return nil, fmt.Errorf("no private key for the archive")
 }
 
 func ls(args []string) error {
 	if len(args) < 1 {
 		usage()
 	}
-	r, c, err := openImage(args[0])
+	img, err := openImage(args[0])
 	if err != nil {
 		return err
 	}
-	defer c.Close()
+	defer img.Close()
+	r, err := img.reader()
+	if err != nil {
+		return err
+	}
 	path := ""
 	if len(args) > 1 {
 		path = args[1]
@@ -95,27 +137,47 @@ func ls(args []string) error {
 
 // Extraction ----------------------------------------------------------------------------
 
+// One goroutine walks the tree (directories, symbolic links, the list of files) and hands
+// the files, in the image's order, to `workers` goroutines that unpack them; hard links
+// and the directories' modes come last, once every file is there.
+
+type fileJob struct {
+	id        uint64
+	path, rel string
+}
+
 type extractor struct {
-	r     *apfs.Reader
-	links map[uint64]string // a file's first path, for its other names (hard links)
+	img   *image
 	skip  func(rel string) bool
+	jobs  chan fileJob
+	first map[uint64]string // a file's first path, for its other names (hard links)
+	links [][2]string       // [first path, other path]
+	dirs  []dirMode         // in walk order: set backwards, children before parents
 	files atomic.Int64
 	bytes atomic.Int64
-	buf   []byte
+}
+
+type dirMode struct {
+	path string
+	mode fs.FileMode
 }
 
 // extract copies the tree under `from` (a path in the image) into dest, with the files'
 // permission bits, symbolic links and hard links. skip leaves out paths (relative to
 // `from`) it is true for.
-func extract(r *apfs.Reader, from, dest string, skip func(string) bool, progress func(files, bytes int64)) error {
-	e := &extractor{r: r, links: map[uint64]string{}, skip: skip, buf: make([]byte, 1<<20)}
-	top, err := r.Lookup(from)
+func extract(img *image, from, dest string, skip func(string) bool, progress func(files, bytes int64)) error {
+	walker, err := img.reader()
+	if err != nil {
+		return err
+	}
+	top, err := walker.Lookup(from)
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return err
 	}
+	e := &extractor{img: img, skip: skip, jobs: make(chan fileJob, 4096), first: map[uint64]string{}}
 	done := make(chan struct{})
 	if progress != nil {
 		go func() {
@@ -129,16 +191,62 @@ func extract(r *apfs.Reader, from, dest string, skip func(string) bool, progress
 			}
 		}()
 	}
-	err = e.dir(top.ID, dest, "")
+
+	var wg sync.WaitGroup
+	var failOnce sync.Once
+	var failure error
+	stop := make(chan struct{})
+	fail := func(err error) {
+		failOnce.Do(func() {
+			failure = err
+			close(stop)
+		})
+	}
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, err := img.reader()
+			if err != nil {
+				fail(err)
+				return
+			}
+			buf := make([]byte, 1<<20)
+			for job := range e.jobs {
+				select {
+				case <-stop:
+					continue // drain
+				default:
+				}
+				if err := e.file(r, buf, job); err != nil {
+					fail(err)
+				}
+			}
+		}()
+	}
+	walkErr := e.dir(walker, top.ID, dest, "", stop)
+	close(e.jobs)
+	wg.Wait()
+	if walkErr != nil && failure == nil {
+		failure = walkErr
+	}
+	if failure == nil {
+		failure = e.finish()
+	}
 	close(done)
 	if progress != nil {
 		progress(e.files.Load(), e.bytes.Load())
 	}
-	return err
+	return failure
 }
 
-func (e *extractor) dir(id uint64, dest, rel string) error {
-	entries, err := e.r.ReadDirID(id)
+func (e *extractor) dir(r *apfs.Reader, id uint64, dest, rel string, stop <-chan struct{}) error {
+	select {
+	case <-stop:
+		return nil // a worker failed: extract reports its error
+	default:
+	}
+	entries, err := r.ReadDirID(id)
 	if err != nil {
 		return fmt.Errorf("%s: %w", rel, err)
 	}
@@ -156,22 +264,19 @@ func (e *extractor) dir(id uint64, dest, rel string) error {
 		path := filepath.Join(dest, ent.Name)
 		switch ent.Type {
 		case uint16(types.DT_DIR):
-			f, err := e.r.OpenFileID(ent.ID)
+			f, err := r.OpenFileID(ent.ID)
 			if err != nil {
 				return fmt.Errorf("%s: %w", childRel, err)
 			}
 			if err := os.Mkdir(path, 0o755); err != nil && !os.IsExist(err) {
 				return err
 			}
-			if err := e.dir(ent.ID, path, childRel); err != nil {
-				return err
-			}
-			// After its contents: a directory without write permission is still filled.
-			if err := os.Chmod(path, unixMode(f.Mode)|0o700); err != nil {
+			e.dirs = append(e.dirs, dirMode{path, unixMode(f.Mode) | 0o700})
+			if err := e.dir(r, ent.ID, path, childRel, stop); err != nil {
 				return err
 			}
 		case uint16(types.DT_LNK):
-			target, err := e.r.Readlink(ent.ID)
+			target, err := r.Readlink(ent.ID)
 			if err != nil {
 				return fmt.Errorf("%s: %w", childRel, err)
 			}
@@ -180,18 +285,15 @@ func (e *extractor) dir(id uint64, dest, rel string) error {
 				return err
 			}
 		case uint16(types.DT_REG):
-			if first, ok := e.links[ent.ID]; ok {
-				os.Remove(path)
-				// An app may not make hard links on Android (SELinux): a copy, there.
-				if err := os.Link(first, path); err != nil {
-					if err := copyFile(first, path); err != nil {
-						return err
-					}
-				}
+			if first, ok := e.first[ent.ID]; ok {
+				e.links = append(e.links, [2]string{first, path})
 				continue
 			}
-			if err := e.file(ent.ID, path, childRel); err != nil {
-				return err
+			e.first[ent.ID] = path
+			select {
+			case e.jobs <- fileJob{ent.ID, path, childRel}:
+			case <-stop:
+				return nil
 			}
 		default:
 			// Devices, sockets, pipes: none belong in a root that is a host directory.
@@ -200,22 +302,22 @@ func (e *extractor) dir(id uint64, dest, rel string) error {
 	return nil
 }
 
-func (e *extractor) file(id uint64, path, rel string) error {
-	f, err := e.r.OpenFileID(id)
+func (e *extractor) file(r *apfs.Reader, buf []byte, job fileJob) error {
+	f, err := r.OpenFileID(job.id)
 	if err != nil {
-		return fmt.Errorf("%s: %w", rel, err)
+		return fmt.Errorf("%s: %w", job.rel, err)
 	}
-	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	out, err := os.OpenFile(job.path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 	for off := int64(0); off < f.Size; {
-		n := min(int64(len(e.buf)), f.Size-off)
-		if _, err := f.ReadAt(e.buf[:n], off); err != nil && err != io.EOF {
+		n := min(int64(len(buf)), f.Size-off)
+		if _, err := f.ReadAt(buf[:n], off); err != nil && err != io.EOF {
 			out.Close()
-			return fmt.Errorf("%s: %w", rel, err)
+			return fmt.Errorf("%s: %w", job.rel, err)
 		}
-		if _, err := out.Write(e.buf[:n]); err != nil {
+		if _, err := out.Write(buf[:n]); err != nil {
 			out.Close()
 			return err
 		}
@@ -225,11 +327,30 @@ func (e *extractor) file(id uint64, path, rel string) error {
 	if err := out.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(path, unixMode(f.Mode)|0o600); err != nil {
+	if err := os.Chmod(job.path, unixMode(f.Mode)|0o600); err != nil {
 		return err
 	}
-	e.links[id] = path
 	e.files.Add(1)
+	return nil
+}
+
+// finish makes the hard links (copies where the system refuses them: an app may not make
+// them on Android, SELinux) and gives the directories their modes, after their contents:
+// a directory without write permission is still filled.
+func (e *extractor) finish() error {
+	for _, l := range e.links {
+		os.Remove(l[1])
+		if err := os.Link(l[0], l[1]); err != nil {
+			if err := copyFile(l[0], l[1]); err != nil {
+				return err
+			}
+		}
+	}
+	for i := len(e.dirs) - 1; i >= 0; i-- {
+		if err := os.Chmod(e.dirs[i].path, e.dirs[i].mode); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -242,16 +363,16 @@ func extractCmd(args []string) error {
 	if len(args) < 2 {
 		usage()
 	}
-	r, c, err := openImage(args[0])
+	img, err := openImage(args[0])
 	if err != nil {
 		return err
 	}
-	defer c.Close()
+	defer img.Close()
 	from := ""
 	if len(args) > 2 {
 		from = args[2]
 	}
-	return extract(r, from, args[1], nil, func(files, bytes int64) {
+	return extract(img, from, args[1], nil, func(files, bytes int64) {
 		fmt.Printf("progress %d files %d bytes\n", files, bytes)
 	})
 }
@@ -268,7 +389,7 @@ func decryptCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	key, err := archiveKey(f, info.Size())
+	key, err := archiveKey(f, info.Size(), args[0]+".key")
 	f.Close()
 	if err != nil {
 		return err

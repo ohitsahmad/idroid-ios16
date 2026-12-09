@@ -43,7 +43,7 @@ final class GuestFiles {
                 try (InputStream in = apk.getInputStream(e)) {
                     bytes = readAll(in);
                 }
-                if (f.length() == bytes.length && Arrays.equals(bytes, readAll(f))) continue;
+                if (f.exists() && f.length() == bytes.length && Arrays.equals(bytes, readAll(f))) continue;
                 // A new file, not the old one written over: a process that has it mapped keeps its own.
                 File fresh = new File(f.getPath() + ".new");
                 try (OutputStream out = new FileOutputStream(fresh)) {

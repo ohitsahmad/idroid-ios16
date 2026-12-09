@@ -39,25 +39,25 @@ func install(args []string) error {
 
 	// The System volume, with what restore leaves of the Data volume under private/var.
 	step("system")
-	r, c, err := openImage(img(systemImage))
+	im, err := openImage(img(systemImage))
 	if err != nil {
 		return err
 	}
 	// The volume's root has a .file (a placeholder of the APFS driver's) no root has.
-	err = extract(r, "", *root, func(rel string) bool { return rel == ".file" }, progressBytes)
-	c.Close()
+	err = extract(im, "", *root, func(rel string) bool { return rel == ".file" }, progressBytes)
+	im.Close()
 	if err != nil {
 		return fmt.Errorf("system volume: %w", err)
 	}
 
 	// The OS cryptex, where the System volume's System/Cryptexes/OS points.
 	step("cryptex")
-	r, c, err = openImage(img(cryptexImage))
+	im, err = openImage(img(cryptexImage))
 	if err != nil {
 		return err
 	}
-	err = extract(r, "", filepath.Join(*root, "private/preboot/Cryptexes/OS"), nil, progressBytes)
-	c.Close()
+	err = extract(im, "", filepath.Join(*root, "private/preboot/Cryptexes/OS"), nil, progressBytes)
+	im.Close()
 	if err != nil {
 		return fmt.Errorf("OS cryptex: %w", err)
 	}
@@ -89,8 +89,10 @@ func install(args []string) error {
 		}
 	}
 	if !*keep {
-		os.Remove(img(systemImage))
-		os.Remove(img(cryptexImage))
+		for _, name := range []string{systemImage, cryptexImage} {
+			os.Remove(img(name))
+			os.Remove(img(name) + ".key")
+		}
 	}
 	step("done")
 	return nil

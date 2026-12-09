@@ -97,7 +97,7 @@
     <string name="firmware_delete">Delete the download</string>
 
     <string name="first_boot_title">The first start</string>
-    <string name="first_boot_body">The first start of iOS is the one after a phone is set up new: it migrates its data and installs the built-in apps. That takes <b>3 to 10 minutes</b>, at the Apple logo with a progress bar. Later starts take under a minute.\n\n• Keep iDroid open and the screen on.\n• Better plugged in: it works the processor hard.\n• Android\'s back gesture from the left edge is iOS\'s back. The volume keys are the iPhone\'s.</string>
+    <string name="first_boot_body">The first start of iOS is the one after a phone is set up new: it migrates its data and installs the built-in apps. That takes <b>3 to 10 minutes</b>, at the Apple logo with a progress bar. Later starts take under a minute.\n\n• Keep iDroid open and the screen on. Do not swipe it away from the recent apps: that stops iOS.\n• Better plugged in: it works the processor hard.\n• Android\'s back gesture from the left edge is iOS\'s back. The volume keys are the iPhone\'s.</string>
     <string name="first_boot_start">Start iOS</string>
     <string name="first_boot_no_firmware">The firmware is not installed yet.</string>
 
