@@ -2,9 +2,13 @@ package main
 
 import (
 	"encoding/binary"
+	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -12,9 +16,19 @@ import (
 	"syscall"
 )
 
-// The shared cache, prepared for a host that maps it at its unslid base with the
-// pointer-authentication keys off: what fw/cache_apply.py does (the two must agree; it says
-// why each change is made), in place.
+// The shared cache, prepared for a host that maps it itself. ikernel maps the cache at its
+// unslid base (slide 0) and runs arm64e code with the pointer-authentication keys off, so a
+// signed pointer is the plain pointer. This does once, in place, what the kernel and dyld
+// would do at every boot:
+//
+//   - applies slide info v5 with slide 0: every chained rebase becomes the raw pointer
+//     (regular: value_add + offset | high8 << 56; auth: value_add + offset, no signature);
+//   - rewrites `mrs xN, tpidrro_el0` to `mov xN, x18` in executable mappings (Linux keeps
+//     TPIDRRO_EL0 at zero; ikernel keeps the guest's thread pointer in x18, which Apple's
+//     ABI leaves to the platform);
+//   - and makes the code patches below.
+//
+// The rebases are not idempotent: a file is prepared once, from the firmware's own.
 
 const (
 	pageAttrNoRebase = 0xFFFF
@@ -31,14 +45,26 @@ type codePatch struct {
 
 func branch(from, to uint64) uint32 { return 0x14000000 | uint32(((to-from)>>2)&0x3FFFFFF) }
 
+// Code patches, by unslid address (a patch already made is left; expect, where given, is
+// what must be there otherwise). New ones go here; `fwprep cache -patch-only` adds them to
+// a prepared cache.
 var codePatches = []codePatch{
-	{0x184301BB4, []uint32{0xD503237F}, []uint32{branch(0x184301BB4, 0x1846713D8)}}, // AccelServer::renderer -> sw_renderer
-	{0x1846BA540, nil, []uint32{0xD2800000, 0xD65F03C0}},                            // CAMetalContextCreate -> NULL
+	// QuartzCore: no Metal device exists, so the window server composites in software.
+	// CA::WindowServer::AccelServer::renderer() becomes a jump to Server::sw_renderer()
+	// (the CPU renderer every server carries); render_update/render_surface take whatever
+	// renderer() returns. (Where the GPU's host runs, ikernel undoes this at load:
+	// kernel/loader.cpp.)
+	{0x184301BB4, []uint32{0xD503237F}, []uint32{branch(0x184301BB4, 0x1846713D8)}},
+	// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
+	{0x1846BA540, nil, []uint32{0xD2800000, 0xD65F03C0}},
 }
 
 var le = binary.LittleEndian
 
-type mapping struct{ addr, size, foff, sfoff, sfsize uint64; initp uint32 }
+type mapping struct {
+	addr, size, foff, sfoff, sfsize uint64
+	initp                           uint32
+}
 
 func slideMappings(b []byte) []mapping {
 	off, count := le.Uint32(b[0x138:]), le.Uint32(b[0x13c:])
@@ -191,6 +217,30 @@ func prepareCache(dir string, progress func(done, total int)) error {
 }
 
 func prepareCacheFile(path string) error {
+	return mapFile(path, func(b []byte) error {
+		if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
+			return nil
+		}
+		for _, m := range slideMappings(b) {
+			if m.sfsize == 0 {
+				continue
+			}
+			if _, err := applySlideV5(b, m); err != nil {
+				return err
+			}
+		}
+		for _, m := range plainMappings(b) {
+			if m.initp&4 != 0 {
+				rewriteTpidrro(b, m)
+			}
+		}
+		_, err := applyCodePatches(b)
+		return err
+	})
+}
+
+// mapFile gives fn the file, mapped shared and writable: what fn changes is the file's.
+func mapFile(path string, fn func(b []byte) error) error {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return err
@@ -205,32 +255,81 @@ func prepareCacheFile(path string) error {
 		return err
 	}
 	defer syscall.Munmap(b)
-	if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
-		return nil
+	return fn(b)
+}
+
+// patchCache makes the code patches alone, in a prepared cache: for a patch added since.
+func patchCache(dir string) error {
+	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
+	if err != nil {
+		return err
 	}
-	for _, m := range slideMappings(b) {
-		if m.sfsize == 0 {
+	for _, p := range all {
+		if !cacheFileName.MatchString(filepath.Base(p)) {
 			continue
 		}
-		if _, err := applySlideV5(b, m); err != nil {
+		if err := mapFile(p, func(b []byte) error {
+			if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
+				return nil
+			}
+			_, err := applyCodePatches(b)
+			return err
+		}); err != nil {
+			return fmt.Errorf("%s: %w", filepath.Base(p), err)
+		}
+	}
+	return nil
+}
+
+// cloneCache puts the firmware's cache files from src into dir, as clones where the file
+// system has them (APFS: only the blocks the preparation changes take space), for
+// prepareCache to prepare: the main file and its subcaches, not the symbols, the atlas or
+// what other tools leave beside them (ipsw's .a2s).
+var cacheFileName = regexp.MustCompile(`^dyld_shared_cache_arm64e(\.[0-9]+(\.dyld[a-z]+)?)?$`)
+
+func cloneCache(src, dir string) error {
+	all, err := filepath.Glob(filepath.Join(src, "dyld_shared_cache_arm64e*"))
+	if err != nil {
+		return err
+	}
+	if len(all) == 0 {
+		return fmt.Errorf("no dyld_shared_cache_arm64e* in %s", src)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, p := range all {
+		if !cacheFileName.MatchString(filepath.Base(p)) {
+			continue
+		}
+		to := filepath.Join(dir, filepath.Base(p))
+		os.Remove(to)
+		if runtime.GOOS == "darwin" && exec.Command("cp", "-c", p, to).Run() == nil {
+			continue
+		}
+		if err := copyFile(p, to); err != nil {
 			return err
 		}
 	}
-	for _, m := range plainMappings(b) {
-		if m.initp&4 != 0 {
-			rewriteTpidrro(b, m)
-		}
-	}
-	if _, err := applyCodePatches(b); err != nil {
-		return err
-	}
-	// MAP_SHARED: the changes are the file's when it is unmapped.
 	return nil
 }
 
 func cacheCmd(args []string) error {
-	if len(args) != 1 {
+	fl := flag.NewFlagSet("cache", flag.ExitOnError)
+	from := fl.String("from", "", "the firmware's cache directory, copied into DIR first (DIR is otherwise prepared in place)")
+	patchOnly := fl.Bool("patch-only", false, "only the code patches, in a prepared DIR")
+	fl.Parse(args)
+	if fl.NArg() != 1 || (*from != "" && *patchOnly) {
 		usage()
 	}
-	return prepareCache(args[0], func(done, total int) { fmt.Printf("progress %d %d\n", done, total) })
+	dir := fl.Arg(0)
+	if *patchOnly {
+		return patchCache(dir)
+	}
+	if *from != "" {
+		if err := cloneCache(*from, dir); err != nil {
+			return err
+		}
+	}
+	return prepareCache(dir, func(done, total int) { fmt.Printf("progress %d %d\n", done, total) })
 }

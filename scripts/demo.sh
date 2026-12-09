@@ -42,7 +42,8 @@ if ! dsh "[ -e $D/root/private/var/.data-volume ]"; then
   COPYFILE_DISABLE=1 tar cf - -C work/rootfs/private var | adb exec-in $AS tar xf - -C $D/root/private
   dsh "touch $D/root/private/var/.data-volume"
 fi
-uv run tools/gen_registry.py work/fw/dt/d27ap.dtree build/registry.bin >/dev/null
+scripts/build-fwprep.sh host
+build/host/fwprep registry work/fw/dt/d27ap.dtree build/registry.bin
 dsh "mkdir -p $D/root/System/Library/Caches/idroid"
 dpush build/registry.bin $D/root/System/Library/Caches/idroid/registry.bin
 scripts/prepare-data.sh >/dev/null

@@ -1,6 +1,5 @@
 package aea
 
-
 import (
 	"bytes"
 	"compress/zlib"
@@ -20,7 +19,6 @@ import (
 	"golang.org/x/crypto/hkdf"
 	"golang.org/x/sync/errgroup"
 )
-
 
 const (
 	Magic                                = "AEA1"

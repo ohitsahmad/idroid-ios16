@@ -173,8 +173,8 @@ void make_dynamic_region(const char* guest_dir) {
 }
 
 // Where there is a GPU, the window server composites with Metal as it does on a phone:
-// the two functions of QuartzCore that fw/cache_apply.py turned to the CPU renderer in
-// the cache's file (CODE_PATCHES there) get their first instructions back, in this
+// the two functions of QuartzCore that fwprep turned to the CPU renderer in the cache's
+// file (codePatches in tools/fwprep/cache.go) get their first instructions back, in this
 // process's copy of the pages. A word that is neither the patch's nor the original's is
 // another cache: left alone.
 void restore_metal_compositor() {

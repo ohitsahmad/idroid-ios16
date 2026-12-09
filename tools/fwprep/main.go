@@ -1,8 +1,13 @@
-// fwprep prepares the iOS firmware for iDroid where it runs: from the IPSW's members the
-// app downloaded (app/src/.../FirmwareDownload.java) to the root ikernel boots.
+// fwprep prepares the iOS firmware for iDroid: from the IPSW's members the app downloaded
+// (app/src/.../FirmwareDownload.java) to the root ikernel boots. It is the one place each
+// step is done, on the device and on a computer alike:
 //
 //	fwprep install -firmware DIR -root DIR -ikernel PATH   all of it (what the app runs)
-//	fwprep ls IMAGE.aea [PATH]                               a directory of an image
+//	fwprep cache [-from SRC | -patch-only] DIR               the shared cache (cache.go)
+//	fwprep registry DEVICETREE OUT.bin                       the IOKit registry (registry.go)
+//	fwprep data -root DIR -ikernel PATH [-lockscreen]        the Data volume's restore leftovers
+//	                                                         (data.go; scripts/prepare-data.sh)
+//	fwprep ls IMAGE.aea [PATH], extract, decrypt              looking into the images
 //
 // Progress goes to stdout, one line at a time, for the app to show:
 //
@@ -31,6 +36,8 @@ func main() {
 		err = cacheCmd(os.Args[2:])
 	case "registry":
 		err = registryCmd(os.Args[2:])
+	case "data":
+		err = dataCmd(os.Args[2:])
 	case "decrypt":
 		err = decryptCmd(os.Args[2:])
 	default:
@@ -48,7 +55,8 @@ func usage() {
        fwprep ls IMAGE [PATH]
        fwprep extract IMAGE DEST [PATH]
        fwprep decrypt IMAGE.aea OUT
-       fwprep cache DIR
-       fwprep registry DEVICETREE OUT.bin`)
+       fwprep cache [-from SRC | -patch-only] DIR
+       fwprep registry DEVICETREE OUT.bin
+       fwprep data -root DIR -ikernel PATH [-lockscreen]`)
 	os.Exit(2)
 }

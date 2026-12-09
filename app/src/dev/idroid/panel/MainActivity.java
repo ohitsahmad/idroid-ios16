@@ -13,7 +13,7 @@ import android.window.OnBackInvokedDispatcher;
 /**
  * The iPhone that runs on this device: boots it (Kernel) and shows its screen, on the whole
  * of this one's, with its sound. The Android volume keys are the phone's volume keys; there
- * is no side button (iOS is set not to lock, scripts/prepare-data.sh).
+ * is no side button (iOS is set not to lock: tools/fwprep/data.go).
  */
 public final class MainActivity extends Activity {
     private PanelLink link;

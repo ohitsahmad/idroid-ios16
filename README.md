@@ -17,11 +17,11 @@ the XNU kernel.
   kqueue/kevent, the pthread workqueue, IOKit.
 - **Each iOS process is a Linux process**, made by `fork`. The kernel state they share
   (ports, messages, the process table) lives in one shared memory arena.
-- **The shared cache is prepared once, offline** (`fw/cache_apply.py`): rebased at slide
+- **The shared cache is prepared once, ahead of the boots** (`fwprep cache`): rebased at slide
   0, with the thread-pointer reads rewritten. arm64e code runs with the
   pointer-authentication keys switched off, so signed pointers are plain pointers.
 - **The hardware is described, not emulated.** The IOKit registry is built from the
-  phone's own device tree (`tools/gen_registry.py`). The display is a framebuffer service
+  phone's own device tree (`fwprep registry`). The display is a framebuffer service
   that Core Animation's software renderer draws into; touch and the buttons are HID event
   services. The speaker is the one piece of iDroid that runs inside iOS: an audio driver
   (`guest/audio`), loaded by the phone's audio server as a third party's would be, that
@@ -37,7 +37,7 @@ the XNU kernel.
   or later, 8 GB of memory and 50 GB of free storage, reachable with `adb`.
 - A Mac with Xcode (the iOS SDK builds the guest test programs), the Android SDK
   (platform 33, build-tools) and NDK 29, CMake and Ninja, a JDK,
-  [`ipsw`](https://github.com/blacktop/ipsw) and [`uv`](https://github.com/astral-sh/uv).
+  Go, [`ipsw`](https://github.com/blacktop/ipsw) and [`uv`](https://github.com/astral-sh/uv).
   The scripts find the SDK in `ANDROID_HOME` and the NDK in `ANDROID_NDK`, and talk to
   the device named by `ANDROID_SERIAL` (default `emulator-5554`).
 - The firmware: the IPSW of iOS 27.2.1 (24B156) for iPhone14,7. It is Apple's; getting
@@ -51,7 +51,7 @@ Preparing the firmware is the part that is not scripted yet. The scripts expect,
 | Path | What |
 | --- | --- |
 | `work/fw/24B156-iPhone14,7/…/dyld_shared_cache_arm64e*` | the shared cache as it is in the IPSW (for symbols) |
-| `work/cache/24B156/` | the prepared cache: `uv run fw/cache_apply.py CACHE_DIR work/cache/24B156` |
+| `work/cache/24B156/` | the prepared cache: `scripts/build-fwprep.sh host && build/host/fwprep cache -from CACHE_DIR work/cache/24B156` (APFS clones of the firmware's files, prepared in place) |
 | `work/fw/dt/d27ap.dtree` | the phone's device tree |
 | `work/rootfs/` | the root file system, unpacked |
 
@@ -83,9 +83,8 @@ with HTTP ranges (resumable, checked against the archive's CRCs, `files/firmware
 says what the first boot is like. After the download, `tools/fwprep` (Go, packed as
 `libfwprep.so`) makes the root on the device: it reads the APFS images straight out of the
 AEA archives (the key from the URL Apple puts in them), unpacks the System volume and the
-OS cryptex, and does what `fw/cache_apply.py`, `tools/gen_registry.py` and
-`scripts/prepare-data.sh` do from a computer (it carries Go copies of the three, which have
-to be kept in step), about five minutes on a phone.
+OS cryptex, prepares the shared cache, writes the IOKit registry and makes the Data
+volume's restore leftovers, about two minutes on a phone.
 `demo.sh` leaves `files/setup-by-script` beside the root: the app then boots without the
 guide. `files/setup-ignore-space` lets the guide go on without the free storage it asks for.
 
@@ -219,13 +218,20 @@ Things that cost time:
   job is added to the cache for one boot (`scripts/test-audio.sh`).
 - dyld refuses unsigned code in the root; an ad hoc signature (`codesign -s -`) is enough.
 
-`scripts/prepare-data.sh` (run by `run.sh`, `boot.sh` and `demo.sh`) makes what a restore
-leaves on a device: directories of the Data volume, the persona manifest, a finished
-Setup Assistant, and the disk, a sparse image that the firmware's own `newfs_apfs`
-formats as the APFS container. The image is what `/dev/disk0s1` reads as (the boot-time
-`fsck` checks it); the files themselves live in the root directory. It also switches the
-lock screen off (SpringBoard's `SBDontLockEver`, as a managed preference of the user);
-with `IDROID_LOCKSCREEN=1` in the environment the phone keeps it.
+`scripts/prepare-data.sh` (run by `run.sh`, `boot.sh` and `demo.sh`) runs `fwprep data` on
+the device, which makes what a restore leaves on a device: directories of the Data volume,
+the persona manifest, a finished Setup Assistant, the daemons of missing hardware switched
+off, and the disk, a sparse image that the firmware's own `newfs_apfs` formats as the APFS
+container. The image is what `/dev/disk0s1` reads as (the boot-time `fsck` checks it); the
+files themselves live in the root directory. It also switches the lock screen off
+(SpringBoard's `SBDontLockEver`, as a managed preference of the user); with
+`IDROID_LOCKSCREEN=1` in the environment the phone keeps it.
+
+`tools/fwprep` is the one place each step of the firmware's preparation is written: the
+app's install and the scripts run the same code. A new patch of the shared cache's code
+goes into `codePatches` in `tools/fwprep/cache.go`; `fwprep cache -patch-only DIR` adds it
+to a cache prepared before (`work/cache/24B156`, or a device's
+`private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld`).
 
 ## Layout
 
@@ -240,8 +246,9 @@ with `IDROID_LOCKSCREEN=1` in the environment the phone keeps it.
 | `kernel/proc.cpp`, `shm.cpp`, `vm.cpp`, `memobj.cpp` | processes; the shared arena and its locks; the guest address space; memory entries |
 | `kernel/iokit.cpp`, `iosurface.cpp`, `hostlink.cpp` | IOKit registry and user clients (framebuffer, HID, keybag); IOSurface; the panel link and the audio link |
 | `kernel/gen/` | trap and MIG routine names, generated from XNU's tables (`tools/gen_*_names.py`) |
-| `fw/` | firmware tools: `cache_apply.py` (prepares the shared cache), `isa_census.py` |
-| `tools/` | `gen_registry.py` (device tree to IOKit registry), `panel.py` (panel and audio link client), `gen_logo.py` |
+| `fw/` | `isa_census.py` (which instructions the firmware's cache uses) |
+| `tools/fwprep/` | the firmware's preparation (Go), on the device and on a computer alike: the images out of the AEA archives, the shared cache (`cache.go`), the IOKit registry from the device tree (`registry.go`), the Data volume (`data.go`); `scripts/build-fwprep.sh` builds it for Android and for this machine |
+| `tools/` | also `panel.py` (panel and audio link client), `gen_logo.py` |
 | `guest/audio/` | the speaker's driver, the one part that runs as iOS code (built with the iOS SDK, arm64e) |
 | `gpu/` | hardware rendering: the GPU's host process, patches to reims-vgpu and metal2vulkan, the Metal bundle's build, tests ([gpu/README.md](gpu/README.md)) |
 | `app/` | the Android app |

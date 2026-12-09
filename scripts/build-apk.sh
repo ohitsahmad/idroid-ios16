@@ -45,10 +45,8 @@ fi
 # The firmware's preparation on the device (tools/fwprep, Go with cgo for LZFSE): what the
 # app's first-run guide runs after the download (app/src/.../FirmwareInstall.java).
 if command -v go >/dev/null; then
-  LIBS="$(cd "$O/lib/arm64-v8a" && pwd)"
-  (cd tools/fwprep && CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CC" go build -trimpath -ldflags="-s -w" \
-    -o "$LIBS/libfwprep.so" . 2>&1 | grep -v -e "__packed" -e "cdefs.h" -e "^# github.com/blacktop/lzfse-cgo" || true)
-  [ -f "$O/lib/arm64-v8a/libfwprep.so" ] || { echo "build-apk.sh: tools/fwprep did not build" >&2; exit 1; }
+  scripts/build-fwprep.sh android
+  cp build/android/fwprep "$O/lib/arm64-v8a/libfwprep.so"
   (cd "$O" && zip -q base.apk lib/arm64-v8a/libfwprep.so)
 else
   echo "build-apk.sh: no Go: the app cannot prepare a downloaded firmware"

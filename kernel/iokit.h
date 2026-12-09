@@ -1,5 +1,5 @@
 // IOKit, as the kernel side of IOKitLib sees it: the registry (loaded from
-// /System/Library/Caches/idroid/registry.bin, built by tools/gen_registry.py), matching,
+// /System/Library/Caches/idroid/registry.bin, built by tools/fwprep/registry.go), matching,
 // properties in binary and XML form, iterators and user-client connections.
 #pragma once
 #include "mig.h"

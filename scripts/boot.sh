@@ -15,7 +15,8 @@ export IDROID_TARGET
 dkill
 [ "$1" = stop ] && exit 0
 adb push -q build/android/ikernel $D/ikernel >/dev/null
-uv run tools/gen_registry.py work/fw/dt/d27ap.dtree build/registry.bin >/dev/null
+scripts/build-fwprep.sh host
+build/host/fwprep registry work/fw/dt/d27ap.dtree build/registry.bin
 adb push -q build/registry.bin $D/root/System/Library/Caches/idroid/registry.bin >/dev/null
 scripts/prepare-data.sh >/dev/null
 scripts/install-audio.sh

@@ -14,9 +14,8 @@ import (
 
 // The IOKit registry ikernel serves (System/Library/Caches/idroid/registry.bin): the
 // device's own DeviceTree, as iBoot hands it to XNU with placeholders filled in, in the
-// IODeviceTree plane, and the IOService plane's services the system looks up. What
-// tools/gen_registry.py does, which says why each property and service is there; the two
-// must agree.
+// IODeviceTree plane, and the IOService plane's services the system looks up (AMFI,
+// IOResources, power, storage, input, the display). ikernel reads it (kernel/iokit.cpp).
 //
 // Output: OSSerializeBinary of a node tree; each node is a dictionary
 //   {"name", "class", "chain" (classes, most derived first), "id",
@@ -65,7 +64,7 @@ func (d *vDict) del(k string) {
 	}
 }
 
-// ---- the DeviceTree ----
+// ---- the DeviceTree (flattened, as in XNU's pexpert/DeviceTree) ----
 
 type dtProp struct {
 	name        string
@@ -190,6 +189,7 @@ type regNode struct {
 	children    []*regNode
 }
 
+// Values iBoot would fill in from syscfg; anything else left as a placeholder is dropped.
 var fills = map[string][]byte{
 	"serial-number":           []byte("F2LXJ0NN0D27\x00"),
 	"mlb-serial-number":       []byte("C07D27000000000AB\x00"),
@@ -206,10 +206,20 @@ var fills = map[string][]byte{
 	"local-mac-address":       {0x02, 0xd2, 0x7a, 0x00, 0x00, 0x01},
 }
 
+// Properties XNU adds to device tree nodes at boot.
 var added = map[string][]kv{
 	"sep": {{"sepfw-loaded", vData(u32(1))}},
 	"chosen": {
+		// iBoot writes the panel's UI scale here (3: @3x, 390 x 844 points on this panel);
+		// MobileGestalt's main-screen-scale and with it every UIKit size come from it.
 		{"display-scale", vData(u32(3))},
+		// The fuse state iBoot reports. The template has zeros; this is a production-fused
+		// device that has been demoted (certificate production/secure, effective AP
+		// production status 0). It is the closest real state to this environment, where
+		// nothing enforces the secure boot chain, and it is the one in which the firmware
+		// itself skips activation (mobileactivationd "hactivates"): there is no SEP identity
+		// or baseband to activate, and without it SpringBoard treats the device as bricked
+		// and stays in Setup.
 		{"certificate-production-status", vData(u32(1))},
 		{"certificate-security-mode", vData(u32(1))},
 		{"effective-production-status-ap", vData(u32(0))},
@@ -219,6 +229,8 @@ var added = map[string][]kv{
 	},
 }
 
+// Nodes left out: hardware whose absence the system handles (xART: no gigalocker, no SEP
+// object storage).
 var removed = map[string]bool{"xART": true}
 
 func u32(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
@@ -281,8 +293,7 @@ func strs(s ...string) vArray {
 	return a
 }
 
-// volumeUUID stands for a volume's UUID. gen_registry.py takes Python's hash() of the BSD
-// name, which differs from run to run; this is the same shape, the same every time.
+// volumeUUID stands for a volume's UUID: made from the BSD name, the same every time.
 func volumeUUID(bsd string) string {
 	h := fnv.New32a()
 	h.Write([]byte(bsd))
@@ -292,18 +303,21 @@ func volumeUUID(bsd string) string {
 func buildRegistry(dt *dtNode) *regNode {
 	id := &ids{0x100000100}
 	tree := dtToNodes(dt, id)
+	// Only services the kernel implements (or that are harmless when present) are published:
+	// a published service sends its clients down the hardware path.
 	services := []*regNode{
 		service("IOResources", "IOResources", base, vDict{{"IOKit", vBool(true)}, {"IOBSD", vBool(true)},
 			{"IOConsoleUsers", vBool(true)}}, id),
 		service("AppleMobileFileIntegrity", "AppleMobileFileIntegrity", base, nil, id),
 		service("IOPMrootDomain", "IOPMrootDomain", base,
 			vDict{{"SleepSupported", vBool(false)}, {"System Capabilities", vNum(0x1f)}}, id),
-		service("IOCoreSurfaceRoot", "IOSurfaceRoot", base, nil, id),
+		service("IOCoreSurfaceRoot", "IOSurfaceRoot", base, nil, id), // IOSurface matches it by this name
 		service("AppleSEPManager", "AppleSEPManager", base, nil, id),
 		service("AppleKeyStore", "AppleKeyStore", base, nil, id),
 		service("IOKitDiagnostics", "IOKitDiagnostics", base, nil, id),
 		service("IOUserServer", "IOUserServer", base, nil, id),
 	}
+	// Storage: the NVMe-backed APFS container and its volumes, as the boot sees them.
 	media := []string{"IOMedia", "IOStorage", "IOService", "IORegistryEntry", "OSObject"}
 	const apfsContent = "41504653-0000-11AA-AA11-00306543ECAC"
 	roleValues := map[string]uint64{"System": 0x1, "User": 0x2, "Recovery": 0x4, "VM": 0x8, "Preboot": 0x10,
@@ -331,7 +345,7 @@ func buildRegistry(dt *dtNode) *regNode {
 			id: id.take(), props: props, children: kids}
 	}
 	container := &regNode{name: "AppleAPFSContainer", class: "AppleAPFSContainer",
-		chain: []string{"AppleAPFSContainer", "IOStorage", "IOService", "IORegistryEntry", "OSObject"},
+		chain:  []string{"AppleAPFSContainer", "IOStorage", "IOService", "IORegistryEntry", "OSObject"},
 		planes: 1, id: id.take(),
 		props: vDict{{"BSD Name", vStr("disk0s1")}, {"Content", vStr("EF57347C-0000-11AA-AA11-00306543ECAC")},
 			{"UUID", vStr("D27A0000-0000-4000-8000-0000000000C0")}}}
@@ -355,6 +369,12 @@ func buildRegistry(dt *dtNode) *regNode {
 		children: []*regNode{container}}}
 	services = append(services, physical)
 
+	// Input. Touch: the panel's sensor as a generic HID digitizer (an IOHIDEventService the
+	// HID event system in backboardd opens through IOHIDEventServicePlugin). On the phone
+	// the sensor is AppleMultitouchSPI, whose frames a user-space plug-in turns into events
+	// with firmware and calibration that are not here; a touch screen that reports
+	// finished digitizer events is what the host's touches amount to. Buttons: the side
+	// and volume buttons, keys of the consumer page.
 	hidChain := append([]string{"IOHIDEventDriver", "IOHIDEventService"}, base...)
 	hid := func(name, product string, page, usage uint64, extra vDict) *regNode {
 		props := vDict{{"IOClass", vStr("IOHIDEventDriver")}, {"IOProviderClass", vStr("IOHIDInterface")},
@@ -385,6 +405,9 @@ func buildRegistry(dt *dtNode) *regNode {
 		}
 		return nil
 	}
+	// One Data volume holds everything here: without the separate User volume (and the
+	// sessions restore binds to it) the tree must not announce the split layout, or
+	// usermanagerd refuses to boot with no user sessions.
 	if fs := find(tree, "filesystems"); fs != nil {
 		fs.props.del("e-apfs")
 	}
@@ -401,8 +424,16 @@ func buildRegistry(dt *dtNode) *regNode {
 			drop(c, name)
 		}
 	}
+	// No Wi-Fi chip is emulated: with the tree's wlan node launchd loads wifid, which then
+	// never gets as far as serving its clients, and they wait for it forever. Without the
+	// node the job is not loaded and lookups of its services fail at once.
 	drop(tree, "wlan")
+	// No modem either: without the baseband node launchd loads CommCenter's non-cellular
+	// job and the telephony stack answers as on a Wi-Fi-only device, instead of waiting
+	// for a baseband that never boots.
 	drop(tree, "baseband")
+	// Display: the framebuffer service sits on the DeviceTree's display pipe (disp0), where
+	// IOMobileFramebuffer.framework looks for device_type and the panel properties.
 	if disp0 := find(tree, "disp0"); disp0 != nil {
 		disp0.children = append(disp0.children, &regNode{name: "disp0", class: "IOMobileFramebufferShim",
 			chain: append([]string{"IOMobileFramebufferShim", "IOMobileFramebuffer"}, base...), planes: 1, id: id.take(),
@@ -446,7 +477,7 @@ func (s *ser) value(v value, last bool) {
 		e = sEnd
 	}
 	switch x := v.(type) {
-	case vStr:
+	case vStr: // OSString: length without the NUL
 		s.word(sString | e | uint32(len(x)))
 		s.bytes([]byte(x))
 	case vData:

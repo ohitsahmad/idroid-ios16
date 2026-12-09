@@ -5,9 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"time"
 
 	"github.com/blacktop/go-plist"
 )
@@ -20,8 +18,7 @@ const (
 )
 
 // install makes a root ikernel boots out of the downloaded members, in `root`, which must
-// not exist yet or be what an interrupted install left (it is started over). It is what
-// scripts/demo.sh and scripts/prepare-data.sh do from a computer.
+// not exist yet or be what an interrupted install left (it is started over).
 func install(args []string) error {
 	fl := flag.NewFlagSet("install", flag.ExitOnError)
 	firmware := fl.String("firmware", "", "directory of the downloaded members")
@@ -78,7 +75,7 @@ func install(args []string) error {
 	}
 
 	step("data")
-	if err := prepareData(*root, *ikernel); err != nil {
+	if err := prepareData(*root, *ikernel, false); err != nil {
 		return fmt.Errorf("data volume: %w", err)
 	}
 
@@ -100,110 +97,7 @@ func install(args []string) error {
 
 func step(name string) { fmt.Println("step", name) }
 
-
 func progressBytes(files, bytes int64) { fmt.Printf("progress %d %d\n", bytes, files) }
-
-// prepareData makes what restore makes on a device and the image does not carry:
-// scripts/prepare-data.sh, which says why each is there.
-func prepareData(root, ikernel string) error {
-	v := filepath.Join(root, "private/var")
-	if err := os.MkdirAll(filepath.Join(root, "private/xarts"), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(root, "private/xarts/6B0E3C9A-1D27-4F2A-9C11-D27A00000001.gl"), nil, 0o644); err != nil {
-		return err
-	}
-	for _, d := range []string{"tmp", "vm", "boot", "containers/Shared/SystemGroup", "containers/Data/System",
-		"containers/Bundle/Application", "mobile/Library/Preferences", "mobile/Library/Caches", "mobile/Media",
-		"root/Library/Preferences", "root/Library/Caches", "db/timezone", "run/lockdown", "logs/CrashReporter",
-		"installd/Library/Caches", "keybags"} {
-		if err := os.MkdirAll(filepath.Join(v, d), 0o755); err != nil {
-			return err
-		}
-	}
-	if err := os.Chmod(filepath.Join(v, "tmp"), 0o777|os.ModeSticky); err != nil {
-		return err
-	}
-	if err := os.Chmod(filepath.Join(v, "keybags"), 0o700); err != nil {
-		return err
-	}
-	os.Remove(filepath.Join(v, "db/timezone/localtime"))
-	if err := os.Symlink("/usr/share/zoneinfo/UTC", filepath.Join(v, "db/timezone/localtime")); err != nil {
-		return err
-	}
-
-	// The disk: the image beside the root, formatted by the firmware's own newfs_apfs.
-	disks := filepath.Join(filepath.Dir(root), "disks")
-	image := filepath.Join(disks, "disk0s1")
-	if err := os.MkdirAll(disks, 0o755); err != nil {
-		return err
-	}
-	os.Remove(image)
-	f, err := os.Create(image)
-	if err != nil {
-		return err
-	}
-	err = f.Truncate(128 << 30)
-	f.Close()
-	if err != nil {
-		return err
-	}
-	scratch := filepath.Join(filepath.Dir(root), "fwprep-scratch")
-	os.RemoveAll(scratch)
-	if err := os.MkdirAll(scratch, 0o755); err != nil {
-		return err
-	}
-	cmd := exec.Command(ikernel, "--root", root, "--scratch", scratch, "--panel-port", "0",
-		"/sbin/newfs_apfs", "-C", "-v", "System", "/dev/disk0s1")
-	cmd.Dir = filepath.Dir(root)
-	out, err := cmd.CombinedOutput()
-	os.RemoveAll(scratch)
-	magic := make([]byte, 4)
-	if g, e := os.Open(image); e == nil {
-		g.ReadAt(magic, 32)
-		g.Close()
-	}
-	if string(magic) != "NXSB" {
-		os.Remove(image)
-		return fmt.Errorf("newfs_apfs did not format disk0s1 (%v): %s", err, lastLines(out, 10))
-	}
-
-	if err := writePlist(filepath.Join(v, "keybags/persona.kb"), map[string]any{
-		"UsePersonaManifestVersion": 1, "UsePersonaGenerationID": 1, "UserPersonaDictionary": map[string]any{}}); err != nil {
-		return err
-	}
-	if err := writePlist(filepath.Join(v, "mobile/Library/Preferences/com.apple.purplebuddy.plist"), map[string]any{
-		"SetupDone": true, "SetupFinishedAllSteps": true, "SetupState": "SetupUsingAssistant", "SetupVersion": 11,
-		"ForceNoBuddy": true, "SetupLastExit": time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), "setupMigratorVersion": 13,
-		"HSA2UpgradeMiniBuddy3Ran": true, "PaymentMiniBuddy4Ran": true, "Language": "en-US", "Locale": "en_US"}); err != nil {
-		return err
-	}
-	// Daemons of hardware that is not here, which launchd would respawn every 10 s.
-	launchd := filepath.Join(v, "db/com.apple.xpc.launchd")
-	if err := os.MkdirAll(launchd, 0o755); err != nil {
-		return err
-	}
-	disabled := map[string]any{}
-	for _, label := range []string{"com.apple.fairplayd.H2", "com.apple.watchdogd", "com.apple.DumpPanic",
-		"com.apple.dt.remotepairingdeviced"} {
-		disabled[label] = true
-	}
-	b, err := plist.MarshalIndent(disabled, plist.XMLFormat, "\t")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(launchd, "disabled.plist"), b, 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(launchd, "disabled.migrated"), nil, 0o644); err != nil {
-		return err
-	}
-	managed := filepath.Join(v, "Managed Preferences/mobile")
-	if err := os.MkdirAll(managed, 0o755); err != nil {
-		return err
-	}
-	return writePlist(filepath.Join(managed, "com.apple.springboard.plist"), map[string]any{"SBDontLockEver": true})
-}
 
 func writePlist(path string, v any) error {
 	b, err := plist.Marshal(v, plist.BinaryFormat)

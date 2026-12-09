@@ -454,7 +454,7 @@ void probe_tick() {
 }
 
 // --poke ADDR=INSN: an instruction written over guest code (experiments before a patch
-// goes into fw/cache_apply.py); applied with the probes.
+// goes into tools/fwprep/cache.go); applied with the probes.
 struct Poke { uint64_t addr; uint32_t insn; };
 Poke g_pokes[16];
 int g_npokes = 0;
