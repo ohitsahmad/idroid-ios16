@@ -22,6 +22,8 @@ namespace {
 constexpr uint64_t kPages = (kGuestHi - kGuestLo) / kPage;
 uint64_t g_bits[kPages / 64];  // 1 = used
 std::atomic_flag g_lock = ATOMIC_FLAG_INIT;
+uint64_t g_alloc_cur = 0;  // next-fit page cursor for kAllocHint
+uint64_t g_heap_cur = 0;   // next-fit page cursor for kHeapRangeLo
 
 constexpr int kMaxRoRanges = 256;
 Range g_ro_ranges[kMaxRoRanges];
@@ -69,7 +71,31 @@ struct Guard {
   ~Guard() { g_lock.clear(std::memory_order_release); }
 };
 
-inline bool used(uint64_t p) { return (g_bits[p >> 6] >> (p & 63)) & 1; }
+// Returns the first used page index in [p, p + n), or UINT64_MAX if all n pages are free.
+uint64_t first_used_in_range(uint64_t p, uint64_t n) {
+  uint64_t end = p + n;
+  uint64_t w = p >> 6, w_end = end >> 6;
+  if (w == w_end) {
+    uint64_t mask = ((1ull << n) - 1) << (p & 63);
+    uint64_t v = g_bits[w] & mask;
+    return v ? (w << 6) + static_cast<uint64_t>(__builtin_ctzll(v)) : UINT64_MAX;
+  }
+  if (p & 63) {
+    uint64_t mask = ~0ull << (p & 63);
+    uint64_t v = g_bits[w] & mask;
+    if (v) return (w << 6) + static_cast<uint64_t>(__builtin_ctzll(v));
+    ++w;
+  }
+  for (; w < w_end; ++w) {
+    if (g_bits[w]) return (w << 6) + static_cast<uint64_t>(__builtin_ctzll(g_bits[w]));
+  }
+  if (end & 63) {
+    uint64_t mask = (1ull << (end & 63)) - 1;
+    uint64_t v = g_bits[w_end] & mask;
+    if (v) return (w_end << 6) + static_cast<uint64_t>(__builtin_ctzll(v));
+  }
+  return UINT64_MAX;
+}
 
 void set_range_bits(uint64_t p, uint64_t n, bool v) {
   if (!n) return;
@@ -118,6 +144,8 @@ void reset() {
   // (Not memset: untouched pages of the map stay shared with the parent.)
   set_range(0, (kNestingStart - kGuestLo) / kPage, false);
   set_range((kNestingStart - kGuestLo) / kPage, (kGuestHi - kNestingStart) / kPage, true);
+  g_alloc_cur = 0;
+  g_heap_cur = 0;
   g_lock.clear();
 }
 
@@ -143,6 +171,8 @@ void reset_keeping(const Range* kept, int nkept) {
     if (cur < kNestingStart)
       set_range((cur - kGuestLo) / kPage, (kNestingStart - cur) / kPage, false);
   }
+  g_alloc_cur = 0;
+  g_heap_cur = 0;
   g_lock.clear();
   set_range((kNestingStart - kGuestLo) / kPage, (kGuestHi - kNestingStart) / kPage, true);
   for (int i = 0; i < nkept; ++i)
@@ -166,16 +196,19 @@ void clear_ro_cache_dirty() { g_ro_dirty.store(false, std::memory_order_relaxed)
 
 void mark(uint64_t addr, uint64_t len, bool v) {
   Guard g;
-  set_range((addr - kGuestLo) / kPage, round_up(len) / kPage, v);
+  uint64_t p = (addr - kGuestLo) / kPage, n = round_up(len) / kPage;
+  set_range(p, n, v);
+  if (!v) {
+    if (g_alloc_cur == p + n) g_alloc_cur = p;
+    if (g_heap_cur == p + n) g_heap_cur = p;
+  }
 }
 
 bool is_free(uint64_t addr, uint64_t len) {
   if (!range_in_guest(addr, len)) return false;
   Guard g;
   uint64_t p = (addr - kGuestLo) / kPage, n = round_up(len) / kPage;
-  for (uint64_t i = p; i < p + n; ++i)
-    if (used(i)) return false;
-  return true;
+  return n == 0 || first_used_in_range(p, n) == UINT64_MAX;
 }
 
 uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align) {
@@ -184,23 +217,57 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align) {
   uint64_t step = align / kPage;
   Guard g;
   auto search = [&](uint64_t from, uint64_t to) -> uint64_t {
-    uint64_t p = (from + step - 1) / step * step;
+    uint64_t p = step == 1 ? from : (from + step - 1) / step * step;
     while (p + n <= to) {
-      uint64_t i = 0;
-      while (i < n && !used(p + i)) ++i;
-      if (i == n) {
+      uint64_t w = p >> 6;
+      uint64_t bit = p & 63;
+      uint64_t rem = g_bits[w] >> bit;
+      if (rem == (~0ull >> bit)) {
+        uint64_t next_p = (w + 1) << 6;
+        while (next_p + n <= to && g_bits[next_p >> 6] == ~0ull) next_p += 64;
+        p = step == 1 ? next_p : (next_p + step - 1) / step * step;
+        continue;
+      }
+      if (rem & 1) {
+        uint64_t next_p = p + static_cast<uint64_t>(__builtin_ctzll(~rem));
+        p = step == 1 ? next_p : (next_p + step - 1) / step * step;
+        continue;
+      }
+      uint64_t hit = first_used_in_range(p, n);
+      if (hit == UINT64_MAX) {
         set_range(p, n, true);
         return kGuestLo + p * kPage;
       }
-      p = (p + i + 1 + step - 1) / step * step;
+      uint64_t next_p = hit + 1;
+      p = step == 1 ? next_p : (next_p + step - 1) / step * step;
     }
     return UINT64_MAX;
   };
   uint64_t h = hint < kGuestLo ? 0 : (round_down(hint) - kGuestLo) / kPage;
   uint64_t top = (kNestingStart - kGuestLo) / kPage;
-  uint64_t r = search(h, top);
-  if (r == UINT64_MAX && h) r = search(0, top);
-  return r == UINT64_MAX ? 0 : r;
+  uint64_t* cur = hint == kAllocHint ? &g_alloc_cur : (hint == kHeapRangeLo ? &g_heap_cur : nullptr);
+  // Keep default-range allocations in [kAllocHint, kDefaultRangeEnd) before spilling above,
+  // and heap-range allocations in [kHeapRangeLo, kHeapRangeHi) before spilling.
+  uint64_t pref_hi = hint == kAllocHint ? (kDefaultRangeEnd - kGuestLo) / kPage
+                   : (hint == kHeapRangeLo ? (kHeapRangeHi - kGuestLo) / kPage : top);
+  uint64_t r = UINT64_MAX;
+  if (cur && *cur >= h && *cur < pref_hi) {
+    r = search(*cur, pref_hi);
+    if (r == UINT64_MAX && *cur > h) {
+      uint64_t wrap_hi = *cur + n < pref_hi ? *cur + n : pref_hi;
+      r = search(h, wrap_hi);
+    }
+  } else {
+    r = search(h, pref_hi);
+  }
+  if (r == UINT64_MAX && pref_hi < top) r = search(pref_hi, top);
+  if (r == UINT64_MAX && h) r = search(0, h + n < top ? h + n : top);
+  if (r == UINT64_MAX) return 0;
+  if (cur) {
+    uint64_t end_p = (r - kGuestLo) / kPage + n;
+    if (end_p >= h && end_p <= pref_hi) *cur = end_p;
+  }
+  return r;
 }
 
 void release(uint64_t addr, uint64_t len) {

@@ -13,6 +13,9 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
 #include <ctime>
 #include <vector>
 
@@ -121,13 +124,40 @@ uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
   if (!lock || !unlock || !lock(&p)) return 0;
   out->resize(static_cast<size_t>(p.width) * p.height * 4);
   uint8_t* d = out->data();
-  uint64_t hash = 0xcbf29ce484222325ull ^ (static_cast<uint64_t>(p.width) << 32 | p.height);
+  constexpr uint64_t kPrime = 0x100000001b3ull;
+  uint64_t h0 = 0xcbf29ce484222325ull ^ (static_cast<uint64_t>(p.width) << 32 | p.height);
+  uint64_t h1 = 0x9e3779b97f4a7c15ull ^ h0;
+  uint64_t h2 = 0xbf58476d1ce4e5b9ull ^ h1;
+  uint64_t h3 = 0x94d049bb133111ebull ^ h2;
+#ifdef __aarch64__
+  const uint8x16_t kSwiz = {2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15};
+  const uint8x16_t kAlpha = {0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff};
+#endif
   for (uint32_t y = 0; y < p.height; ++y) {
     const uint8_t* s = p.bgra + y * p.bytes_per_row;
-    for (uint32_t x = 0; x < p.width; ++x, s += 4, d += 4) {
+    uint32_t x = 0;
+#ifdef __aarch64__
+    for (; x + 16 <= p.width; x += 16, s += 64, d += 64) {
+      uint8x16_t v0 = vld1q_u8(s);
+      uint8x16_t v1 = vld1q_u8(s + 16);
+      uint8x16_t v2 = vld1q_u8(s + 32);
+      uint8x16_t v3 = vld1q_u8(s + 48);
+      vst1q_u8(d, vorrq_u8(vqtbl1q_u8(v0, kSwiz), kAlpha));
+      vst1q_u8(d + 16, vorrq_u8(vqtbl1q_u8(v1, kSwiz), kAlpha));
+      vst1q_u8(d + 32, vorrq_u8(vqtbl1q_u8(v2, kSwiz), kAlpha));
+      vst1q_u8(d + 48, vorrq_u8(vqtbl1q_u8(v3, kSwiz), kAlpha));
+      uint64x2_t q0 = veorq_u64(vreinterpretq_u64_u8(v0), vreinterpretq_u64_u8(v2));
+      uint64x2_t q1 = veorq_u64(vreinterpretq_u64_u8(v1), vreinterpretq_u64_u8(v3));
+      h0 = (h0 ^ vgetq_lane_u64(q0, 0)) * kPrime;
+      h1 = (h1 ^ vgetq_lane_u64(q0, 1)) * kPrime;
+      h2 = (h2 ^ vgetq_lane_u64(q1, 0)) * kPrime;
+      h3 = (h3 ^ vgetq_lane_u64(q1, 1)) * kPrime;
+    }
+#endif
+    for (; x < p.width; ++x, s += 4, d += 4) {
       uint32_t px;
       memcpy(&px, s, 4);
-      hash = (hash ^ px) * 0x100000001b3ull;
+      h0 = (h0 ^ px) * kPrime;
       d[0] = s[2];
       d[1] = s[1];
       d[2] = s[0];
@@ -137,6 +167,7 @@ uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
   unlock();
   *width = p.width;
   *height = p.height;
+  uint64_t hash = h0 ^ (h1 * 0x9e3779b97f4a7c15ull) ^ (h2 * 0xbf58476d1ce4e5b9ull) ^ (h3 * 0x94d049bb133111ebull);
   return hash ? hash : 1;
 }
 

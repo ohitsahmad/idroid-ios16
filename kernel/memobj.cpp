@@ -222,7 +222,7 @@ void collect() {
         ++freed;
       }
   // Next time when as many again have been made (a scan reads every process's maps).
-  g->collect_at = g->used * 2 < 256 ? 256 : g->used * 2;
+  g->collect_at = g->used * 2 < 1024 ? 1024 : g->used * 2;
   if (g->collect_at > kEntries - 64) g->collect_at = kEntries - 64;
   ILOG(kVm, "memory entries: %d freed, %d in use%s", freed, g->used, complete ? "" : " (a process could not be read)");
 }
@@ -242,7 +242,7 @@ int new_backing(uint64_t len, int* index, bool immutable) {
   int idx;
   {
     shm::Hold h(g->lock);
-    if (g->collect_at == 0) g->collect_at = 256;
+    if (g->collect_at == 0) g->collect_at = 1024;
     if (g->used >= g->collect_at) collect();
     idx = -1;
     for (int pass = 0; pass < 2 && idx < 0; ++pass) {
