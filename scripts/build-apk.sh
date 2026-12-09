@@ -25,6 +25,22 @@ CC="$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1
   -landroid -lnativewindow -llog -ldl
 "$CC" -O2 -Wall -Wextra -fPIE -pie -o "$O/lib/arm64-v8a/libidroidrelay.so" tools/display-relay.c
 (cd "$O" && zip -q base.apk lib/arm64-v8a/libikernel.so lib/arm64-v8a/libidroidpanel.so lib/arm64-v8a/libidroidrelay.so)
+# Hardware rendering, where it is built (scripts/build-gpu.sh; gpu/README.md): the GPU's
+# host, its library and the library's compile helper, programs named as libraries like
+# ikernel, without their debug information; and iOS's side, the Metal bundle, as assets
+# the app puts into the root (app/src/.../Gpu.java).
+if [ -f build/gpu/host/bin/gpu-host ] && [ -d build/gpu/bundle/reims-graphics.bundle ]; then
+  STRIP="$(dirname "$CC")/llvm-strip"
+  "$STRIP" -o "$O/lib/arm64-v8a/libgpuhost.so" build/gpu/host/bin/gpu-host
+  "$STRIP" -o "$O/lib/arm64-v8a/libreims_vgpu.so" build/gpu/host/lib/libreims_vgpu.so
+  "$STRIP" -o "$O/lib/arm64-v8a/libreims_vgpu_compile.so" build/gpu/host/bin/reims-vgpu-compile
+  mkdir -p "$O/assets/gpu"
+  cp -R build/gpu/bundle/reims-graphics.bundle "$O/assets/gpu/"
+  (cd "$O" && zip -q -r base.apk lib/arm64-v8a/libgpuhost.so lib/arm64-v8a/libreims_vgpu.so \
+    lib/arm64-v8a/libreims_vgpu_compile.so assets/gpu)
+else
+  echo "build-apk.sh: no build/gpu: the app will draw on the CPU"
+fi
 "$BT/zipalign" -f 4 "$O/base.apk" "$O/aligned.apk"
 # One signing key for every build, so a new build installs over the last one.
 KS=build/debug.keystore

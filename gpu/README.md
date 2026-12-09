@@ -21,8 +21,8 @@ iOS process                          ikernel                    gpu-host (Androi
   events. It also shows the frames: each swap's surface is drawn into an AHardwareBuffer
   that goes to the app's layer (`kernel/display_link.h`), no copy on the way.
 
-Only the shell boot (`scripts/boot-gpu.sh`) uses it so far; the app boots iOS with
-software rendering.
+The app carries all of it and uses it by itself (below); `scripts/boot-gpu.sh` is the
+same thing as adb's shell user, for development.
 
 ## What is where
 
@@ -56,7 +56,28 @@ Besides what the top-level README lists:
   (`work/fw/24B156-iPhone14,7/24B156__iPhone14,7/dyld_shared_cache_arm64e`), for the link
   stub of the private IOGPU framework.
 
-## Build and boot
+## In the app
+
+`scripts/build-apk.sh` puts what `scripts/build-gpu.sh` built into the package: the host,
+its library and the library's compile helper as native libraries (`libgpuhost.so`,
+`libreims_vgpu.so`, `libreims_vgpu_compile.so`: programs named as libraries, the one way
+an app may run a file, and without their debug information: 11 MB more in the package),
+and the Metal bundle among the assets. Opening the app starts the host as a process of
+the app, puts the bundle into the root, and boots iOS with the options
+`scripts/boot-gpu.sh` gives it (`app/src/.../Gpu.java`). No adb, no other user, nothing
+outside the app's sandbox; the frames reach the app's window through the same relay,
+which here only connects.
+
+Where the host does not start (no GPU the library takes, a package built without
+`build/gpu`), the app boots iOS on the CPU as before. An empty file `no-gpu` in the
+app's `files` directory does the same on purpose. The host's log is `files/gpu-host.log`.
+
+```sh
+scripts/gpu-sources.sh && scripts/build-gpu.sh && scripts/build.sh && scripts/build-apk.sh
+scripts/demo.sh                 # installs the app and the firmware, and opens it
+```
+
+## The development boot
 
 ```sh
 scripts/gpu-sources.sh          # work/src/reims-vgpu, work/src/metal2vulkan
@@ -71,9 +92,10 @@ adb shell am start -n dev.idroid.panel/.MainActivity
 ```
 
 `boot-gpu.sh` expects the device as `scripts/boot.sh` leaves it (the root file system in
-`/data/local/tmp/idroid/root`, the registry, a Data volume). The app must not be booting
-iOS itself: it shows this system's frames when it is opened after the boot and finds no
-firmware of its own installed (`scripts/demo.sh` not run on this device).
+`/data/local/tmp/idroid/root`, the registry, a Data volume): a second copy of the
+firmware beside the app's, 28 GB. The app must not be booting iOS itself: it shows this
+system's frames when it is opened after the boot and has no firmware of its own
+(`scripts/demo.sh` not run on this device).
 
 What the boot switches off, and why, is in `scripts/boot-gpu.sh`: Core Animation's
 precompiled pipelines and compressed images, the GPU for `cameracaptured`, SwiftUI's
@@ -128,8 +150,9 @@ and queues to `host.log`.
 ## Things to know
 
 - The frames go to the app's layer only while the app is in front; otherwise they fall
-  back to the panel link (copied). `adb install` moves the package, and with it the relay
-  the host starts: boot again after installing.
+  back to the panel link (copied). `adb install` ends the app and moves the
+  package, and with it the relay; the host starts the relay anew from where the package
+  is then, so opening the app again is enough.
 - With frames on the display link, a panel link client's `shot` gets a picture only once
   the screen stands still.
 - Some phones refuse `adb shell input` (no INJECT_EVENTS for the shell): drive iOS with
@@ -139,10 +162,9 @@ and queues to `host.log`.
 
 ## What does not work yet
 
-- The app does not use it: the host is a process of adb's shell user, started by
-  `boot-gpu.sh`. In the app it has to run inside the app's sandbox, where the library
-  looks for its compile helper beside the executable (`app_process`), and nothing has
-  been tried.
+- In the app: tried on one phone, with a Data volume that had booted before. The first
+  boot of a new Data volume with the GPU, and a device whose GPU the library refuses,
+  have not been run.
 - `cameracaptured` gets no GPU, Core Animation's precompiled pipelines and compressed
   images are off, SwiftUI's RenderBox draws on the CPU (`scripts/boot-gpu.sh` says why:
   an Adreno shader compiler crash, and reads of the attachment being drawn into, which

@@ -13,7 +13,8 @@
 #           of the private IOGPU framework (the SDK ships none), the firmware's shared cache
 #           and `ipsw` (IOGPU_IMAGE names an image extracted already).
 #   host    gpu-host (gpu/host), against the library: build/gpu/host/bin, with the library
-#           and its helper beside it as they go to the device.
+#           and its helper beside it as they go to the device (the library is looked for in
+#           ../lib, and beside the host, where an app's package has it).
 #   record  record-device (gpu/record), which writes the record of a device's answers that
 #           ikernel --gpu-record reads: build/gpu/host/bin/record-device.
 set -eu
@@ -113,7 +114,7 @@ build_host() {
         -I "$DIST/include" -I "$RVG/crates/reims-vgpu-graphics/include" -I "$RVG/guest/kext/src" \
         -I "$REPO/kernel" "$REPO/gpu/host/gpu-host.cpp" -o "$H/bin/gpu-host" \
         -L "$DIST/lib" -lreims_vgpu -lmediandk -lnativewindow -landroid -static-libstdc++ \
-        -Wl,-rpath,'$ORIGIN/../lib'
+        -Wl,-rpath,'$ORIGIN/../lib:$ORIGIN'
     echo "built $H/bin/gpu-host"
 }
 

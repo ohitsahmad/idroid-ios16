@@ -83,11 +83,13 @@ iOS keeps running while the app is in the background; force-stopping the app end
 
 ## Hardware rendering
 
-With `scripts/boot-gpu.sh` (the development boot, on a phone) iOS draws with the phone's
-GPU: its Metal goes through [reims-vgpu](https://github.com/steelbrain/reims-vgpu) to
-Vulkan, and the frames reach the screen without a copy, at the screen's refresh rate.
-The sources it is built from are fetched and patched by `scripts/gpu-sources.sh`; what
-the parts are, how to build, boot, test and measure is in [gpu/README.md](gpu/README.md).
+On a phone whose GPU can do it iOS draws with that GPU: its Metal goes through
+[reims-vgpu](https://github.com/steelbrain/reims-vgpu) to Vulkan, and the frames reach
+the screen without a copy, at the screen's refresh rate. An app built after
+`scripts/gpu-sources.sh` (fetches and patches the sources) and `scripts/build-gpu.sh`
+carries the GPU's host and starts it itself; without them, or on a device without such
+a GPU, iOS draws on the CPU. What the parts are, how to build, boot, test and measure
+is in [gpu/README.md](gpu/README.md).
 
 ## The app
 

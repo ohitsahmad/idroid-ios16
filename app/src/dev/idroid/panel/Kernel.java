@@ -13,7 +13,8 @@ import java.net.Socket;
 /**
  * iOS on this device: ikernel (the native library libikernel.so of this package, an
  * executable) running the firmware in the app's data directory, launchd first. Its
- * processes are children of the app's process and share its identity and sandbox.
+ * processes are children of the app's process and share its identity and sandbox. So is
+ * the GPU's host (Gpu), started before them where the device has a GPU for it.
  */
 final class Kernel {
     private static final String TAG = "iDroid";
@@ -44,6 +45,7 @@ final class Kernel {
         cmd.add(ikernel);
         cmd.add("--root");
         cmd.add(new File(home, "root").getPath());
+        cmd.addAll(Gpu.start(c, home));  // hardware rendering, where the GPU's host starts
         cmd.addAll(lines(new File(home, "ikernel.args")));
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
@@ -93,7 +95,10 @@ final class Kernel {
         }
     }
 
-    /** Every guest process is an ikernel process of this app (others are not visible in /proc). */
+    /**
+     * Every guest process is an ikernel process of this app (others are not visible in
+     * /proc); the GPU's host and its helpers go with them.
+     */
     private static void killAll() {
         File[] entries = new File("/proc").listFiles();
         if (entries == null) return;
@@ -107,7 +112,10 @@ final class Kernel {
             }
             if (pid == self) continue;
             try {
-                if (Os.readlink("/proc/" + pid + "/exe").endsWith("/libikernel.so")) android.os.Process.killProcess(pid);
+                String exe = Os.readlink("/proc/" + pid + "/exe");
+                boolean ours = exe.endsWith("/libikernel.so");
+                for (String program : Gpu.PROGRAMS) ours |= exe.endsWith("/" + program);
+                if (ours) android.os.Process.killProcess(pid);
             } catch (ErrnoException x) {
                 // not ours, or gone
             }

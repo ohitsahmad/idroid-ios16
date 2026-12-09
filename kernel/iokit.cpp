@@ -30,6 +30,21 @@
 namespace idroid::iokit {
 namespace {
 
+// Whether this process has met `key` before: for a diagnostic that says the same thing each
+// time it is asked. (No lock: a fork may come at any moment. With no room left: no.)
+bool said_before(uint64_t key) {
+  static std::atomic<uint64_t> seen[512];
+  key |= 1;
+  for (uint32_t k = 0; k < 8; ++k) {
+    std::atomic<uint64_t>& slot = seen[(key + k) % 512];
+    uint64_t have = slot.load(std::memory_order_relaxed);
+    if (have == key) return true;
+    if (!have && slot.compare_exchange_strong(have, key)) return false;
+    if (have == key) return true;
+  }
+  return false;
+}
+
 using mig::Kobj;
 using mig::ReplySpec;
 using mig::Request;
@@ -1451,7 +1466,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       const Value* v = nullptr;
       for (int c = node; c >= 0 && !v; c = (options & 2) ? g_nodes[c].parent : -1)
         v = g_nodes[c].props.get(nm.c_str());
-      ILOG(kMissing, "IOKit property %s of %s: %s", nm.c_str(), g_nodes[node].name.c_str(), v ? "found" : "not found");
+      // Once a process for each: the compositor asks its display for two of them (underrun,
+      // IdleState) every few frames.
+      if (log_on(Log::kMissing) &&
+          (log_on(Log::kTrap) || !said_before(std::hash<std::string>()(nm) * 31 + static_cast<uint64_t>(node))))
+        logf("IOKit property %s of %s: %s", nm.c_str(), g_nodes[node].name.c_str(), v ? "found" : "not found");
       if (!v) { out.ret = kIOReturnNotFound; return true; }
       std::vector<uint8_t> bytes;
       if (rq.id == 2805 || rq.id == 2855) {
@@ -1611,12 +1630,6 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                                             g_conns[rq.kobj_data].type == gpu::kBundleClient &&
                                             conforms(g_nodes[g_conns[rq.kobj_data].node], gpu::kServiceClass))) &&
                             !log_on(Log::kTrap);
-      if (log_on(Log::kMissing) && !gpu_call) {
-        char hex[400] = {};
-        uint32_t n = rq.size > 24 + 120 ? 120 : rq.size - 24;
-        for (uint32_t k = 0; k < n; ++k) snprintf(hex + 3 * k, 4, "%02x ", rq.body[k]);
-        logf("  io_connect_method body(%u): %s", rq.size, hex);
-      }
       if (kind != Kobj::kIoConnect || (!event_port && rq.kobj_data >= g_conns.size())) {
         out.ret = kIOReturnBadArgument;
         return true;
@@ -1657,9 +1670,20 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       }
       const Connection cn = g_conns[rq.kobj_data];
       const std::string& cls = g_nodes[cn.node].cls;
-      if (!gpu_call)
-        ILOG(kMissing, "IOConnectCall %s type %u selector %u (in %zu/%zu, out %u/%u/%llu)", cls.c_str(), cn.type,
+      // So are the display's calls of a swap and a method of IOSurface's that is not here,
+      // which the compositor calls four times a frame: seven calls a frame, a hundred and
+      // fifty megabytes of log an hour at 120 frames a second.
+      const bool frame_call = !log_on(Log::kTrap) &&
+                              ((cls == "IOMobileFramebufferShim" && selector >= 4 && selector <= 6) ||
+                               (cls == "IOSurfaceRoot" && selector == 58));
+      if (log_on(Log::kMissing) && !gpu_call && !frame_call) {
+        char hex[400] = {};
+        uint32_t n = rq.size > 24 + 120 ? 120 : rq.size - 24;
+        for (uint32_t k = 0; k < n; ++k) snprintf(hex + 3 * k, 4, "%02x ", rq.body[k]);
+        logf("  io_connect_method body(%u): %s", rq.size, hex);
+        logf("IOConnectCall %s type %u selector %u (in %zu/%zu, out %u/%u/%llu)", cls.c_str(), cn.type,
              selector, scalars.size(), inband.size(), scalar_out, inband_out, (unsigned long long)ool_out);
+      }
       if (inband_out > 4096) inband_out = 4096;
       if (scalar_out > 16) scalar_out = 16;
       std::vector<uint8_t> obytes(inband_out);
@@ -1703,7 +1727,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         std::vector<uint8_t> so;
         int32_t r = iosurface::method(selector, scalars, inband, have ? &props : nullptr, oscal, so);
         if (r) {
-          ILOG(kMissing, "IOSurface method %u -> %#x", selector, r);
+          if (!frame_call) ILOG(kMissing, "IOSurface method %u -> %#x", selector, r);
           out.ret = r;
           return true;
         }

@@ -23,8 +23,9 @@ adb install -r build/apk/idroid.apk >/dev/null
 . scripts/device.sh  # the package's path changes with every install
 # Android 12+ ends "phantom" child processes of apps beyond 32; a boot has about 210.
 adb shell "device_config set_sync_disabled_for_tests persistent; \
-  device_config put activity_manager max_phantom_processes 2147483647; \
-  settings put global settings_enable_monitor_phantom_procs false"
+  device_config put activity_manager max_phantom_processes 2147483647"
+# (Some vendors refuse the shell the second switch; the limit is what counts.)
+adb shell "settings put global settings_enable_monitor_phantom_procs false" >/dev/null 2>&1 || true
 if ! dsh "[ -e $D/root/.system-volume ]"; then
   echo "copying the System volume into the app (once)..."
   # tar as the shell user (who can read the staged root) into tar as the app (who can
