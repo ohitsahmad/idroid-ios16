@@ -50,3 +50,34 @@ else
   dpush "$L" "$M/com.apple.springboard.plist"
   rm -f "$L"
 fi
+# Daemons backed by hardware drivers or sockets that do not exist here (SEP FairPlay DRM,
+# IOWatchdog, NVMe panic log, CoreDevice TCP pairing): leaving them enabled makes launchd
+# hold their MachServices while respawning them every 10s, stalling clients such as
+# appstored (45s SystemAppMigrator timeout) and generating crash loops during boot.
+DL="$V/db/com.apple.xpc.launchd/disabled.plist"
+dsh "mkdir -p '$V/db/com.apple.xpc.launchd'"
+DP=$(mktemp)
+dsh "cat '$DL' 2>/dev/null || true" > "$DP"
+python3 - "$DP" <<'PY'
+import plistlib, sys
+p = sys.argv[1]
+raw = open(p, "rb").read()
+data = {}
+if raw.strip():
+    try:
+        data = plistlib.loads(raw)
+    except Exception:
+        data = {}
+for label in (
+    "com.apple.fairplayd.H2",
+    "com.apple.watchdogd",
+    "com.apple.DumpPanic",
+    "com.apple.dt.remotepairingdeviced",
+):
+    data[label] = True
+with open(p, "wb") as f:
+    plistlib.dump(data, f, fmt=plistlib.FMT_XML)
+PY
+dpush "$DP" "$DL"
+dsh "chmod 644 '$DL' && touch '$V/db/com.apple.xpc.launchd/disabled.migrated'"
+rm -f "$DP"

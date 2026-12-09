@@ -224,6 +224,7 @@ int clone_tree(const char* src, const char* dst, bool own, int depth = 0) {
       if (v >= 0) lsetxattr(dst, names + i, value, static_cast<size_t>(v), 0);
     }
     d::set_guest_mode(dst, -1, guest.st_mode & 07777, false);
+    if (uint32_t fl = d::get_guest_flags(src, -1, false)) d::set_guest_flags(dst, -1, fl, false);
   }
   if (own) d::set_owner(dst, -1, proc::cred().euid, proc::cred().egid, false);
   else d::set_owner(dst, -1, guest.st_uid, guest.st_gid, false);
@@ -322,7 +323,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
       case 0x8000: o.put32(st.st_uid); break;   // owner
       case 0x10000: o.put32(st.st_gid); break;  // group
       case 0x20000: o.put32(st.st_mode & 0177777); break;  // ACCESSMASK: va_mode, type bits included
-      case 0x40000: o.put32(0); break;
+      case 0x40000: o.put32(d::get_guest_flags(fd >= 0 ? nullptr : host_path, fd, !(options & 1))); break;
       case 0x80000: case 0x100000: o.put32(0); break;
       case 0x200000: o.put32(7); break;  // user access: R|W|X
       case 0x400000: o.ref("", 0); break;
@@ -605,7 +606,17 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = Sys::ok();
       return true;
     }
-    case B_chflags: case B_fchflags: *out = Sys::ok(); return true;
+    case B_chflags: {
+      if ((e = path::resolve(gstr(a[0]), true, hp))) { *out = Sys::fail(e); return true; }
+      int r = d::set_guest_flags(hp, -1, static_cast<uint32_t>(a[1]), true);
+      *out = r ? Sys::fail(r) : Sys::ok();
+      return true;
+    }
+    case B_fchflags: {
+      int r = d::set_guest_flags(nullptr, static_cast<int>(a[0]), static_cast<uint32_t>(a[1]));
+      *out = r ? Sys::fail(r) : Sys::ok();
+      return true;
+    }
     case B_utimes: case B_futimes: {
       struct timeval tv[2], *tp = nullptr;
       if (a[1]) {

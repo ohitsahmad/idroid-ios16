@@ -103,7 +103,7 @@ constexpr int kMaxKnotes = 16384;
 constexpr int kMaxKqs = 1024;
 constexpr uint32_t NOTE_WL_THREAD_REQUEST = 0x1, NOTE_WL_SYNC_WAIT = 0x4, NOTE_WL_SYNC_WAKE = 0x8,
                    NOTE_WL_END_OWNERSHIP = 0x20, NOTE_WL_DISCOVER_OWNER = 0x80,
-                   NOTE_WL_IGNORE_ESTALE = 0x100;
+                   NOTE_WL_IGNORE_ESTALE = 0x100, NOTE_WL_DISCOVER_INTERMEDIATE = 0x200;
 std::atomic<uint32_t> g_wl_seq{0};  // bumped on every SYNC_WAKE
 Knote g_knotes[kMaxKnotes];
 // One past the highest knote slot this process has used (slots are handed out lowest
@@ -837,23 +837,27 @@ int apply_workloop(int kq, const Kev& c) {
   }
   bool stale = wl_stale(c);
   record(stale ? 'S' : 'W', kq, c, static_cast<int>(q.owner));
-  if (stale) {
-    // XNU: with NOTE_WL_IGNORE_ESTALE a stale change is dropped silently (no activation).
-    if (c.fflags & NOTE_WL_IGNORE_ESTALE) return 0;
-    uint64_t cur;
-    memcpy(&cur, reinterpret_cast<void*>(c.ext[1]), 8);
-    ILOG(kMissing, "workloop %#llx stale: ident %#llx fflags %#x have %#llx want %#llx mask %#llx",
-         (unsigned long long)q.wl_id, (unsigned long long)c.ident, c.fflags, (unsigned long long)cur,
-         (unsigned long long)c.ext[3], (unsigned long long)c.ext[2]);
-    return 70;  // ESTALE
+  if (c.fflags & NOTE_WL_DISCOVER_INTERMEDIATE) {
+    // iOS 17+/27+ libdispatch emits fflags=0x388 (NOTE_WL_SYNC_WAKE | NOTE_WL_DISCOVER_OWNER |
+    // NOTE_WL_IGNORE_ESTALE | 0x200) when waiting on a child queue targeting this workloop
+    // whose intermediate owner may itself be sleeping in NOTE_WL_SYNC_WAIT on this workloop.
+    // It is purely a turnstile QoS-inheritance hint (ext[1] points to the child queue's
+    // dq_state, not the workloop's): we must not overwrite q.owner, create a stray knote, or
+    // wake the intermediate thread prematurely.
+    return 0;
   }
-  if ((c.fflags & NOTE_WL_DISCOVER_OWNER) && c.ext[1]) {
+  if (!stale && (c.fflags & NOTE_WL_DISCOVER_OWNER) && c.ext[1]) {
     uint64_t cur;
     memcpy(&cur, reinterpret_cast<void*>(c.ext[1]), 8);
     uint32_t name = static_cast<uint32_t>(cur) & ~3u;
-    q.owner = name ? (name | 3u) : 0;  // the low two bits are libdispatch's flags
+    if (name) {
+      uint32_t owner = name | 3u;  // the low two bits are libdispatch's flags
+      // XNU: if already tracked as servicer, don't also track as owner.
+      q.owner = (q.servicing && q.servicer == owner) ? 0 : owner;
+    }
   }
   if (c.fflags & NOTE_WL_END_OWNERSHIP) {
+    // XNU: NOTE_WL_IGNORE_ESTALE / ESTALE does not suppress NOTE_WL_END_OWNERSHIP.
     ThreadHost* th = current_thread();
     if (th && q.owner == th->thread_port) q.owner = 0;
   }
@@ -867,6 +871,16 @@ int apply_workloop(int kq, const Kev& c) {
         break;
       }
     }
+  }
+  if (stale) {
+    // XNU: with NOTE_WL_IGNORE_ESTALE a stale change is dropped silently (no activation).
+    if (c.fflags & NOTE_WL_IGNORE_ESTALE) return 0;
+    uint64_t cur;
+    memcpy(&cur, reinterpret_cast<void*>(c.ext[1]), 8);
+    ILOG(kMissing, "workloop %#llx stale: ident %#llx fflags %#x have %#llx want %#llx mask %#llx",
+         (unsigned long long)q.wl_id, (unsigned long long)c.ident, c.fflags, (unsigned long long)cur,
+         (unsigned long long)c.ext[3], (unsigned long long)c.ext[2]);
+    return 70;  // ESTALE
   }
   int i = find(kq, c.ident, EVFILT_WORKLOOP, 0, false);
   if (c.fflags & NOTE_WL_THREAD_REQUEST) {

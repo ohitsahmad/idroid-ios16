@@ -19,10 +19,9 @@ namespace {
 
 namespace d = idroid::darwin;
 
-char g_target_path[256];  // executable of the process a call is about
-const char* exe_name() {
-  const char* s = strrchr(g_target_path, '/');
-  return s ? s + 1 : g_target_path;
+const char* exe_name(const char* path) {
+  const char* s = strrchr(path, '/');
+  return s ? s + 1 : path;
 }
 
 time_t g_start = time(nullptr);
@@ -59,10 +58,11 @@ Sys proc_info(Ctx&, const uint64_t* a) {
   uint64_t buf = a[4], cap = a[5];
   int self = proc::self_pid();
   int32_t target_ppid = 0;
+  char target_path[256] = {};
   if (call == 2) {
     // Any process in the table: answers are about it (`self` below means the target).
     int32_t t = pid ? pid : self;
-    if (!proc::path_of(t, g_target_path, sizeof g_target_path)) return Sys::fail(d::ESRCH_);
+    if (!proc::path_of(t, target_path, sizeof target_path)) return Sys::fail(d::ESRCH_);
     target_ppid = proc::ppid_of(t);
     self = t;
     pid = t;
@@ -84,8 +84,8 @@ Sys proc_info(Ctx&, const uint64_t* a) {
                             static_cast<uint32_t>(target_ppid), cr.euid, cr.egid, cr.ruid, cr.rgid, cr.svuid,
                             cr.svgid};
           memcpy(b, v, 48);
-          strncpy(reinterpret_cast<char*>(b + 48), exe_name(), 16);
-          strncpy(reinterpret_cast<char*>(b + 64), exe_name(), 32);
+          strncpy(reinterpret_cast<char*>(b + 48), exe_name(target_path), 16);
+          strncpy(reinterpret_cast<char*>(b + 64), exe_name(target_path), 32);
           uint32_t pgid = static_cast<uint32_t>(self);
           memcpy(b + 100, &pgid, 4);
           uint64_t start = static_cast<uint64_t>(g_start);
@@ -97,24 +97,24 @@ Sys proc_info(Ctx&, const uint64_t* a) {
           uint32_t v[4] = {static_cast<uint32_t>(self), static_cast<uint32_t>(target_ppid),
                            static_cast<uint32_t>(self), 2};
           memcpy(b, v, 16);
-          strncpy(reinterpret_cast<char*>(b + 16), exe_name(), 16);
+          strncpy(reinterpret_cast<char*>(b + 16), exe_name(target_path), 16);
           uint32_t tail[7] = {0x10 /*LP64*/, cr.euid, cr.egid, cr.ruid, cr.rgid, cr.svuid, cr.svgid};
           memcpy(b + 32, tail, sizeof tail);
           return copy_out(buf, cap, b, sizeof b);
         }
-        case 11: {  // PROC_PIDPATHINFO
-          size_t len = strlen(g_target_path) + 1;
+        case 11: {  // PROC_PIDPATHINFO: copies the NUL-terminated path and returns 0
+          size_t len = strlen(target_path) + 1;
           if (cap < len) return Sys::fail(d::ENOMEM_);
-          memcpy(reinterpret_cast<void*>(buf), g_target_path, len);
-          return Sys::ok(len);
+          memcpy(reinterpret_cast<void*>(buf), target_path, len);
+          return Sys::ok(0);
         }
         case 18: {  // PROC_PIDT_BSDINFOWITHUNIQID: proc_bsdinfo + proc_uniqidentifierinfo
           uint8_t b[192] = {};
           uint32_t v[11] = {0x10, 2, 0, static_cast<uint32_t>(self), static_cast<uint32_t>(target_ppid),
                             cr.euid, cr.egid, cr.ruid, cr.rgid, cr.svuid, cr.svgid};
           memcpy(b, v, 44);
-          strncpy(reinterpret_cast<char*>(b + 48), exe_name(), 16);
-          strncpy(reinterpret_cast<char*>(b + 64), exe_name(), 32);
+          strncpy(reinterpret_cast<char*>(b + 48), exe_name(target_path), 16);
+          strncpy(reinterpret_cast<char*>(b + 64), exe_name(target_path), 32);
           uint64_t start = static_cast<uint64_t>(g_start), uniq = static_cast<uint64_t>(self);
           memcpy(b + 120, &start, 8);
           memcpy(b + 136 + 16, &uniq, 8);

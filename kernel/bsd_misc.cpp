@@ -286,8 +286,26 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
     }
     case B_iopolicysys: {
-      // (cmd, struct _iopol_param_t* {type, scope, policy}): IOPOL_CMD_GET 1 answers default
-      if (a[0] == 1 && a[1]) { int32_t def = 0; memcpy(gp<uint8_t>(a[1]) + 8, &def, 4); }
+      // (cmd, struct _iopol_param_t* {iop_scope, iop_iotype, iop_policy}):
+      // IOPOL_CMD_GET 1, IOPOL_CMD_SET 2.
+      // Scope: IOPOL_SCOPE_PROCESS 0, IOPOL_SCOPE_THREAD 1, IOPOL_SCOPE_DARWIN_BG 2.
+      static std::atomic<int32_t> g_iopol[3][32]{};
+      thread_local int32_t t_iopol[32]{};
+      if (!a[1]) { *out = Sys::fail(d::EFAULT_); return true; }
+      int32_t p[3];
+      memcpy(p, gp<uint8_t>(a[1]), sizeof p);
+      int32_t scope = p[0], type = p[1], policy = p[2];
+      if (scope < 0 || scope > 2 || type < 0 || type >= 32) { *out = Sys::fail(d::EINVAL_); return true; }
+      if (a[0] == 2) {
+        if (scope == 1) t_iopol[type] = policy;
+        else g_iopol[scope][type].store(policy, std::memory_order_relaxed);
+      } else if (a[0] == 1) {
+        int32_t v = scope == 1 ? t_iopol[type] : g_iopol[scope][type].load(std::memory_order_relaxed);
+        memcpy(gp<uint8_t>(a[1]) + 8, &v, 4);
+      } else {
+        *out = Sys::fail(d::EINVAL_);
+        return true;
+      }
       *out = Sys::ok(0);
       return true;
     }

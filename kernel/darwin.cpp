@@ -126,6 +126,32 @@ int set_guest_mode(const char* host_path, int fd, uint32_t mode, bool follow) {
 }
 
 constexpr const char* kOwnerAttr = "user.idroid.owner";
+constexpr const char* kFlagsAttr = "user.idroid.flags";
+
+int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow) {
+  struct ::stat st;
+  int r = fd >= 0 ? fstat(fd, &st) : (follow ? stat(host_path, &st) : lstat(host_path, &st));
+  if (r != 0) return err(errno);
+  if (flags == 0) {
+    if (fd >= 0) fremovexattr(fd, kFlagsAttr);
+    else if (follow) removexattr(host_path, kFlagsAttr);
+    else lremovexattr(host_path, kFlagsAttr);
+    return 0;
+  }
+  r = fd >= 0 ? fsetxattr(fd, kFlagsAttr, &flags, 4, 0)
+              : (follow ? setxattr(host_path, kFlagsAttr, &flags, 4, 0)
+                        : lsetxattr(host_path, kFlagsAttr, &flags, 4, 0));
+  if (r != 0 && errno != ENOTSUP && errno != EOPNOTSUPP) return err(errno);
+  return 0;
+}
+
+uint32_t get_guest_flags(const char* host_path, int fd, bool follow) {
+  uint32_t flags = 0;
+  ssize_t n = fd >= 0 ? fgetxattr(fd, kFlagsAttr, &flags, 4)
+                      : (follow ? getxattr(host_path, kFlagsAttr, &flags, 4)
+                                : lgetxattr(host_path, kFlagsAttr, &flags, 4));
+  return n == 4 ? flags : 0;
+}
 
 // Without a recorded owner: the mobile user's home is mobile's (501), the rest root's.
 uint32_t default_owner(const char* host_path, int fd) {

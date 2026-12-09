@@ -77,5 +77,8 @@ int set_guest_mode(const char* host_path, int fd, uint32_t mode, bool follow = t
 void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool follow = true);
 // Guest file owner (kept in an xattr; the host's is the App's). A new file is its creator's.
 void set_owner(const char* host_path, int fd, uint32_t uid, uint32_t gid, bool follow = true);
+// BSD file flags (chflags/fchflags, e.g. UF_DATAVAULT), persisted in user.idroid.flags.
+int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow = true);
+uint32_t get_guest_flags(const char* host_path, int fd, bool follow = true);
 
 }

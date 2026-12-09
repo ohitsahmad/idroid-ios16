@@ -10,6 +10,7 @@
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/uio.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -162,6 +163,7 @@ Sys do_stat(const char* host_path, bool follow, uint64_t out) {
   if (r != 0) return Sys::fail(d::err(errno));
   d::apply_guest_mode(st, host_path, -1, follow);
   d::stat_from_linux(st, gp<d::stat64_>(out));
+  gp<d::stat64_>(out)->flags = d::get_guest_flags(host_path, -1, follow);
   if (int32_t dev = volume_dev(host_path); dev >= 0) gp<d::stat64_>(out)->dev = dev;
   return Sys::ok();
 }
@@ -917,6 +919,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       d::apply_guest_mode(st, nullptr, static_cast<int>(a[0]));
       d::stat_from_linux(st, gp<d::stat64_>(a[1]));
+      gp<d::stat64_>(a[1])->flags = d::get_guest_flags(nullptr, static_cast<int>(a[0]));
       if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))
         if (int32_t dev = volume_dev(static_cast<int>(a[0])); dev >= 0) gp<d::stat64_>(a[1])->dev = dev;
       return Sys::ok();
@@ -1168,10 +1171,28 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       int r = rlimit_resource(a[0]);
       if (r < 0) return Sys::fail(d::EINVAL_);
       struct rlimit rl;
+      // Keep the host's RLIMIT_NOFILE intact: ikernel places internal descriptors (log,
+      // inert control sockets, fileports) at high numbers (>= 900, 2000+), and lowering
+      // the hard limit in an unprivileged process would permanently break them.
+      static std::atomic<uint64_t> g_nofile_cur{~0ull}, g_nofile_max{~0ull};
       if (n == B_setrlimit) {
         memcpy(&rl, gp<uint8_t>(a[1]), 16);
+        if (r == RLIMIT_NOFILE) {
+          g_nofile_cur.store(rl.rlim_cur, std::memory_order_relaxed);
+          g_nofile_max.store(rl.rlim_max, std::memory_order_relaxed);
+          return Sys::ok();
+        }
         setrlimit(r, &rl);  // best effort
         return Sys::ok();
+      }
+      if (r == RLIMIT_NOFILE) {
+        uint64_t cur = g_nofile_cur.load(std::memory_order_relaxed);
+        if (cur != ~0ull) {
+          rl.rlim_cur = cur;
+          rl.rlim_max = g_nofile_max.load(std::memory_order_relaxed);
+          memcpy(gp<uint8_t>(a[1]), &rl, 16);
+          return Sys::ok();
+        }
       }
       if (getrlimit(r, &rl) != 0) return Sys::fail(d::err(errno));
       memcpy(gp<uint8_t>(a[1]), &rl, 16);
@@ -1247,6 +1268,19 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         if (!vm::range_in_guest(args[0], 8)) return Sys::fail(d::EFAULT_);
         uint64_t result = !args[2] && proc::sandboxed(static_cast<int32_t>(args[1]));
         memcpy(gp<uint8_t>(args[0]), &result, 8);
+        return Sys::ok();
+      }
+      if (policy && strcmp(policy, "Sandbox") == 0 && call == 0x105) {
+        // rootless_set_storage_class: {int64_t fd, const char* storage_class}. Writes the
+        // com.apple.rootless extended attribute checked by rootless_check_datavault_flag.
+        uint64_t args[2];
+        if (!vm::range_in_guest(a[2], sizeof args)) return Sys::fail(d::EFAULT_);
+        memcpy(args, gp<uint8_t>(a[2]), sizeof args);
+        int fd = static_cast<int>(args[0]);
+        if (!args[1]) return Sys::fail(d::EINVAL_);
+        const char* sc = gstr(args[1]);
+        int r = fsetxattr(fd, "user.com.apple.rootless", sc, strlen(sc), 0);
+        if (r < 0 && errno != ENOTSUP && errno != EOPNOTSUPP) return Sys::fail(d::err(errno));
         return Sys::ok();
       }
       if (policy && strcmp(policy, "Sandbox") == 0) return Sys::ok();

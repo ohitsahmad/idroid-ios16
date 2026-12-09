@@ -121,8 +121,12 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
     case M_host_self_trap: return ipc::kHostName;
     case M_thread_self_trap: {
       ThreadHost* th = c.th;
-      if (th && !th->thread_port) th->thread_port = ipc::kobject_port(mig::Kobj::kThread, 0);
-      return th ? th->thread_port : 0;
+      if (!th) return 0;
+      // XNU's thread_self_trap copies out a new send right on every call; callers balance
+      // it with mach_port_deallocate(mach_task_self(), port).
+      if (!th->thread_port || ipc::port_mod_refs(th->thread_port, 0 /*MACH_PORT_RIGHT_SEND*/, 1) != 0)
+        th->thread_port = ipc::kobject_port(mig::Kobj::kThread, 0);
+      return th->thread_port;
     }
     case M_mach_reply_port: return ipc::port_allocate(1);
     case M_thread_get_special_reply_port: {

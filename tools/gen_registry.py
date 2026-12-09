@@ -262,6 +262,8 @@ def build(dt_path):
                 "children": services}
     root = {"name": "Root", "class": "IORegistryEntry", "chain": ["IORegistryEntry", "OSObject"], "planes": 3,
             "id": 0x100000100 - 1, "props": {"IOKitBuildVersion": ("str", "Darwin Kernel Version 27.2.0"),
+                                              "OSKernelCPUType": ("u32", 0x0100000C),
+                                              "OSKernelCPUSubtype": ("u32", 2),
                                               "IORegistryPlanes": ("dict", {
                                                   "IOService": ("str", "IOService"),
                                                   "IODeviceTree": ("str", "IODeviceTree")})},
@@ -297,6 +299,9 @@ class Ser:
             self.bytes_(x)
         elif kind == "num":
             self.word(NUMBER | e | 64)
+            self.out += struct.pack("<Q", x)
+        elif kind == "u32":
+            self.word(NUMBER | e | 32)
             self.out += struct.pack("<Q", x)
         elif kind == "bool":
             self.word(BOOL | e | (1 if x else 0))

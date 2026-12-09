@@ -333,15 +333,17 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     }
     case gen::MIG_mach_voucher_attr_command: {
       // (voucher) key, command, in_content[*], out_content size -> out_content[*].
-      // The bank attribute's BANK_PERSONA_ID (3): the voucher's persona.
+      // The bank attribute's BANK_PERSONA_ID (3) returns the voucher's persona;
+      // BANK_PERSONA_ADOPT_ANY (4) reports whether the caller may adopt arbitrary personas.
       if (kind != Kobj::kVoucher) break;
       uint32_t key = arg<uint32_t>(rq, 0), command = arg<uint32_t>(rq, 4), in_count = arg<uint32_t>(rq, 8);
       uint32_t out_cap = in_count <= 4096 ? arg<uint32_t>(rq, 12 + ((in_count + 3) & ~3u)) : 0;
-      if (key != 3 || command != 3 || out_cap < 4) {
+      if (key != 3 || (command != 3 && command != 4) || out_cap < 4) {
         n = r.simple(KERN_INVALID_ARGUMENT);
         return 0;
       }
-      uint32_t payload[2] = {4, static_cast<uint32_t>(rq.kobj_data)};
+      uint32_t val = command == 3 ? static_cast<uint32_t>(rq.kobj_data) : 1u;
+      uint32_t payload[2] = {4, val};
       n = r.simple(KERN_SUCCESS, payload, 8);
       return 0;
     }
@@ -616,6 +618,11 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       uint64_t ctx = 0;
       int kr = ipc::port_get_context(arg<uint32_t>(rq, 0), &ctx);
       n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, &ctx, 8);
+      return 0;
+    }
+    case gen::MIG_mach_port_set_context: {
+      // (name: u32, context: u64 at offset 4 after NDR)
+      n = r.simple(ipc::port_set_context(arg<uint32_t>(rq, 0), arg<uint64_t>(rq, 4)));
       return 0;
     }
     case gen::MIG_host_request_notification:  // calendar changes: never sent here

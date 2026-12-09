@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #include "darwin.h"
 #include "log.h"
@@ -33,6 +34,7 @@ struct Sig {
 };
 
 constexpr int kCache = 64;
+std::mutex g_sig_mu;
 Sig g_cache[kCache];
 int g_next;
 
@@ -138,6 +140,7 @@ int copy_token(const void* start, uint32_t length, uint64_t usize, uint64_t uadd
 // text of its first string when it is a string or a list of strings, "true" otherwise.
 bool entitlement(const char* guest_path, const char* key, char* out, size_t cap) {
   out[0] = 0;
+  std::lock_guard<std::mutex> lock(g_sig_mu);
   const Sig* s = sig_of(guest_path);
   if (!s->ents || s->ents_len <= 8) return false;
   char want[200];
@@ -188,11 +191,13 @@ Sys csops(Ctx&, const uint64_t* a) {
       return Sys::ok();
     }
     case 7: case 16: {  // ENTITLEMENTS_BLOB, DER_ENTITLEMENTS_BLOB
+      std::lock_guard<std::mutex> lock(g_sig_mu);
       const Sig* s = sig_of(gpath);
       int e = ops == 7 ? copy_token(s->ents, s->ents_len, usize, uaddr) : copy_token(s->der, s->der_len, usize, uaddr);
       return e ? Sys::fail(e) : Sys::ok();
     }
     case 11: case 14: {  // IDENTITY, TEAMID
+      std::lock_guard<std::mutex> lock(g_sig_mu);
       const Sig* s = sig_of(gpath);
       const char* id = ops == 11 ? s->ident : s->team;
       if (!id[0]) return Sys::fail(d::ENOENT_);
