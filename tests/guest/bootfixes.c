@@ -250,6 +250,162 @@ int main(void) {
     bad += !ok;
   }
 
+  // 12. P0-2 IPC regression: LIFO port reuse, single-lock port_construct/move_member,
+  //     out-of-lock OOL copyout+dealloc, and dead-name notifications (inline & >8 overflow).
+  {
+    int ok = 1;
+    // 12a. port_construct + port_move_member + LIFO reuse cycle.
+    mach_port_t pset = MACH_PORT_NULL;
+    if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_PORT_SET, &pset) != KERN_SUCCESS) ok = 0;
+    for (int i = 0; i < 200 && ok; ++i) {
+      mach_port_options_t opt = {.flags = MPO_INSERT_SEND_RIGHT};
+      mach_port_t p = MACH_PORT_NULL;
+      mach_port_context_t want = 0x55000000ULL + (uint64_t)i, got = 0;
+      if (mach_port_construct(mach_task_self(), &opt, want, &p) != KERN_SUCCESS ||
+          mach_port_get_context(mach_task_self(), p, &got) != KERN_SUCCESS || got != want ||
+          mach_port_move_member(mach_task_self(), p, pset) != KERN_SUCCESS ||
+          mach_port_move_member(mach_task_self(), p, MACH_PORT_NULL) != KERN_SUCCESS ||
+          mach_port_destruct(mach_task_self(), p, -1, want) != KERN_SUCCESS)
+        ok = 0;
+    }
+    if (pset != MACH_PORT_NULL) mach_port_mod_refs(mach_task_self(), pset, MACH_PORT_RIGHT_PORT_SET, -1);
+
+    // 12b. Out-of-lock OOL copyout + deferred sender dealloc.
+    if (ok) {
+      mach_port_t q = MACH_PORT_NULL;
+      mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &q);
+      mach_port_insert_right(mach_task_self(), q, q, MACH_MSG_TYPE_MAKE_SEND);
+      const size_t ool_sz = 128 * 1024;
+      vm_address_t src = 0;
+      if (vm_allocate(mach_task_self(), &src, ool_sz, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+        ok = 0;
+      } else {
+        memset((void*)src, 0xA5, ool_sz);
+        ((uint8_t*)src)[0] = 0x11;
+        ((uint8_t*)src)[ool_sz - 1] = 0xEE;
+        struct {
+          mach_msg_header_t h;
+          mach_msg_body_t b;
+          mach_msg_ool_descriptor_t ool;
+        } sm = {};
+        sm.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0) | MACH_MSGH_BITS_COMPLEX;
+        sm.h.msgh_size = sizeof sm;
+        sm.h.msgh_remote_port = q;
+        sm.h.msgh_id = 0x4242;
+        sm.b.msgh_descriptor_count = 1;
+        sm.ool.address = (void*)src;
+        sm.ool.size = (mach_msg_size_t)ool_sz;
+        sm.ool.deallocate = TRUE;
+        sm.ool.copy = MACH_MSG_VIRTUAL_COPY;
+        sm.ool.type = MACH_MSG_OOL_DESCRIPTOR;
+        struct {
+          mach_msg_header_t h;
+          mach_msg_body_t b;
+          mach_msg_ool_descriptor_t ool;
+          mach_msg_trailer_t tr;
+        } rm = {};
+        if (mach_msg(&sm.h, MACH_SEND_MSG, sizeof sm, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL) != KERN_SUCCESS ||
+            mach_msg(&rm.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof rm, q, 1000, MACH_PORT_NULL) != KERN_SUCCESS ||
+            rm.ool.size != ool_sz || !rm.ool.address ||
+            ((uint8_t*)rm.ool.address)[0] != 0x11 || ((uint8_t*)rm.ool.address)[ool_sz / 2] != 0xA5 ||
+            ((uint8_t*)rm.ool.address)[ool_sz - 1] != 0xEE) {
+          ok = 0;
+        }
+        if (rm.ool.address) vm_deallocate(mach_task_self(), (vm_address_t)rm.ool.address, rm.ool.size);
+      }
+      mach_port_destruct(mach_task_self(), q, -1, 0);
+    }
+
+    // 12c. Dead-name notifications across 10 tasks (exercises ref_tasks inline AND >8 overflow).
+    if (ok) {
+      mach_port_t target = MACH_PORT_NULL;
+      mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &target);
+      mach_port_insert_right(mach_task_self(), target, target, MACH_MSG_TYPE_MAKE_SEND);
+      // Pass target via task special port (TASK_BOOTSTRAP_PORT = 4) inherited across fork.
+      mach_port_t old_boot = MACH_PORT_NULL;
+      task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &old_boot);
+      task_set_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, target);
+      int ready_pipe[2] = {-1, -1};
+      pipe(ready_pipe);
+      enum { kKids = 10 };
+      pid_t kids[kKids] = {};
+      for (int i = 0; i < kKids; ++i) {
+        kids[i] = fork();
+        if (kids[i] == 0) {
+          close(ready_pipe[0]);
+          mach_port_t tp = MACH_PORT_NULL, np = MACH_PORT_NULL, prev = MACH_PORT_NULL;
+          task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &tp);
+          mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &np);
+          kern_return_t kr = mach_port_request_notification(mach_task_self(), tp, MACH_NOTIFY_DEAD_NAME, 0, np,
+                                                            MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev);
+          char b = (kr == KERN_SUCCESS) ? '1' : '0';
+          write(ready_pipe[1], &b, 1);
+          close(ready_pipe[1]);
+          struct { mach_msg_header_t h; uint8_t body[64]; } dn = {};
+          kern_return_t rkr = mach_msg(&dn.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof dn, np, 5000, MACH_PORT_NULL);
+          _exit(rkr == KERN_SUCCESS && dn.h.msgh_id == MACH_NOTIFY_DEAD_NAME ? 0 : 2);
+        }
+      }
+      close(ready_pipe[1]);
+      int armed = 0;
+      for (int i = 0; i < kKids; ++i) {
+        char b = 0;
+        if (read(ready_pipe[0], &b, 1) == 1 && b == '1') ++armed;
+      }
+      close(ready_pipe[0]);
+      task_set_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, old_boot);
+      if (old_boot != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), old_boot);
+      mach_port_destruct(mach_task_self(), target, -1, 0);
+      int got_dn = 0;
+      for (int i = 0; i < kKids; ++i) {
+        int st = 0;
+        if (waitpid(kids[i], &st, 0) == kids[i] && WIFEXITED(st) && WEXITSTATUS(st) == 0) ++got_dn;
+      }
+      if (armed != kKids || got_dn != kKids) ok = 0;
+      // 12d: Stale send-once right must NOT hit a newly allocated port (no immediate LIFO ABA).
+      {
+        mach_port_t pa = MACH_PORT_NULL, pb = MACH_PORT_NULL, carrier = MACH_PORT_NULL;
+        if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &pa) != KERN_SUCCESS ||
+            mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &carrier) != KERN_SUCCESS) {
+          ok = 0;
+        } else {
+          // Send a message carrying MAKE_SEND_ONCE for pa, then receive it to get a separate send-once name.
+          mach_msg_header_t sm = {
+            .msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MAKE_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE),
+            .msgh_size = sizeof(mach_msg_header_t),
+            .msgh_remote_port = carrier,
+            .msgh_local_port = pa,
+            .msgh_id = 0x501,
+          };
+          struct { mach_msg_header_t h; mach_msg_trailer_t t; } rm = {};
+          if (mach_msg(&sm, MACH_SEND_MSG, sizeof(sm), 0, MACH_PORT_NULL, 0, MACH_PORT_NULL) != KERN_SUCCESS ||
+              mach_msg(&rm.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(rm), carrier, 1000, MACH_PORT_NULL) != KERN_SUCCESS) {
+            ok = 0;
+          } else {
+            mach_port_t so_name = rm.h.msgh_remote_port;
+            // Destroy pa, immediately allocate pb, then deallocate stale send-once right.
+            mach_port_destruct(mach_task_self(), pa, 0, 0);
+            if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &pb) != KERN_SUCCESS) {
+              ok = 0;
+            } else {
+              mach_port_deallocate(mach_task_self(), so_name);
+              struct { mach_msg_header_t h; mach_msg_trailer_t t; } chk = {};
+              kern_return_t r = mach_msg(&chk.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(chk),
+                                         pb, 0, MACH_PORT_NULL);
+              if (r != MACH_RCV_TIMED_OUT) ok = 0;  // pb must NOT receive bogus MACH_NOTIFY_SEND_ONCE!
+              mach_port_destruct(mach_task_self(), pb, 0, 0);
+            }
+          }
+          mach_port_destruct(mach_task_self(), carrier, 0, 0);
+        }
+      }
+      printf("ipc p0-2 (reuse+ool+deadname %d/%d+so-aba): %s\n", got_dn, kKids, ok ? "ok" : "FAIL");
+    } else {
+      printf("ipc p0-2: FAIL\n");
+    }
+    bad += !ok;
+  }
+
   printf(bad ? "FAILED\n" : "done\n");
   return bad ? 1 : 0;
 }

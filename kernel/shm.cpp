@@ -54,7 +54,7 @@ namespace {
 constexpr uint32_t kWaiters = FUTEX_WAITERS, kTid = FUTEX_TID_MASK;
 // How long a locker sleeps before it looks whether the owner still exists.
 constexpr long kOwnerCheckNs = 100 * 1000 * 1000;
-constexpr uint64_t kLookUs = 40;  // how long a locker looks again before it sleeps
+constexpr uint64_t kLookUs = 4;  // brief spin for short critical sections without starving preempted holders
 
 inline uint64_t ticks() {
   uint64_t t;
@@ -96,15 +96,18 @@ void Lock::lock() {
       continue;
     }
     if (!looked) {
-      // Held for microseconds as a rule, and a sleep with its wake-up costs a hundred of
-      // them or more: look again for a short while first.
+      // Short spin for uncontended-microsecond critical sections; sleep quickly if the
+      // holder is preempted or doing heavier work.
       looked = true;
+      static const uint64_t kLimit = [] {
+        uint64_t l = tick_rate() * kLookUs / 1000000;
+        return l ? l : 1;
+      }();
       uint64_t t0 = ticks();
-      const uint64_t limit = tick_rate() * kLookUs / 1000000;
       do {
-        asm volatile("isb");
+        asm volatile("yield");
         v = s_.load(std::memory_order_relaxed);
-      } while ((v & kTid) != 0 && ticks() - t0 < limit);
+      } while ((v & kTid) != 0 && ticks() - t0 < kLimit);
       continue;
     }
     if (!(v & kWaiters)) {
@@ -130,9 +133,13 @@ void Lock::unlock() {
   if (v & kWaiters) syscall(SYS_futex, &s_, FUTEX_WAKE, 1, nullptr, nullptr, 0);
 }
 
+void futex_wake_all(std::atomic<uint32_t>* w) {
+  syscall(SYS_futex, w, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+}
+
 void wake_all(std::atomic<uint32_t>* w) {
   w->fetch_add(1, std::memory_order_release);
-  syscall(SYS_futex, w, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+  futex_wake_all(w);
 }
 
 bool wait(std::atomic<uint32_t>* w, uint32_t expect, int64_t timeout_ns) {
