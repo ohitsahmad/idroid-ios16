@@ -291,6 +291,98 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         link.touch(finger, phase, Math.max(0f, Math.min(1f, x)), Math.max(0f, Math.min(1f, y)));
     }
 
+    // ---- Android's back ----
+    //
+    // iOS has no back key: its back is the swipe in from the left edge (a navigation stack
+    // pops, Safari goes back a page). Android's back gesture from the left edge becomes that
+    // swipe as it happens (MainActivity passes on the system's progress), so the page follows
+    // the finger. A back with no gesture to follow (the button) does nothing.
+
+    /** A finger slot held by the back swipe, not by a pointer. */
+    private static final int SYNTHETIC = -2;
+    /** Where a committed back's finger leaves the glass, at least: past iOS's halfway. */
+    private static final float BACK_COMMIT_X = 0.6f;
+    private static final int BACK_END_STEPS = 4;
+    private static final long BACK_END_STEP_MS = 12;
+    private int backFinger = -1;       // main thread: the slot of the swipe under way
+    private boolean backEnding;        // main thread: it is moving to its end
+    private float backX, backY;        // where it is on the panel, 0..1
+
+    /**
+     * A back gesture begins from the left or the right edge, the finger at (touchX, touchY)
+     * on this view. False if there is no iOS on the panel to take it.
+     */
+    boolean backStart(float touchX, float touchY) {
+        if (!showsIos()) return false;
+        if (backFinger >= 0) return true;  // the last one is still ending
+        int f = fingerOf(SYNTHETIC, true);
+        if (f < 0) return true;  // every finger down
+        backFinger = f;
+        backEnding = false;
+        backX = 0f;
+        backY = panelY(touchY);
+        link.touch(f, PanelLink.DOWN, 0f, backY);  // at the rim: iOS sees a finger come in over the edge
+        backMove(touchX, touchY);
+        return true;
+    }
+
+    /** The finger moved: as far from the panel's left edge as it is from the edge it came in at. */
+    void backMove(float touchX, float touchY) {
+        if (!backHeld() || backEnding) return;
+        float x;
+        synchronized (lock) {
+            x = (touchX - screen.left) / screen.width();
+        }
+        backX = Math.max(0f, Math.min(1f, x));
+        backY = panelY(touchY);
+        link.touch(backFinger, PanelLink.MOVE, backX, backY);
+    }
+
+    /**
+     * The gesture ends: committed, the finger flicks on past halfway (whatever Android
+     * decided, iOS decides again from where the finger leaves and how fast); cancelled, it
+     * goes back to the edge, and the page with it.
+     */
+    void backEnd(boolean commit) {
+        if (!backHeld() || backEnding) return;
+        backEnding = true;
+        final int f = backFinger;
+        final float from = backX, to = commit ? Math.max(backX, BACK_COMMIT_X) : 0f;
+        for (int s = 1; s <= BACK_END_STEPS; ++s) {
+            final int step = s;
+            postDelayed(() -> {
+                if (backFinger != f || !backHeld()) return;
+                backX = from + (to - from) * step / BACK_END_STEPS;
+                link.touch(f, PanelLink.MOVE, backX, backY);
+                if (step == BACK_END_STEPS) {
+                    link.touch(f, PanelLink.UP, backX, backY);
+                    pointerOfFinger[f] = -1;
+                    backFinger = -1;
+                }
+            }, s * BACK_END_STEP_MS);
+        }
+    }
+
+    /** iOS is on the panel, to take a back gesture. */
+    boolean showsIos() {
+        if (link == null || !panelOn || waking) return false;
+        synchronized (lock) {
+            return connected && splashStart == 0;
+        }
+    }
+
+    /** The back swipe holds its slot still (a lost link frees every slot). */
+    private boolean backHeld() {
+        if (backFinger >= 0 && pointerOfFinger[backFinger] != SYNTHETIC) backFinger = -1;
+        return backFinger >= 0;
+    }
+
+    private float panelY(float py) {
+        synchronized (lock) {
+            return Math.max(0f, Math.min(1f, (py - screen.top) / screen.height()));
+        }
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         if (link == null) return false;

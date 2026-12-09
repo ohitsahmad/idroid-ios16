@@ -6,6 +6,9 @@ import android.view.KeyEvent;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.window.BackEvent;
+import android.window.OnBackAnimationCallback;
+import android.window.OnBackInvokedDispatcher;
 
 /**
  * The iPhone that runs on this device: boots it (Kernel) and shows its screen, on the whole
@@ -32,10 +35,70 @@ public final class MainActivity extends Activity {
         link = new PanelLink(panel);
         panel.setLink(link);
         setContentView(panel);
+        if (android.os.Build.VERSION.SDK_INT >= 34) followBackGestures();
+        else if (android.os.Build.VERSION.SDK_INT >= 33) takeBack();
+    }
+
+    /** A back with no gesture to follow: nothing on iOS; with no iOS on the panel, out of the app. */
+    private void backWithoutGesture() {
+        if (!panel.showsIos()) moveTaskToBack(true);
+    }
+
+    /**
+     * Android's back gesture from the left edge is iOS's, as it happens: the system tells how
+     * the finger moves from the moment it takes the gesture, and the panel's finger moves with
+     * it (PanelView.backStart). One from the right edge (iOS has none there) and a back with
+     * no gesture (the button, which gets onBackInvoked alone) are backWithoutGesture: nothing,
+     * or with no iOS on the panel, out of the app.
+     */
+    @android.annotation.TargetApi(34)
+    private void followBackGestures() {
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                new OnBackAnimationCallback() {
+                    private boolean following;  // a gesture under way, which iOS takes
+
+                    @Override
+                    public void onBackStarted(BackEvent e) {
+                        // iOS has no back from the right edge: that one ends in backWithoutGesture.
+                        following = e.getSwipeEdge() != BackEvent.EDGE_RIGHT && panel.backStart(e.getTouchX(), e.getTouchY());
+                    }
+
+                    @Override
+                    public void onBackProgressed(BackEvent e) {
+                        if (following) panel.backMove(e.getTouchX(), e.getTouchY());
+                    }
+
+                    @Override
+                    public void onBackCancelled() {
+                        if (following) panel.backEnd(false);
+                        following = false;
+                    }
+
+                    @Override
+                    public void onBackInvoked() {
+                        boolean wasFollowing = following;
+                        following = false;
+                        if (wasFollowing) panel.backEnd(true);
+                        else backWithoutGesture();
+                    }
+                });
+    }
+
+    /** Android 13: back is a callback, with nothing of the gesture before its end. */
+    @android.annotation.TargetApi(33)
+    private void takeBack() {
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                this::backWithoutGesture);
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        // Before Android 13 back is a key (from 13 on, onCreate's callback has it), with nothing
+        // of the gesture before its end.
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled()) backWithoutGesture();
+            return true;
+        }
         int usage;
         switch (e.getKeyCode()) {
             case KeyEvent.KEYCODE_VOLUME_UP: usage = PanelLink.USAGE_VOLUME_UP; break;
