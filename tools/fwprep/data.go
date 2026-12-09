@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/blacktop/go-plist"
@@ -84,7 +85,86 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 			return err
 		}
 	}
+	if err := stageSystemApps(root); err != nil {
+		return err
+	}
+	if err := markMigrated(root, v); err != nil {
+		return err
+	}
 	return disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"))
+}
+
+// stageSystemApps moves removable system apps out of /private/var/staged_system_apps into
+// /Applications so LaunchServices registers them in place on first boot instead of
+// SystemAppMigrator copying ~1 GB through installd.
+func stageSystemApps(root string) error {
+	staged := filepath.Join(root, "private/var/staged_system_apps")
+	entries, err := os.ReadDir(staged)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	apps := filepath.Join(root, "Applications")
+	if err := os.MkdirAll(apps, 0o755); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".app") {
+			continue
+		}
+		src := filepath.Join(staged, e.Name())
+		dst := filepath.Join(apps, e.Name())
+		if _, err := os.Lstat(dst); err == nil {
+			if err := os.RemoveAll(dst); err != nil {
+				return err
+			}
+		}
+		if err := os.Rename(src, dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// markMigrated records the current firmware build as already migrated when no migration
+// record exists yet. On a fresh install there is no prior user data to migrate; skipping
+// DataMigrator avoids both SystemAppMigrator (the apps are already in /Applications) and
+// SpringBoard.migrator's upfront snapshot rendering, while lsd builds its database and
+// containermanagerd creates app containers on demand.
+func markMigrated(root, v string) error {
+	path := filepath.Join(v, "mobile/Library/Preferences/com.apple.migration.plist")
+	if _, err := os.Lstat(path); err == nil {
+		return nil
+	}
+	sysVer := filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")
+	b, err := os.ReadFile(sysVer)
+	if err != nil {
+		return fmt.Errorf("read SystemVersion.plist: %w", err)
+	}
+	var sv struct {
+		ProductBuildVersion string `plist:"ProductBuildVersion"`
+	}
+	if _, err := plist.Unmarshal(b, &sv); err != nil {
+		return fmt.Errorf("parse SystemVersion.plist: %w", err)
+	}
+	if sv.ProductBuildVersion == "" {
+		return fmt.Errorf("SystemVersion.plist: missing ProductBuildVersion")
+	}
+	build := sv.ProductBuildVersion
+	return writePlist(path, map[string]any{
+		"DMLastMigrationResults": map[string]any{
+			"buildVersion": build,
+			"success":      true,
+		},
+		"DMUserDataDisposition": map[string]any{
+			"EraseIsRapidReturnToService": false,
+			"SyntheticDidUpgrade":         false,
+			"buildVersion":                build,
+		},
+		"LastSystemVersion": build,
+	})
 }
 
 // makeDisk makes the disk. IOKit publishes the phone's storage (disk0, its APFS container
