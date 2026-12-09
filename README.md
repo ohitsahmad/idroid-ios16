@@ -293,7 +293,8 @@ iOS and iPhone are trademarks of Apple Inc.; Android is a trademark of Google LL
 
 This repository contains no firmware and no code of Apple's. `kernel/gen/` holds names
 of system calls and MIG routines taken from the tables in Apple's open-source XNU;
-`gpu/bundle/compat/` declares a few calls and records as those sources give them.
+`gpu/bundle/compat/` declares a few calls and records as those sources give them, and
+names one class of the firmware's IOGPU framework, for the link.
 
 `gpu/patches/` holds changes to reims-vgpu and metal2vulkan, which are their authors'
 under the GNU GPL (version 2 or later) or LGPL (version 3 or later); the patches carry
