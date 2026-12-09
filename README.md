@@ -48,22 +48,9 @@ from Apple's servers onto the device. Website: [idroid.run](https://idroid.run/)
 
 ## Getting started
 
-There is no prebuilt app yet. Build it:
-
-```sh
-scripts/build.sh            # ikernel                -> build/android/ikernel
-scripts/build-audio.sh      # the speaker's driver   -> build/guest-audio
-scripts/build-installer.sh  # the IPA installer      -> build/guest-installer
-scripts/build-apk.sh        # the Android app        -> build/apk/idroid.apk
-```
-
-`build-apk.sh` also builds `tools/fwprep` for Android (with Go) and packs what is built of
-the rest; without a part it says what the app will lack. With `scripts/gpu-sources.sh` and
-`scripts/build-gpu.sh` run before, the app draws with the GPU
-([Hardware rendering](#hardware-rendering)).
-
-Install `build/apk/idroid.apk` and open it. Until the device is set up, the app opens a
-first-run guide (`SetupActivity`) that:
+Download the latest `iDroid-*.apk` from [Releases](https://github.com/tiann/iDroid/releases)
+(built with hardware rendering), install it and open it. Until the device is set up, the
+app opens a first-run guide (`SetupActivity`) that:
 
 1. checks the processor, kernel, memory and free storage, and probes the GPU;
 2. has the user lift Android's limit on an app's child processes ("phantom processes": 32
@@ -83,6 +70,22 @@ a minute and end at the Home Screen: there is no lock screen (the Android device
 own), the screen stays on, and the side button does not lock. iOS keeps running while the
 app is in the background; force-stopping the app ends it.
 
+### Building
+
+To build the app yourself:
+
+```sh
+scripts/build.sh            # ikernel                -> build/android/ikernel
+scripts/build-audio.sh      # the speaker's driver   -> build/guest-audio
+scripts/build-installer.sh  # the IPA installer      -> build/guest-installer
+scripts/build-apk.sh        # the Android app        -> build/apk/idroid.apk
+```
+
+`build-apk.sh` also builds `tools/fwprep` for Android (with Go) and packs what is built of
+the rest; without a part it says what the app will lack. With `scripts/gpu-sources.sh` and
+`scripts/build-gpu.sh` run before, the app draws with the GPU
+([Hardware rendering](#hardware-rendering)).
+
 ### From a computer
 
 `scripts/demo.sh` installs the app over adb and opens it; `scripts/demo.sh stop` stops
@@ -91,8 +94,8 @@ the app: the System volume is copied from `/data/local/tmp/idroid/root` (the app
 debuggable, so `run-as` can write its data directory) and a new Data volume is made from
 `work/rootfs/private/var`. Every run writes the IOKit registry from
 `work/fw/dt/d27ap.dtree` and brings the Data volume's preparation (`fwprep data`) up to
-date. It also lifts
-the child-process limit with `device_config`; that setting is the device's and stays.
+date. It also lifts the child-process limit with `device_config`; that setting is the
+device's and stays.
 `demo.sh` leaves `files/setup-by-script` beside the root, and the app then boots without
 the guide; `files/setup-ignore-space` lets the guide go on without the free storage it
 asks for.
