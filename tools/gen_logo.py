@@ -195,17 +195,21 @@ FRAME, FRAME_CORNER, REST_Y, ACTION_Y = 400, 44, 38, 102
 # The story (BootAnimation.java), in seconds, and then, for the loop: it waits, goes dark
 # and starts again.
 ROBOT_IN = 0.5
-APPLE_IN, APPLE_THERE = 0.65, 1.1
-LOOK = 1.15
+APPLE_IN, CATCH = 0.65, 1.05   # the apple drops into the left hand, raised from RAISE to RAISED
+RAISE, RAISED = 0.5, 0.95
+WIND, FLICK = 1.72, 1.87       # the hand dips, then flicks the apple up at HOP
+LOOK = 0.8
 OPEN, OPENED = 1.5, 1.9
 HOP, SWALLOWED = 1.95, 2.5
 SHUT, SHUT_END = 2.5, 2.7
 SHOW, SHOWN = 3.1, 3.7
 INTRO = 4.3
-BLINKS = (0.9, 3.95)
+BLINKS = (1.3, 3.95)
 BLINK_EVERY, BREATH = 4.2, 2.8
 LID_OPEN, ARMS_UP = 62, 26
-WAIT_X, WAIT_Y, OVER_X, OVER_Y = -128, -178, -50, -330
+HOLD, THROWN = 135, 160        # the left arm's turn holding the apple, and at the throw
+ARM_LENGTH, ON_HAND = 60, (10, -53)  # shoulder to the hand's middle; the apple's origin from it
+DROP_Y, OVER_X, OVER_Y = -330, -50, -330
 PAN, PANNED = 2.75, 3.6
 DARK, CYCLE = 8.4, 9.0
 RATE = 120  # samples a second; a value is written where a straight line between its neighbours would miss it
@@ -236,21 +240,40 @@ def mix(a, b, u):
     return a + (b - a) * u
 
 
-def wait_y(t):
-    return WAIT_Y + 5 * math.sin(2 * math.pi * (t - APPLE_IN) / 1.7)
+def left_arm(t):
+    """The left arm's turn, clockwise (outward and up): it raises the hand, catches, dips and throws."""
+    if t < WIND:
+        dt = t - CATCH
+        catch = -14 * math.exp(-6 * dt) * math.sin(14 * dt) if 0 <= dt < 0.6 else 0.0
+        return HOLD * back_out(seg(t, RAISE, RAISED)) + catch
+    if t < FLICK:
+        return HOLD - 12 * smooth(seg(t, WIND, FLICK))
+    if t < HOP:
+        return mix(HOLD - 12, THROWN, smooth(seg(t, FLICK, HOP)))
+    return THROWN * (1 - smooth(seg(t, HOP, SHUT_END)))
+
+
+def in_hand(t):
+    a = math.radians(left_arm(t))
+    return (-ARM_X - ARM_LENGTH * math.sin(a) + ON_HAND[0], BODY_TOP + ARM / 2 + ARM_LENGTH * math.cos(a) + ON_HAND[1])
 
 
 def approach(t):
     """The apple before it is inside: (x, y), turn, scale."""
     t = min(max(t, APPLE_IN), SWALLOWED)
-    x, y, turn = WAIT_X, wait_y(t), 0.0
-    if t >= HOP:
+    turn = 0.0
+    if t < CATCH:
+        (x, y_land) = in_hand(CATCH)
+        y = mix(DROP_Y, y_land, seg(t, APPLE_IN, CATCH) ** 2)
+    elif t < HOP:
+        x, y = in_hand(t)
+    else:
         u = seg(t, HOP, SWALLOWED)
-        v, y0 = 1 - u, wait_y(HOP)
-        x = v * v * WAIT_X + 2 * u * v * OVER_X + u * u * BELLY_X
+        v, (x0, y0) = 1 - u, in_hand(HOP)
+        x = v * v * x0 + 2 * u * v * OVER_X + u * u * BELLY_X
         y = v * v * y0 + 2 * u * v * OVER_Y + u * u * BELLY_Y
         turn = -24 * math.sin(math.pi * u)
-    return (x, y), turn, mix(0.8, 1, cubic_out(seg(t, APPLE_IN, APPLE_THERE))) * APPLE_SCALE
+    return (x, y), turn, APPLE_SCALE
 
 
 def lid(t):
@@ -281,7 +304,7 @@ def belly_opacity(t):
 TRACKS = {  # what moves: its value at a time (a number or a tuple) and how far off a written value may be
     "fade": (lambda t: 1 - smooth(seg(t, DARK, CYCLE - 0.1)), 0.004),
     "pan": (lambda t: (0, mix(ACTION_Y, REST_Y, smooth(seg(t, PAN, PANNED)))), 0.15),
-    "approach-opacity": (lambda t: smooth(seg(t, APPLE_IN, APPLE_THERE)) if APPLE_IN <= t < SWALLOWED else 0.0, 0.004),
+    "approach-opacity": (lambda t: smooth(seg(t, APPLE_IN, APPLE_IN + 0.2)) if APPLE_IN <= t < SWALLOWED else 0.0, 0.004),
     "approach-at": (lambda t: approach(t)[0], 0.15),
     "approach-turn": (lambda t: approach(t)[1], 0.15),
     "approach-scale": (lambda t: approach(t)[2], 0.002),
@@ -290,7 +313,8 @@ TRACKS = {  # what moves: its value at a time (a number or a tuple) and how far 
     "lid": (lid, 0.15),
     "look": (lambda t: tuple(k * smooth(seg(t, LOOK, LOOK + 0.2)) * (1 - smooth(seg(t, HOP + 0.2, SWALLOWED))) for k in (-4, -3)), 0.05),
     "eyes": (lambda t: (1, eyes_open(t)), 0.01),
-    "arms": (lambda t: ARMS_UP * back_out(seg(t, OPEN, OPENED)) * (1 - smooth(seg(t, SHUT, SHUT_END + 0.25))), 0.15),
+    "left-arm": (left_arm, 0.15),
+    "right-arm": (lambda t: ARMS_UP * back_out(seg(t, OPEN, OPENED)) * (1 - smooth(seg(t, SHUT, SHUT_END + 0.25))), 0.15),
     "belly-scale": (lambda t: mix(0.7, 1, back_out(seg(t, SHOW, SHOWN))) * APPLE_SCALE, 0.002),
     "belly-opacity": (belly_opacity, 0.004),
 }
@@ -369,8 +393,9 @@ def boot_svg():
     """The animation. Where SMIL does not run what is left is the logo: the attributes are those of the end."""
     def arm_svg(side):
         pivot = (side * ARM_X, BODY_TOP + ARM / 2)
-        return f'<path fill="{GREEN}" d="{arm(side)}">{animate("arms", kind="rotate", wrap=lambda v: (-side * v[0],) + pivot)}</path>'
-    return svg("iDroid boot animation: an Android robot swallows an apple", f"""<g>{animate("fade", "opacity")}
+        track = "left-arm" if side < 0 else "right-arm"
+        return f'<path fill="{GREEN}" d="{arm(side)}">{animate(track, kind="rotate", wrap=lambda v: (-side * v[0],) + pivot)}</path>'
+    return svg("iDroid boot animation: an Android robot catches an apple and swallows it", f"""<g>{animate("fade", "opacity")}
 <g transform="translate(0 {REST_Y})">{animate("pan", kind="translate")}
 <g opacity="0">{animate("approach-opacity", "opacity")}
 <g>{animate("approach-at", kind="translate")}<g>{animate("approach-turn", kind="rotate")}<g>{animate("approach-scale", kind="scale")}

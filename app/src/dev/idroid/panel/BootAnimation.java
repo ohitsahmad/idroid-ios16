@@ -6,9 +6,9 @@ import android.graphics.Path;
 
 /**
  * What the panel shows while iOS is not there yet, and what this project is: iOS inside
- * Android. An Android robot stands there; a white apple turns up beside it; the robot
- * tips its head open like a lid, the apple hops in, the lid shuts, and the apple shows
- * on the robot's belly, where it stays (the app's icon is this picture, tools/gen_logo.py).
+ * Android. An Android robot stands there and holds up a hand; a white apple drops into
+ * it; the robot tips its head open like a lid and throws the apple in, the lid shuts,
+ * and the apple shows on the robot's belly, where it stays (the app's icon is this picture, tools/gen_logo.py).
  *
  * The robot is Google's, without its legs (the Android robot is reproduced or modified
  * from work created and shared by Google and used according to terms described in the
@@ -27,13 +27,15 @@ final class BootAnimation {
 
     // The story, in seconds.
     private static final float ROBOT_IN = 0.5f;                       // the robot has faded in
-    private static final float APPLE_IN = 0.65f, APPLE_THERE = 1.1f;  // an apple turns up
-    private static final float LOOK = 1.15f;                          // the robot sees it
+    private static final float RAISE = 0.5f, RAISED = 0.95f;          // it holds up its left hand
+    private static final float APPLE_IN = 0.65f, CATCH = 1.05f;       // an apple drops into it
+    private static final float LOOK = 0.8f;                           // the robot sees it
     private static final float OPEN = 1.5f, OPENED = 1.9f;            // tips its head open
-    private static final float HOP = 1.95f, SWALLOWED = 2.5f;         // the apple hops in
+    private static final float WIND = 1.72f, FLICK = 1.87f;           // the hand dips, then flicks
+    private static final float HOP = 1.95f, SWALLOWED = 2.5f;         // the apple flies in
     private static final float SHUT = 2.5f, SHUT_END = 2.7f;          // the lid drops
     private static final float SHOW = 3.1f, SHOWN = 3.7f;             // the apple shows on the belly
-    private static final float[] BLINKS = {0.9f, 3.95f};
+    private static final float[] BLINKS = {1.3f, 3.95f};
     private static final float BLINK_EVERY = 4.2f, BREATH = 2.8f;     // while it waits
 
     // The robot: a body, flat on top and round below, an arm on either side of it, and
@@ -41,14 +43,17 @@ final class BootAnimation {
     // at its right corner.
     private static final float HALF = 84, BODY_TOP = -44, CORNER = 34, HEAD_Y = -52;
     private static final float ARM_X = 104, ARM = 24, ARM_BOTTOM = 40, ARMS_UP = 26;  // degrees, when the lid is
+    // The left arm's turn holding the apple and at the throw (degrees, outwards and up),
+    // from the shoulder to the hand's middle, and where the apple's origin is from there.
+    private static final float HOLD = 135, THROWN = 160, ARM_LENGTH = 60, ON_HAND_X = 10, ON_HAND_Y = -53;
     private static final float EYE_X = 37, EYE_Y = -90, EYE = 8.8f;
     private static final float ANTENNA_X = 40, ANTENNA_Y = -119, ANTENNA_TIP_X = 56.4f, ANTENNA_TIP_Y = -149.9f;
     private static final float ANTENNA_WIDTH = 8.4f;
     private static final float LID_OPEN = 62;                         // degrees
-    // The apple is drawn 200 wide around its own origin and shown at this scale: where it
-    // waits (it bobs there), the point its hop bends towards, and its place on the belly.
+    // The apple is drawn 200 wide around its own origin and shown at this scale: the height
+    // it drops from, the point its flight bends towards, and its place on the belly.
     private static final float APPLE_SCALE = 0.47f;
-    private static final float WAIT_X = -128, WAIT_Y = -178, OVER_X = -50, OVER_Y = -330, BELLY_X = 0, BELLY_Y = 22;
+    private static final float DROP_Y = -330, OVER_X = -50, OVER_Y = -330, BELLY_X = 0, BELLY_Y = 22;
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -105,11 +110,12 @@ final class BootAnimation {
         fill.setColor(GREEN);
         fill.setAlpha(green);
         c.drawPath(body, fill);
-        // Its arms go up with the lid and come down as it shuts.
+        // The left arm catches and throws; the right one goes up with the lid and comes
+        // down as it shuts.
         float up = ARMS_UP * backOut(seg(t, OPEN, OPENED)) * (1 - smooth(seg(t, SHUT, SHUT_END + 0.25f)));
         for (int side = -1; side <= 1; side += 2) {
             c.save();
-            c.rotate(-side * up, side * ARM_X, BODY_TOP + ARM / 2);
+            c.rotate(side < 0 ? leftArm(t) : -up, side * ARM_X, BODY_TOP + ARM / 2);
             c.drawRoundRect(side * ARM_X - ARM / 2, BODY_TOP, side * ARM_X + ARM / 2, ARM_BOTTOM, ARM / 2, ARM / 2, fill);
             c.restore();
         }
@@ -121,20 +127,43 @@ final class BootAnimation {
         c.restore();
     }
 
-    /** The apple before it is inside: it fades in up and to the left, bobs there, then hops in along a curve. */
+    /** The apple before it is inside: it drops into the raised hand, sits there, then flies in along a curve. */
     private void drawApproach(Canvas c, float t) {
-        float x = WAIT_X, y = waitY(t), turn = 0;
-        if (t >= HOP) {
-            float u = seg(t, HOP, SWALLOWED), v = 1 - u, y0 = waitY(HOP);
-            x = v * v * WAIT_X + 2 * u * v * OVER_X + u * u * BELLY_X;
+        float x, y, turn = 0;
+        if (t < CATCH) {
+            x = handX(CATCH);
+            y = lerp(DROP_Y, handY(CATCH), seg(t, APPLE_IN, CATCH) * seg(t, APPLE_IN, CATCH));
+        } else if (t < HOP) {
+            x = handX(t);
+            y = handY(t);
+        } else {
+            float u = seg(t, HOP, SWALLOWED), v = 1 - u, x0 = handX(HOP), y0 = handY(HOP);
+            x = v * v * x0 + 2 * u * v * OVER_X + u * u * BELLY_X;
             y = v * v * y0 + 2 * u * v * OVER_Y + u * u * BELLY_Y;
             turn = -24 * sin(TAU / 2 * u);
         }
-        drawApple(c, x, y, lerp(0.8f, 1, cubicOut(seg(t, APPLE_IN, APPLE_THERE))), turn, smooth(seg(t, APPLE_IN, APPLE_THERE)));
+        drawApple(c, x, y, 1, turn, smooth(seg(t, APPLE_IN, APPLE_IN + 0.2f)));
     }
 
-    private static float waitY(float t) {
-        return WAIT_Y + 5 * sin(TAU * (t - APPLE_IN) / 1.7f);
+    /** The left arm's turn, clockwise (outwards and up): it raises the hand, catches, dips and throws. */
+    private static float leftArm(float t) {
+        if (t < WIND) {
+            float dt = t - CATCH;
+            float knock = dt >= 0 && dt < 0.6f ? -14 * (float) Math.exp(-6 * dt) * sin(14 * dt) : 0;
+            return HOLD * backOut(seg(t, RAISE, RAISED)) + knock;
+        }
+        if (t < FLICK) return HOLD - 12 * smooth(seg(t, WIND, FLICK));
+        if (t < HOP) return lerp(HOLD - 12, THROWN, smooth(seg(t, FLICK, HOP)));
+        return THROWN * (1 - smooth(seg(t, HOP, SHUT_END)));
+    }
+
+    /** Where the apple's origin is while it sits on the left hand. */
+    private static float handX(float t) {
+        return -ARM_X - ARM_LENGTH * sin(leftArm(t) * TAU / 360) + ON_HAND_X;
+    }
+
+    private static float handY(float t) {
+        return BODY_TOP + ARM / 2 + ARM_LENGTH * cos(leftArm(t) * TAU / 360) + ON_HAND_Y;
     }
 
     private void drawApple(Canvas c, float x, float y, float scale, float turn, float opacity) {
