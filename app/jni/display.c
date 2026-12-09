@@ -50,6 +50,8 @@ static ANativeWindow* g_window;
 static struct Layer* g_layer;
 static int g_left, g_top, g_width, g_height;  // the panel's rectangle on the surface
 static int g_shown = 1;                       // the panel is on
+static float g_alpha = 0;                     // how much the layer shows (Java's boot animation is under it)
+static int64_t g_frames;                      // frames the host has sent, all told
 static int g_client = -1;                     // the host's connection
 static uint32_t g_generation;                 // of g_client
 static int g_on_screen;                       // a frame of this client's is the layer's buffer
@@ -111,6 +113,14 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   free(shown);
 }
 
+// Shows or hides the layer, and how much (g_lock held, g_layer there).
+static void set_shown(ASurfaceTransaction* t) {
+  int visible = g_shown && g_on_screen && g_alpha > 0;
+  ASurfaceTransaction_setVisibility(t, g_layer->control,
+                                    visible ? ASURFACE_TRANSACTION_VISIBILITY_SHOW : ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+  if (visible) ASurfaceTransaction_setBufferAlpha(t, g_layer->control, g_alpha);
+}
+
 // Places the layer and shows or hides it (g_lock held). With a buffer, a frame of it.
 static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int fence, uint32_t seq) {
   if (!g_layer) {
@@ -137,9 +147,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     g_on_screen_seq = seq;
     g_frame_width = width, g_frame_height = height;
   }
-  ASurfaceTransaction_setVisibility(t, g_layer->control,
-                                    g_shown && g_on_screen ? ASURFACE_TRANSACTION_VISIBILITY_SHOW
-                                                           : ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+  set_shown(t);
   ASurfaceTransaction_setZOrder(t, g_layer->control, 1);
   set_rate(t);
   ASurfaceTransaction_apply(t);
@@ -204,6 +212,7 @@ static void serve(int fd) {
       for (int i = 0; i < kBuffers; ++i)
         if (g_buffers[i].buffer && g_buffers[i].id == id) b = &g_buffers[i];
       if (b) {
+        ++g_frames;
         apply(b->buffer, b->width, b->height, fence, p.c);
       } else {
         if (fence >= 0) close(fence);
@@ -312,11 +321,38 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setPanel(JNIEnv* env, j
       ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
       ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, ANATIVEWINDOW_TRANSFORM_IDENTITY);
     }
-    ASurfaceTransaction_setVisibility(t, g_layer->control,
-                                      g_shown && g_on_screen ? ASURFACE_TRANSACTION_VISIBILITY_SHOW
-                                                             : ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+    set_shown(t);
     ASurfaceTransaction_apply(t);
     ASurfaceTransaction_delete(t);
   }
   pthread_mutex_unlock(&g_lock);
+}
+
+// How much the layer shows, from 0 (hidden) to 1: the panel fades in over the boot animation.
+JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setAlpha(JNIEnv* env, jclass cls, jfloat alpha) {
+  (void)env;
+  (void)cls;
+  if (alpha < 0) alpha = 0;
+  if (alpha > 1) alpha = 1;
+  pthread_mutex_lock(&g_lock);
+  if (alpha != g_alpha) {
+    g_alpha = alpha;
+    if (g_layer) {
+      ASurfaceTransaction* t = ASurfaceTransaction_create();
+      set_shown(t);
+      ASurfaceTransaction_apply(t);
+      ASurfaceTransaction_delete(t);
+    }
+  }
+  pthread_mutex_unlock(&g_lock);
+}
+
+// How many frames the host has sent: the panel tells from them when iOS's screen moves.
+JNIEXPORT jlong JNICALL Java_dev_idroid_panel_DisplayLink_frameCount(JNIEnv* env, jclass cls) {
+  (void)env;
+  (void)cls;
+  pthread_mutex_lock(&g_lock);
+  int64_t n = g_frames;
+  pthread_mutex_unlock(&g_lock);
+  return n;
 }

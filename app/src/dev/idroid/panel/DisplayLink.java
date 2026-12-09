@@ -31,6 +31,16 @@ final class DisplayLink {
         if (LOADED) setPanel(left, top, width, height, on);
     }
 
+    /** How much the layer shows, from 0 (hidden: what is under it shows) to 1. */
+    static void alpha(float alpha) {
+        if (LOADED) setAlpha(alpha);
+    }
+
+    /** How many frames the layer has been given, all told (0 where there is no layer). */
+    static long frames() {
+        return LOADED ? frameCount() : 0;
+    }
+
     /** How many pictures a second the layer gets at most: what it asks the screen to refresh at. */
     static void frameRate(float hz) {
         if (LOADED) setFrameRate(hz);
@@ -39,6 +49,10 @@ final class DisplayLink {
     private static native void setSurface(Surface surface);
 
     private static native void setFrameRate(float hz);
+
+    private static native void setAlpha(float alpha);
+
+    private static native long frameCount();
 
     private static native void setPanel(int left, int top, int width, int height, boolean on);
 

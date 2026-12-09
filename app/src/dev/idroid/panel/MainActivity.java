@@ -19,6 +19,7 @@ public final class MainActivity extends Activity {
     private PanelLink link;
     private AudioLink sound;
     private PanelView panel;
+    private HomeReady homeReady;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -39,6 +40,7 @@ public final class MainActivity extends Activity {
         panel = new PanelView(this);
         link = new PanelLink(panel);
         panel.setLink(link);
+        homeReady = new HomeReady(this, panel);
         setContentView(panel);
         if (android.os.Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (android.os.Build.VERSION.SDK_INT >= 33) takeBack();
@@ -140,6 +142,7 @@ public final class MainActivity extends Activity {
         new Thread(() -> {  // (it looks for a running system over the network first)
             boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
             Kernel.State state = Kernel.boot(app);
+            homeReady.start();  // after the boot: a new one has removed what the last said
             if (state == Kernel.State.FAILED)
                 panel.setStatus(app.getString(R.string.status_failed), app.getString(R.string.status_failed_detail));
             else if (first)
@@ -156,6 +159,7 @@ public final class MainActivity extends Activity {
     protected void onStop() {
         sound.stop();
         link.stop();
+        homeReady.stop();
         link = new PanelLink(panel);
         panel.setLink(link);
         super.onStop();

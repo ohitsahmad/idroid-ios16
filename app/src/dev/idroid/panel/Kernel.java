@@ -40,6 +40,7 @@ final class Kernel {
         if (panelAnswers()) return State.RUNNING;
         killAll();  // what is left of a boot that no longer serves the panel
         File home = home(c);
+        HomeReady.forget(c);  // the new system says again when its Home Screen is up
         String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
         java.util.List<String> cmd = new java.util.ArrayList<>();
         cmd.add(ikernel);

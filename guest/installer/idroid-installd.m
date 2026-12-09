@@ -13,12 +13,17 @@
 // installed: it reports the bundles of its containers, ours too, and they are registered
 // as user apps. Apps encrypted by the App Store (FairPlay) are refused: nothing here can
 // decrypt them.
+//
+// It also tells the app when the Home Screen is up (SpringBoard has finished starting, its
+// Apple logo boot screen gone): it writes kHomeReady, which the app watches (HomeReady.java)
+// to end its boot animation. The app removes the file before it boots iOS.
 #import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
+#include <notify.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -41,6 +46,28 @@ extern SInt32 displayNotice(CFTimeInterval timeout, CFOptionFlags flags, CFURLRe
     __asm__("_CFUserNotificationDisplayNotice");
 
 static NSString* const kInbox = @"/private/var/mobile/Media/iDroidInbox";
+// (Not in /var/run, which the boot makes anew: the app watches the directory.)
+static const char kHomeReady[] = "/private/var/idroid/home-ready";
+
+// kHomeReady once SpringBoard says it has finished starting (written whole: the app sees it
+// appear by its name).
+static void watchHome(void) {
+  static int token;
+  notify_register_dispatch("com.apple.springboard.finishedstartup", &token,
+                           dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(int t) {
+    (void)t;
+    mkdir("/private/var/idroid", 0755);
+    char part[sizeof kHomeReady + 5];
+    snprintf(part, sizeof part, "%s.part", kHomeReady);
+    int fd = open(part, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    bool written = fd >= 0 && write(fd, "1\n", 2) == 2;
+    if (fd >= 0 && close(fd) != 0) written = false;
+    if (!written || rename(part, kHomeReady) != 0)
+      NSLog(@"%s: %s", kHomeReady, strerror(errno));
+    else
+      NSLog(@"the Home Screen is up");
+  });
+}
 
 // An alert on the iOS screen (it does not wait for the OK).
 static void alert(NSString* title, NSString* message) {
@@ -143,6 +170,7 @@ static void scan(void) {
 
 int main(void) {
   @autoreleasepool {
+    watchHome();  // first: SpringBoard may finish while the inbox is scanned
     dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager", RTLD_NOW);
     [NSFileManager.defaultManager createDirectoryAtPath:kInbox withIntermediateDirectories:YES attributes:nil error:nil];
     NSString* wake = [kInbox stringByAppendingPathComponent:@".wake"];

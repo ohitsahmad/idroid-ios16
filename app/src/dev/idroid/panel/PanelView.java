@@ -25,28 +25,43 @@ import java.nio.ByteBuffer;
  * over the rim of this screen is at the panel's edge (how iOS tells edge swipes such as
  * the one that goes Home). If iOS turns the panel off, a touch is the side button.
  *
- * While iOS is not there the panel shows the boot animation instead. It starts when the
- * link has been down for a moment (so not when the app comes back to a running system),
- * plays to its end even if iOS arrives sooner (a touch cuts it short) and then fades into
- * the picture.
+ * While iOS is not there the panel shows the boot animation instead. It starts when iOS
+ * has been missing for a moment (so not when the app comes back to a running system), plays
+ * its story once and holds its last picture, and stays until iOS's Home Screen is up, so
+ * iOS's own boot screen (the Apple logo) never shows; then the panel fades in over it. A touch
+ * then cuts the story short.
+ *
+ * When the Home Screen is up: iOS says it has finished starting (onReady), and the Apple logo
+ * still stands, still, for a second or so. Then iOS takes it away, moving: the frames that
+ * come after the word are that, and when they stop (or after a while, if the Home Screen
+ * keeps moving) the Home Screen is there.
  */
 final class PanelView extends SurfaceView implements SurfaceHolder.Callback, PanelLink.Listener {
     /** The panel's shape until the first frame says otherwise (iPhone14,7). */
     private static final float DEFAULT_ASPECT = 1170f / 2532f;
     private static final int MAX_FINGERS = 5;
     private static final long SPLASH_AFTER_MS = 300, SPLASH_FADE_MS = 500;
+    /** How wide the robot is, of the panel. */
+    private static final float SPLASH_WIDTH = 0.22f;
+    /** How long iOS may take to say it is ready, once there (the first boot of a Data volume takes minutes). */
+    private static final long READY_AT_LATEST_MS = 120_000;
     /**
-     * Off for now: moving, the animation redraws the panel sixty times a second, and
-     * drawing, composing (and mirroring) the screen takes the processors iOS is booting on.
-     * Until then the panel shows the animation's last picture, still, while iOS is not there.
+     * After iOS's word: frames that stop for QUIET_MS have taken the Apple logo away; ones that
+     * keep coming have after MOVING_MS; with none at all it is gone NO_FRAMES_MS after the word.
      */
-    private static final boolean ANIMATE = false;
+    private static final long QUIET_MS = 300, MOVING_MS = 1500, NO_FRAMES_MS = 3000;
 
     private final Object lock = new Object();
     private Bitmap frame;              // guarded by lock
     private boolean surfaceReady;      // guarded by lock
     private volatile boolean panelOn = true;
     private boolean connected;
+    private boolean ready;             // guarded by lock; iOS said its Home Screen is up
+    private long connectedAt;          // guarded by lock
+    // Guarded by lock: the frames after iOS's word, how many there were then, how many were last
+    // seen and when, and when the first after it came (0: none yet).
+    private long readyAt, framesAtReady, framesSeen, lastFrameAt, firstFrameAt;
+    private long linkFrames;           // guarded by lock: the ones the link brought
     private final RectF screen = new RectF();
     private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -56,7 +71,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private PanelLink link;
 
     private final BootAnimation animation = new BootAnimation();
-    private long downSince = SystemClock.uptimeMillis();  // guarded by lock; when the link was last seen down
+    private long downSince = SystemClock.uptimeMillis();  // guarded by lock; when iOS was last seen missing
     private long splashStart;          // guarded by lock; when the animation began, 0 while it is not shown
     private long splashFade;           // guarded by lock; when it began to fade into the picture, or 0
     private boolean ticking;           // main thread: a frame callback is pending
@@ -94,6 +109,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             surfaceReady = true;
             downSince = SystemClock.uptimeMillis();  // nobody saw how long it has been down
         }
+        placeLayer();  // the layer's alpha before its first frame: hidden while iOS is not up
         DisplayLink.surface(holder.getSurface());
         draw();
         keepMoving();
@@ -127,19 +143,23 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         placeLayer();
     }
 
-    /** Where the GPU's own pictures go, when the host sends those (DisplayLink). */
+    /** Where the GPU's own pictures go, when the host sends those (DisplayLink), and how much they show. */
     private void placeLayer() {
         int l, t, w, h;
+        float alpha;
         synchronized (lock) {
             l = Math.round(screen.left);
             t = Math.round(screen.top);
             w = Math.round(screen.width());
             h = Math.round(screen.height());
+            alpha = shown(SystemClock.uptimeMillis());
         }
+        DisplayLink.alpha(alpha);
         DisplayLink.panel(l, t, w, h, panelOn);
     }
 
     private void draw() {
+        float alpha;
         synchronized (lock) {
             if (!surfaceReady) return;
             Canvas c = getHolder().lockHardwareCanvas();
@@ -149,21 +169,28 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 c.save();
                 c.clipRect(screen);
                 long now = SystemClock.uptimeMillis();
-                float splash = splashOpacity(now);
-                if (frame != null && panelOn && connected && splash < 1) c.drawBitmap(frame, null, screen, bitmapPaint);
-                if (splash > 0) drawSplash(c, ANIMATE ? (now - splashStart) / 1000f : BootAnimation.INTRO + 1, splash);
+                float shown = iosShown(now);
+                // The frames the link brings are under the animation, which fades off them; the
+                // GPU's layer is over it and fades in instead (placeLayer), the animation whole under it.
+                if (frame != null && panelOn && shown > 0) c.drawBitmap(frame, null, screen, bitmapPaint);
+                if (splashStart != 0) drawSplash(c, splashTime(now), frame != null ? 1 - shown : 1);
                 c.restore();
             } finally {
                 getHolder().unlockCanvasAndPost(c);
             }
+            alpha = shown(SystemClock.uptimeMillis());
         }
+        DisplayLink.alpha(alpha);
     }
 
-    /** Keeps the picture moving for as long as the animation is, or may soon be, on it. */
+    /** Keeps the picture moving while the animation tells its story or fades, or may soon start. */
     private void keepMoving() {
         boolean moving;
         synchronized (lock) {
-            moving = ANIMATE && surfaceReady && (!connected || splashStart != 0);
+            long now = SystemClock.uptimeMillis();
+            boolean up = up(now);
+            moving = surfaceReady && (splashStart == 0 ? !up
+                    : splashFade != 0 || up || now - splashStart < (long) (BootAnimation.INTRO * 1000));
         }
         if (moving && !ticking) {
             ticking = true;
@@ -171,26 +198,56 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
-    /** How much of the animation shows at `now`, from 0 (none, the picture) to 1. Holds lock. */
-    private float splashOpacity(long now) {
-        if (!ANIMATE) return connected ? 0 : 1;
-        if (!connected) {
+    /** How far into its story the animation is at `now`, in seconds: it holds still at the end. Holds lock. */
+    private float splashTime(long now) {
+        return Math.min(BootAnimation.INTRO, (now - splashStart) / 1000f);
+    }
+
+    /**
+     * How much of iOS shows at `now`, from 0 (the animation alone) to 1 (iOS alone), and
+     * the animation's state moved on to then. Holds lock.
+     */
+    private float iosShown(long now) {
+        if (!up(now)) {
             splashFade = 0;
             if (splashStart == 0 && now - downSince >= SPLASH_AFTER_MS) splashStart = now;
         } else if (splashStart != 0) {
-            if (splashFade == 0 && frame != null && now - splashStart >= (long) (BootAnimation.INTRO * 1000))
+            if (splashFade == 0 && homeShown(now) && now - splashStart >= (long) (BootAnimation.INTRO * 1000))
                 splashFade = now;
             if (splashFade != 0 && now - splashFade >= SPLASH_FADE_MS) splashStart = splashFade = 0;
         }
-        if (splashStart == 0) return 0;
-        return splashFade == 0 ? 1 : 1 - (float) (now - splashFade) / SPLASH_FADE_MS;
+        return shown(now);
+    }
+
+    /** The Apple logo is gone from iOS's screen, the Home Screen there (class comment). Holds lock. */
+    private boolean homeShown(long now) {
+        if (!ready) return true;  // up without a word (READY_AT_LATEST_MS): no telling
+        long frames = DisplayLink.frames() + linkFrames;
+        if (frames != framesSeen) {
+            framesSeen = frames;
+            lastFrameAt = now;
+            if (firstFrameAt == 0 && frames != framesAtReady) firstFrameAt = now;
+        }
+        if (firstFrameAt == 0) return now - readyAt >= NO_FRAMES_MS;
+        return now - lastFrameAt >= QUIET_MS || now - firstFrameAt >= MOVING_MS;
+    }
+
+    /** iOS is there with its Home Screen (or should be by now). Holds lock. */
+    private boolean up(long now) {
+        return connected && (ready || now - connectedAt >= READY_AT_LATEST_MS);
+    }
+
+    /** iosShown without moving anything on. Holds lock. */
+    private float shown(long now) {
+        if (splashStart == 0) return up(now) ? 1 : 0;  // not yet started: black
+        return splashFade == 0 ? 0 : Math.min(1, (float) (now - splashFade) / SPLASH_FADE_MS);
     }
 
     /** The animation `t` seconds in, over the panel; under it, once its story is told, the status. */
     private void drawSplash(Canvas c, float t, float opacity) {
         int saved = opacity < 1 ? c.saveLayerAlpha(screen, (int) (255 * opacity)) : c.save();
         c.drawColor(Color.BLACK);
-        float unit = screen.width() * 0.44f / BootAnimation.WIDTH;
+        float unit = screen.width() * SPLASH_WIDTH / BootAnimation.WIDTH;
         float cy = screen.centerY() - (BootAnimation.TOP + BootAnimation.BOTTOM) / 2 * unit;
         animation.draw(c, screen.centerX(), cy, unit, t);
         float told = Math.max(0, Math.min(1, (t - BootAnimation.INTRO + 0.6f) / 0.6f));
@@ -216,6 +273,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 resized = true;
             }
             frame.copyPixelsFromBuffer(pixels);
+            ++linkFrames;
         }
         if (resized) layoutScreen(getWidth(), getHeight());
         draw();
@@ -261,12 +319,33 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     @Override
     public void onConnection(boolean isConnected) {
         synchronized (lock) {
+            long now = SystemClock.uptimeMillis();
+            boolean wasUp = up(now);
             connected = isConnected;
-            if (!isConnected) downSince = SystemClock.uptimeMillis();
+            connectedAt = now;
+            if (wasUp) downSince = now;
         }
+        if (isConnected) postDelayed(() -> { draw(); keepMoving(); }, READY_AT_LATEST_MS);
         if (!isConnected) java.util.Arrays.fill(pointerOfFinger, -1);
         draw();
-        if (!isConnected) post(this::keepMoving);
+        post(this::keepMoving);
+    }
+
+    /** Whether iOS's Home Screen is up, its boot screen gone (HomeReady). Any thread. */
+    void onReady(boolean isReady) {
+        synchronized (lock) {
+            long now = SystemClock.uptimeMillis();
+            boolean wasUp = up(now);
+            if (isReady && !ready) {
+                readyAt = now;
+                framesAtReady = framesSeen = DisplayLink.frames() + linkFrames;
+                firstFrameAt = 0;
+            }
+            ready = isReady;
+            if (wasUp && !up(now)) downSince = now;
+        }
+        draw();
+        post(this::keepMoving);
     }
 
     // ---- touches ----
@@ -398,9 +477,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (link == null) return false;
         int action = e.getActionMasked();
         synchronized (lock) {
-            if (splashStart != 0) {  // the animation covers the panel: iOS gets no touch it cannot show; one ends it
-                if (connected && frame != null && splashFade == 0 && action == MotionEvent.ACTION_DOWN)
-                    splashFade = SystemClock.uptimeMillis();
+            if (splashStart != 0) {  // the animation covers the panel: iOS gets no touch it cannot show
+                if (up(SystemClock.uptimeMillis()) && splashFade == 0 && action == MotionEvent.ACTION_DOWN) {
+                    splashFade = SystemClock.uptimeMillis();  // iOS is up: one cuts the story short
+                    post(this::keepMoving);
+                }
                 return true;
             }
         }
