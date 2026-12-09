@@ -12,6 +12,11 @@
 // Client to server, 20 bytes each:
 //   a touch change: u32 'IDTC', u32 finger, u32 phase (0 down, 1 move, 2 up), f32 x,
 //     f32 y (0..1 across the panel, origin top left);
+//   when the touch changes that follow happened: u32 'IDTM', u64 nanoseconds of the
+//     host's monotonic clock (CLOCK_MONOTONIC, which Android's input events are stamped
+//     with), u64 0. A screen gives a frame's samples all at once: without their times iOS
+//     sees them bunched, and a finger's speed is taken from the times. 0, and a client
+//     that never says: each happened when it arrived;
 //   a button change: u32 'IDKY', u32 HID usage page, u32 usage, u32 down, u32 0;
 //   which pictures it takes: u32 'IDNP', u32 1, then zeros: none that the GPU's host shows
 //     itself (the display link, kernel/display_link.h), which the app that shows those has
@@ -39,6 +44,7 @@ struct Input {
   enum Kind : uint32_t { kTouch, kKey } kind;
   uint32_t a, b;  // touch: finger, phase; key: usage page << 16 | usage, down
   float x, y;     // touch
+  uint64_t time_ns;  // touch: when, on the host's monotonic clock (0: now)
 };
 using InputSink = void (*)(const Input&);
 

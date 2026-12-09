@@ -27,6 +27,7 @@ constexpr uint32_t kFrameMagic = 0x42464449;  // 'IDFB'
 constexpr uint32_t kPowerMagic = 0x57504449;  // 'IDPW'
 constexpr uint32_t kTouchMagic = 0x43544449;  // 'IDTC'
 constexpr uint32_t kKeyMagic = 0x594b4449;    // 'IDKY'
+constexpr uint32_t kTimeMagic = 0x4d544449;   // 'IDTM'
 constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
 
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -63,6 +64,7 @@ void* touch_main(void* arg) {
   const int fd = client->fd;
   uint8_t pkt[20];
   size_t have = 0;
+  uint64_t at = 0;  // when the client's touches happened, as it last said
   while (true) {
     ssize_t r = recv(fd, pkt + have, sizeof pkt - have, 0);
     if (r < 0 && errno == EINTR) continue;
@@ -80,6 +82,10 @@ void* touch_main(void* arg) {
       in.b = w[1];
       memcpy(&in.x, &w[2], 4);
       memcpy(&in.y, &w[3], 4);
+      in.time_ns = at;
+    } else if (magic == kTimeMagic) {
+      memcpy(&at, &w[0], 8);
+      continue;
     } else if (magic == kKeyMagic) {
       in.kind = Input::kKey;
       in.a = w[0] << 16 | (w[1] & 0xffff);

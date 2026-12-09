@@ -1042,6 +1042,51 @@ uint64_t mach_time_now() {
   return t + off;
 }
 
+// The mach time of a moment of the host's monotonic clock, for an input event that says
+// when it happened (0, or a time that cannot be one: now). Never before the one given
+// last: an event queue's times do not go back. Lock held.
+uint64_t g_input_time = 0;
+uint64_t mach_time_of(uint64_t host_ns) {
+  uint64_t at = mach_time_now();
+  if (host_ns) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now_ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+    uint64_t rate;
+    asm volatile("mrs %0, cntfrq_el0" : "=r"(rate));
+    // An app that was held up hands on what it has late: a quarter of a second is believed.
+    if (host_ns <= now_ns && now_ns - host_ns < 250000000ull) at -= (now_ns - host_ns) * rate / 1000000000ull;
+  }
+  if (at < g_input_time) at = g_input_time;
+  g_input_time = at;
+  return at;
+}
+
+// --log frames: once a second while a finger moves, how its samples were spaced as they
+// arrived and as the times they carry say (the link's 'IDTM'): how many came within a
+// millisecond of the one before, and the longest gap. Lock held.
+void touches_note(uint64_t arrived, uint64_t stamped) {
+  static uint64_t since = 0, moves = 0, last[2], close[2], longest[2];
+  uint64_t rate;
+  asm volatile("mrs %0, cntfrq_el0" : "=r"(rate));
+  const uint64_t at[2] = {arrived, stamped};
+  if (moves && arrived - last[0] > rate / 4) moves = 0;  // another touch: its first sample has no gap
+  if (!moves) since = arrived, close[0] = close[1] = longest[0] = longest[1] = 0;
+  for (int k = 0; k < 2; ++k) {
+    const uint64_t gap = moves ? (at[k] - last[k]) * 1000000 / rate : 0;  // microseconds
+    if (moves && gap < 1000) ++close[k];
+    if (gap > longest[k]) longest[k] = gap;
+    last[k] = at[k];
+  }
+  ++moves;
+  if (arrived - since < rate) return;
+  logf("touches: %llu moves in %llu ms; as they arrived %llu within 1 ms of the one before, longest gap %.1f ms; "
+       "by their times %llu, %.1f ms",
+       (unsigned long long)moves, (unsigned long long)((arrived - since) * 1000 / rate), (unsigned long long)close[0],
+       longest[0] / 1000.0, (unsigned long long)close[1], longest[1] / 1000.0);
+  moves = 0;
+}
+
 // IOSharedDataQueue::enqueue. Lock held.
 void hid_enqueue(HidService& d, const void* data, uint32_t size) {
   if (!d.queue) return;
@@ -1106,7 +1151,7 @@ constexpr uint32_t kHidOptAbsolute = 1;
 
 // A touch becomes what a digitizer driver reports: a hand event (the collection) with one
 // finger event per contact.
-void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, float y) {
+void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, float y, uint64_t time_ns) {
   if (finger >= 5 || phase > 2) return;
   auto& f = g_fingers[finger];
   if ((phase == 0) == f.down) return;  // a second down, or a move or up with no contact
@@ -1131,7 +1176,9 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   } __attribute__((packed));
   Element q[6] = {};
   HidEventHeader head{};
-  head.timestamp = mach_time_now();
+  const uint64_t arrived = mach_time_now();
+  head.timestamp = mach_time_of(time_ns);
+  if (phase == 1 && log_on(Log::kFrames)) touches_note(arrived, head.timestamp);
   head.sender = g_nodes[d.node].id;
   head.options = kHidOptAbsolute | (any ? kOptRange | kOptTouch : 0);
   HidDigitizerEventData hand{};
@@ -1179,7 +1226,7 @@ void key_from_host(HidService& d, uint32_t usage_page, uint32_t usage, bool down
     HidEventHeader h;
     HidKeyboardEventData e;
   } __attribute__((packed)) q{};
-  q.h.timestamp = mach_time_now();
+  q.h.timestamp = mach_time_of(0);
   q.h.sender = g_nodes[d.node].id;
   q.h.options = kHidOptAbsolute;
   q.h.event_count = 1;
@@ -1196,7 +1243,7 @@ void key_from_host(HidService& d, uint32_t usage_page, uint32_t usage, bool down
 void input_from_host(const hostlink::Input& in) {
   std::lock_guard<std::mutex> hold(g_hid_lock);
   if (in.kind == hostlink::Input::kTouch) {
-    if (HidService* d = hid_service_for_page(kUsagePageDigitizer)) touch_from_host(*d, in.a, in.b, in.x, in.y);
+    if (HidService* d = hid_service_for_page(kUsagePageDigitizer)) touch_from_host(*d, in.a, in.b, in.x, in.y, in.time_ns);
   } else if (in.kind == hostlink::Input::kKey) {
     if (HidService* d = hid_service_for_page(kUsagePageConsumer)) key_from_host(*d, in.a >> 16, in.a & 0xffff, in.b != 0);
   }
