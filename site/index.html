@@ -64,6 +64,8 @@ nav .wrap { display: flex; align-items: center; gap: 28px; height: 60px; }
 nav .links { display: flex; gap: 22px; margin-left: auto; font-size: 15px; }
 nav .links a { color: var(--muted); }
 nav .links a:hover { color: var(--text); text-decoration: none; }
+.ghi { width: 16px; height: 16px; fill: currentColor; vertical-align: -2px; margin-right: 6px; }
+.btn .ghi { margin-right: 0; }
 .lang {
   border: 1px solid var(--line); background: transparent; color: var(--text);
   border-radius: 999px; padding: 4px 12px; font: inherit; font-size: 14px; cursor: pointer;
@@ -259,6 +261,7 @@ footer p { margin: 6px 0; max-width: 60em; }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="gh-mark" viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></symbol></svg>
 
 <nav>
   <div class="wrap">
@@ -269,6 +272,7 @@ footer p { margin: 6px 0; max-width: 60em; }
       <a href="#start"><span class="en">Get started</span><span class="zh">上手</span></a>
       <a href="#requirements"><span class="en">Requirements</span><span class="zh">设备要求</span></a>
       <a href="#faq">FAQ</a>
+      <a class="keep" href="https://github.com/tiann/iDroid"><svg class="ghi" viewBox="0 0 16 16" aria-hidden="true"><use href="#gh-mark"/></svg>GitHub</a>
     </div>
     <button class="lang" id="lang" type="button" aria-label="Switch language"><span class="en">中文</span><span class="zh">English</span></button>
   </div>
@@ -289,11 +293,13 @@ footer p { margin: 6px 0; max-width: 60em; }
       <div class="cta">
         <a class="btn primary" href="#highlights"><span class="en">Why iDroid</span><span class="zh">为什么选 iDroid</span> →</a>
         <a class="btn" href="#requirements"><span class="en">Will my phone run it?</span><span class="zh">我的手机能跑吗？</span></a>
+        <a class="btn" href="https://github.com/tiann/iDroid"><svg class="ghi" viewBox="0 0 16 16" aria-hidden="true"><use href="#gh-mark"/></svg><span class="en">Source on GitHub</span><span class="zh">GitHub 源码</span></a>
       </div>
       <div class="nots">
         <span class="en">No flashing</span><span class="zh">无需刷机</span>
         <span class="en">No root</span><span class="zh">无需 root</span>
         <span class="en">No emulation</span><span class="zh">没有模拟器</span>
+        <span class="en">Open source</span><span class="zh">开源</span>
       </div>
     </div>
     <div class="stage">
@@ -509,6 +515,10 @@ footer p { margin: 6px 0; max-width: 60em; }
         <p><span class="en">No. iDroid contains no Apple firmware and no Apple code. The app downloads the firmware from Apple's own servers on your behalf; getting it and complying with its license is up to you.</span><span class="zh">不包含。iDroid 里没有 Apple 的固件，也没有 Apple 的代码。固件由应用替你从 Apple 自己的服务器下载；获取固件并遵守其许可协议是你自己的责任。</span></p>
       </details>
       <details>
+        <summary><span class="en">Is iDroid open source?</span><span class="zh">iDroid 开源吗？</span></summary>
+        <p><span class="en">Yes. All of iDroid's code is <a href="https://github.com/tiann/iDroid">on GitHub</a>: <code>ikernel</code>, the Android app, the firmware's preparation and the GPU path. Read how it works, build it yourself, report a problem or send a fix.</span><span class="zh">开源。iDroid 的全部代码都在 <a href="https://github.com/tiann/iDroid">GitHub</a> 上：<code>ikernel</code>、Android 应用、固件准备和 GPU 部分。你可以读懂它怎么工作、自己编译、反馈问题或提交修复。</span></p>
+      </details>
+      <details>
         <summary><span class="en">Do I need to root my phone?</span><span class="zh">需要 root 手机吗？</span></summary>
         <p><span class="en">No. iDroid is an ordinary app and every iOS process runs inside its sandbox, with its permissions. You do need to lift Android's limit on child processes once, in Developer options (Android 13 and later) or with ADB (Android 12).</span><span class="zh">不需要。iDroid 是一个普通应用，每个 iOS 进程都在它的沙盒里、以它的权限运行。你只需要解除一次 Android 对子进程数量的限制：Android 13 及以上在开发者选项里设置，Android 12 用 ADB。</span></p>
       </details>
@@ -559,7 +569,7 @@ footer p { margin: 6px 0; max-width: 60em; }
   <div class="wrap">
     <div class="top">
       <a class="brand" href="#"><img src="idroid-logo.svg" alt="">iDroid</a>
-      <span><span class="en">Made by</span><span class="zh">作者</span> <a href="https://github.com/tiann">weishu</a></span>
+      <span><span class="en">Made by</span><span class="zh">作者</span> <a href="https://github.com/tiann">weishu</a> · <a href="https://github.com/tiann/iDroid"><svg class="ghi" viewBox="0 0 16 16" aria-hidden="true"><use href="#gh-mark"/></svg><span class="en">Source code</span><span class="zh">源代码</span></a></span>
     </div>
     <p><span class="en">iDroid is an independent project, not affiliated with or endorsed by Apple or Google. iOS and iPhone are trademarks of Apple Inc.; Android is a trademark of Google LLC.</span><span class="zh">iDroid 是独立项目，与 Apple 和 Google 没有关联，也未获其认可。iOS 和 iPhone 是 Apple Inc. 的商标；Android 是 Google LLC 的商标。</span></p>
     <p><span class="en">The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the</span><span class="zh">Android 机器人形象复制或修改自 Google 创作和分享的作品，依据</span> <a href="https://creativecommons.org/licenses/by/3.0/">Creative Commons 3.0 Attribution License</a><span class="en">. The apple is the project's own drawing.</span><span class="zh">中的条款使用。苹果图案为本项目自行绘制。</span></p>
