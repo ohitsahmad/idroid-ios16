@@ -128,11 +128,13 @@ where logs are within reach and any `ikernel` option can be given:
 
 | Option | |
 | --- | --- |
-| `--log trap,missing,load,vm,path,enter,caller` | what to trace: every trap, unimplemented calls, images, memory, paths, trap entries, callers' stacks |
+| `--log trap,missing,load,vm,path,enter,caller,frames` | what to trace: every trap, unimplemented calls, images, memory, paths, trap entries, callers' stacks; `frames`: once a second, the swaps the display showed and how long each waited |
 | `--only PROG,…` | trace only these programs |
 | `--guest-env K=V` | adds to the environment of the traced programs (`OS_ACTIVITY_DT_MODE=1` sends os_log to stderr) |
 | `--probe ADDR[:HITS[:REG:OFF]]`, `--poke ADDR=INSN` | log registers at a guest address; patch an instruction |
 | `--panel-port N` | the panel link's port (0: none) |
+| `--scratch DIR` | where this run keeps its own state (the shared arena), for a guest run beside a booted system on the same root |
+| `--gpu SOCKET`, `--gpu-not PROG`, `--gpu-record FILE` | hardware rendering: the GPU's host to carry Metal out ([gpu/README.md](gpu/README.md)); programs that get no GPU; answers from a device's record with no host |
 | `--refresh HZ` | the panel's refresh rate (60): how often Core Animation draws at most, and what the app asks this phone's screen for |
 
 Inside the app the same options go, one per line, into `files/ikernel.args`; a guest
@@ -149,7 +151,8 @@ adb forward tcp:27042 tcp:27042
 tools/panel.py swipe 0.5 0.995 0.5 0.3 shot home.png
 ```
 
-It serves one client at a time: send the app to the background first.
+It serves several clients at once, the app among them. A client started before
+backboardd is up (some twenty seconds into a boot) reaches nothing and hangs.
 
 **The audio link** is the speaker's way out, a second socket on the next port (27043).
 The driver in the phone's audio server (`guest/audio/idroid_audio.c`: an
@@ -159,6 +162,28 @@ routing knows the built-in speaker by) writes each cycle of mixed sound to
 16-bit stereo at 48 kHz, only while something plays. `tools/panel.py listen out.wav 10`
 records it on the development machine. Everything above the driver is the firmware's
 own: audio sessions, routes, volume, mixing.
+
+Things that cost time:
+
+- The device's `grep` is toybox's: `a\|b` matches nothing, without a word. `grep -E 'a|b'`
+  there (and `-a` on the logs), or pull the file and search it on the Mac.
+- `adb shell kill -30 PID` (the host pid of a guest process) writes every guest thread's
+  pc and frames to the log; `scripts/sym.sh` names the addresses. It stops the process for
+  seconds.
+- A guest's stderr and os_log reach the log only with `--log trap`, for the programs
+  `--only` names.
+- `scripts/run.sh` under the shell target ends the system booted there (they share the
+  directory's arena); a guest run beside a booted system needs `--scratch`, as
+  `scripts/test-gpu.sh` does it.
+- A boot that is slow is usually waiting for a daemon that hangs or keeps dying, not
+  working: look for what restarts, and for watchdogs at 10, 60, 240 and 300 seconds.
+- The first boot of a new Data volume takes minutes (the migration, 49 system apps); with
+  the app's window in front it takes three times as long on the emulator, where every
+  frame of the progress bar crosses the panel link.
+- This firmware's launchd takes its jobs from one cache, `/System/Library/xpc/launchd.plist`
+  alone: a plist dropped into a LaunchDaemons directory is ignored. A test that must be a
+  job is added to the cache for one boot (`scripts/test-audio.sh`).
+- dyld refuses unsigned code in the root; an ad hoc signature (`codesign -s -`) is enough.
 
 `scripts/prepare-data.sh` (run by `run.sh`, `boot.sh` and `demo.sh`) makes what a restore
 leaves on a device: directories of the Data volume, the persona manifest, a finished

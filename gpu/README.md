@@ -110,6 +110,60 @@ at night, and 60 Hz whenever the screen is not being touched through Android's i
 `HOST_FLAGS=--trace` a line per command buffer; `kill -USR1` of the host dumps its rings
 and queues to `host.log`.
 
+## Finding out what happens
+
+- `adb shell kill -USR1 $(adb shell cat /data/local/tmp/idroid-gpu/host.pid)`: the host's
+  rings, queues, each buffer's operations, the display's events and the surfaces, into
+  `host.log`. `-USR2`: every thread's frames; one at a time (sampled every 130 ms, it
+  ended the host once).
+- `adb shell kill -30 PID`: a guest process's threads, into `boot.log` (the top-level
+  README).
+- `HOST_ENV='REIMS_VGPU_LOG=warn,reims_vgpu::trip=debug'`: the library's own times for
+  each stage of a command buffer (it costs frame rate).
+- `ikernel --log frames`: besides the swaps, the calls made to the host a second, with
+  their time.
+- `tests/guest/metaltri.m` also builds and runs on a Mac against the Mac's Metal: what a
+  test expects is worth checking there before the transport is blamed.
+
+## Things to know
+
+- The frames go to the app's layer only while the app is in front; otherwise they fall
+  back to the panel link (copied). `adb install` moves the package, and with it the relay
+  the host starts: boot again after installing.
+- With frames on the display link, a panel link client's `shot` gets a picture only once
+  the screen stands still.
+- Some phones refuse `adb shell input` (no INJECT_EVENTS for the shell): drive iOS with
+  `scripts/panel.sh`, look at the screen with `adb exec-out screencap -p`.
+- Where a boot ends at a lock screen: `scripts/panel.sh wake sleep 1.5 swipe 0.5 0.995
+  0.5 0.35 0.2` unlocks.
+
+## What does not work yet
+
+- The app does not use it: the host is a process of adb's shell user, started by
+  `boot-gpu.sh`. In the app it has to run inside the app's sandbox, where the library
+  looks for its compile helper beside the executable (`app_process`), and nothing has
+  been tried.
+- `cameracaptured` gets no GPU, Core Animation's precompiled pipelines and compressed
+  images are off, SwiftUI's RenderBox draws on the CPU (`scripts/boot-gpu.sh` says why:
+  an Adreno shader compiler crash, and reads of the attachment being drawn into, which
+  metal2vulkan refuses without `VK_EXT_attachment_feedback_loop_layout`).
+- Video: a YCbCr `444f` plane texture samples a wrong green on Adreno, and render targets
+  of the `RGB84442P` plane format are refused.
+- In `gpu-host`: surface seeds and refills, dormant blocks and the copying form of the
+  surface block call are not offered.
+- The library's own tests on the Adreno 840: 2850 of 2871 passed when the port was made
+  (`gpu/tests/lib-tests.sh`).
+
+## The library on a Mac
+
+Not needed for the phone. The library and the bundle also build for the Mac itself
+(`cargo xtask dist`, and `make peer-test-build` in `guest/bundle`, whose `peer_tests`
+runs the bundle against the library in one process: the model `kernel/gpu.cpp` and
+`gpu-host` were written from is its `class Kext`). The library refuses MoltenVK there and
+wants Mesa's KosmicKrisp driver beside the executable (`libvulkan_kosmickrisp.dylib`,
+`libvulkan.1.dylib`), and its build wants `ld.lld` and `lld-link` on the path (the NDK
+has them).
+
 ## Licenses
 
 reims-vgpu and metal2vulkan are their authors', each under the GNU GPL version 2 or later
