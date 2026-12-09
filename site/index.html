@@ -13,6 +13,8 @@
 <meta property="og:title" content="iDroid — iOS, running natively on Android">
 <meta property="og:description" content="No flashing, keep your Android. Open the app and you are in iOS: native speed, up to 120 FPS.">
 <meta name="twitter:card" content="summary">
+<link rel="stylesheet" href="phone.css">
+<script src="phone.js" defer></script>
 <style>
 :root {
   --bg: #050605;
@@ -112,12 +114,9 @@ h1 em { font-style: normal; color: var(--green); }
 }
 .phone .screen::before {
   content: ""; position: absolute; top: 12px; left: 50%; translate: -50% 0;
-  width: 12px; height: 12px; border-radius: 50%; background: #111; box-shadow: inset 0 0 0 2px #1b1b1b;
+  width: 12px; height: 12px; border-radius: 50%; background: #111; box-shadow: inset 0 0 0 2px #1b1b1b; z-index: 20;
 }
-.phone .screen img { width: 92%; }
-.phone .caption {
-  position: absolute; bottom: -38px; left: 0; right: 0; text-align: center; font-size: 13px; color: var(--muted);
-}
+.phone .screen > img { width: 92%; }
 
 /* stats */
 .stats { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--bg2); }
@@ -241,7 +240,7 @@ footer p { margin: 6px 0; max-width: 60em; }
 /* responsive */
 @media (max-width: 960px) {
   .hero .wrap { grid-template-columns: 1fr; }
-  .phone { margin-top: 16px; margin-bottom: 40px; }
+  .stage { margin-top: 16px; }
   .stats .wrap { grid-template-columns: repeat(2, 1fr); }
   .stat:nth-child(3) { border-left: 0; padding-left: 0; }
   .stat:nth-child(n+3) { border-top: 1px solid var(--line); }
@@ -297,9 +296,15 @@ footer p { margin: 6px 0; max-width: 60em; }
         <span class="en">No emulation</span><span class="zh">没有模拟器</span>
       </div>
     </div>
-    <div class="phone" aria-hidden="true">
-      <div class="screen"><img src="idroid-boot.svg" alt=""></div>
-      <div class="caption"><span class="en">iDroid's own boot picture: iOS inside Android</span><span class="zh">iDroid 的开机画面：Android 把 iOS 装进肚子</span></div>
+    <div class="stage">
+      <div class="phone" role="group" aria-label="A demo of iOS inside iDroid">
+        <div class="screen"><img src="idroid-boot.svg" alt=""></div>
+      </div>
+      <p class="demo-note">
+        <span class="en">iDroid's boot animation, then iOS. Tap and swipe the phone, try its side buttons: it's a demo of what the app gives you.</span>
+        <span class="zh">先是 iDroid 的开机动画，然后是 iOS。点一点、滑一滑，按按侧边的按键：这是演示，真正的 iOS 在 App 里。</span>
+        <br><button class="replay" type="button" hidden><span class="en">↻ Replay boot</span><span class="zh">↻ 重新开机</span></button>
+      </p>
     </div>
   </div>
 </header>
