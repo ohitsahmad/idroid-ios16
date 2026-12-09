@@ -10,9 +10,10 @@ import (
 	"github.com/blacktop/go-plist"
 )
 
-// Bump whenever launchdDisabledLabels or launchdCoreKeepLabels changes so existing roots
-// automatically re-prune from launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v1\n"
+// Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
+// launchdCoreKeepLabels changes so existing roots automatically re-prune from
+// launchd.plist.orig on the next `fwprep data`.
+const launchdPruneVersion = "p1-2-v2\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -232,10 +233,35 @@ var launchdDisabledLabels = []string{
 	"com.apple.photoanalysisd",
 	"com.apple.videocodecd",
 
-	// Widgets / Spotlight / Accessibility Angel.
+	// Widgets / Spotlight / Accessibility / Background indexers.
 	"com.apple.chronod",
 	"com.apple.searchd",
 	"com.apple.AccessibilityUIServer",
+	"com.apple.accessibility.axassetsd",
+	"com.apple.corespotlightservice",
+	"com.apple.spotlight.IndexAgent",
+	"com.apple.siriappintentsd",
+	"com.apple.remoteappintentsd",
+	"com.apple.contacts.postersyncd",
+	"com.apple.contacts.donation-agent",
+	"com.apple.assetsd.nebulad",
+}
+
+// Non-default system wallpaper and StandBy (Ambient) Poster extensions removed from
+// launchd.plist's AppExtensions table so PosterBoard does not spawn a burst of unused
+// poster processes during boot. MercuryPosterExtension (active default wallpaper) and
+// LegacyPoster/LoadingPoster/NullPoster fallbacks are preserved.
+var launchdDisabledAppExtensions = []string{
+	"/System/Library/ExtensionKit/Extensions/AmbientPhotoFramePosterProvider.appex",
+	"/System/Library/ExtensionKit/Extensions/AvatarPosterExtension.appex",
+	"/System/Library/ExtensionKit/Extensions/ClockPosterExtension.appex",
+	"/System/Library/ExtensionKit/Extensions/CollectionsPoster.appex",
+	"/System/Library/ExtensionKit/Extensions/DynamicBackgroundPosterExtension.appex",
+	"/System/Library/ExtensionKit/Extensions/GradientBackgroundPosterExtension.appex",
+	"/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex",
+	"/System/Library/Frameworks/ContactsUI.framework/PlugIns/MonogramPosterExtension.appex",
+	"/System/Library/PrivateFrameworks/AmbientUI.framework/PlugIns/InfographPoster.appex",
+	"/System/Library/PrivateFrameworks/ClockPoster.framework/PlugIns/ClockPosterExtension.appex",
 }
 
 // Core system daemons whose launchd.plist definitions stay completely untouched (eager
@@ -346,31 +372,34 @@ func pruneLaunchdCache(root string) error {
 }
 
 func pruneLaunchdDoc(doc map[string]any) {
-	lds, ok := doc["LaunchDaemons"].(map[string]any)
-	if !ok {
-		return
+	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
+		disabled := make(map[string]bool, len(launchdDisabledLabels))
+		for _, l := range launchdDisabledLabels {
+			disabled[l] = true
+		}
+		for key, rawJob := range lds {
+			job, ok := rawJob.(map[string]any)
+			if !ok {
+				continue
+			}
+			label, _ := job["Label"].(string)
+			if launchdCoreKeepLabels[label] {
+				continue
+			}
+			if disabled[label] {
+				delete(lds, key)
+				continue
+			}
+			// Keep MachServices (and all other attributes) so user-facing daemons start on demand.
+			delete(job, "RunAtLoad")
+			delete(job, "KeepAlive")
+			delete(job, "LaunchEvents")
+		}
 	}
-	disabled := make(map[string]bool, len(launchdDisabledLabels))
-	for _, l := range launchdDisabledLabels {
-		disabled[l] = true
-	}
-	for key, rawJob := range lds {
-		job, ok := rawJob.(map[string]any)
-		if !ok {
-			continue
+	if appex, ok := doc["AppExtensions"].(map[string]any); ok {
+		for _, key := range launchdDisabledAppExtensions {
+			delete(appex, key)
 		}
-		label, _ := job["Label"].(string)
-		if launchdCoreKeepLabels[label] {
-			continue
-		}
-		if disabled[label] {
-			delete(lds, key)
-			continue
-		}
-		// Keep MachServices (and all other attributes) so user-facing daemons start on demand.
-		delete(job, "RunAtLoad")
-		delete(job, "KeepAlive")
-		delete(job, "LaunchEvents")
 	}
 }
 

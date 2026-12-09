@@ -17,11 +17,18 @@ func TestStageSystemApps(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(staged, "Calculator.app/Info.plist"), []byte("calc"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(staged, "EmojiPoster.app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(staged, ".DS_Store"), []byte("ignore"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Pre-existing non-colliding app in /Applications must remain untouched.
+	// Pre-existing non-colliding app in /Applications must remain untouched; pre-existing
+	// pruned poster proxy apps in /Applications must be moved aside into .pruned.
 	if err := os.MkdirAll(filepath.Join(root, "Applications/Preferences.app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "Applications/PridePosterApp.app"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -33,6 +40,14 @@ func TestStageSystemApps(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(staged, "Calculator.app")); !os.IsNotExist(err) {
 		t.Fatalf("staged Calculator.app still exists: %v", err)
+	}
+	for _, poster := range []string{"EmojiPoster.app", "PridePosterApp.app"} {
+		if _, err := os.Stat(filepath.Join(root, "Applications", poster)); !os.IsNotExist(err) {
+			t.Fatalf("poster proxy %s should not be in /Applications", poster)
+		}
+		if _, err := os.Stat(filepath.Join(staged, ".pruned", poster)); err != nil {
+			t.Fatalf("poster proxy %s missing from .pruned: %v", poster, err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(staged, ".DS_Store")); err != nil {
 		t.Fatalf("non-.app file should be left alone: %v", err)
@@ -126,6 +141,14 @@ func TestPruneLaunchdCache(t *testing.T) {
 		}
 	}
 
+	seenAx := make(map[string]bool, len(launchdDisabledAppExtensions))
+	for _, ax := range launchdDisabledAppExtensions {
+		if seenAx[ax] {
+			t.Fatalf("duplicate appex %q in launchdDisabledAppExtensions", ax)
+		}
+		seenAx[ax] = true
+	}
+
 	root := t.TempDir()
 	// Missing launchd.plist is a clean no-op.
 	if err := pruneLaunchdCache(root); err != nil {
@@ -138,7 +161,10 @@ func TestPruneLaunchdCache(t *testing.T) {
 	}
 	origDoc := map[string]any{
 		"VersionNumber": uint64(42),
-		"AppExtensions": map[string]any{"keep": true},
+		"AppExtensions": map[string]any{
+			"/System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex": map[string]any{"_executablePath": "mercury"},
+			"/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex":   map[string]any{"_executablePath": "photos"},
+		},
 		"LaunchDaemons": map[string]any{
 			"/System/Library/LaunchDaemons/com.apple.SpringBoard.plist": map[string]any{
 				"Label":        "com.apple.SpringBoard",
@@ -188,8 +214,15 @@ func TestPruneLaunchdCache(t *testing.T) {
 	if _, err := plist.Unmarshal(b, &got); err != nil {
 		t.Fatalf("unmarshal pruned: %v", err)
 	}
-	if _, ok := got["AppExtensions"].(map[string]any); !ok {
+	appex, ok := got["AppExtensions"].(map[string]any)
+	if !ok {
 		t.Fatalf("top-level AppExtensions lost: %#v", got["AppExtensions"])
+	}
+	if _, ok := appex["/System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex"]; !ok {
+		t.Fatalf("default MercuryPosterExtension was unexpectedly removed")
+	}
+	if _, ok := appex["/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex"]; ok {
+		t.Fatalf("disabled PhotosPosterProvider was not removed from AppExtensions")
 	}
 	lds := got["LaunchDaemons"].(map[string]any)
 

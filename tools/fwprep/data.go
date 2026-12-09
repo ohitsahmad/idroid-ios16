@@ -100,35 +100,65 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 	return disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"))
 }
 
+// Auto-removable optional wallpaper proxy apps (no Home Screen icons) that PosterBoard
+// wakes up during boot and itself tries to offload via DownloadablePosterManager. Moved
+// aside into /private/var/staged_system_apps/.pruned instead of living in /Applications.
+var prunedPosterApps = map[string]bool{
+	"AegirProxyApp.app":         true,
+	"EmojiPoster.app":           true,
+	"GradientPoster.app":        true,
+	"KaleidoscopePosterApp.app": true,
+	"PridePosterApp.app":        true,
+	"UnityPosterApp.app":        true,
+	"WeatherPosterApp.app":      true,
+}
+
+func moveReplace(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		if err := os.RemoveAll(dst); err != nil {
+			return err
+		}
+	}
+	return os.Rename(src, dst)
+}
+
 // stageSystemApps moves removable system apps out of /private/var/staged_system_apps into
 // /Applications so LaunchServices registers them in place on first boot instead of
-// SystemAppMigrator copying ~1 GB through installd.
+// SystemAppMigrator copying ~1 GB through installd. Auto-removable wallpaper proxy apps
+// in prunedPosterApps are moved aside into staged_system_apps/.pruned (including on
+// already-staged roots) so PosterBoard does not spawn a boot-time extension burst.
 func stageSystemApps(root string) error {
 	staged := filepath.Join(root, "private/var/staged_system_apps")
-	entries, err := os.ReadDir(staged)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
+	pruned := filepath.Join(staged, ".pruned")
 	apps := filepath.Join(root, "Applications")
-	if err := os.MkdirAll(apps, 0o755); err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".app") {
-			continue
-		}
-		src := filepath.Join(staged, e.Name())
-		dst := filepath.Join(apps, e.Name())
-		if _, err := os.Lstat(dst); err == nil {
-			if err := os.RemoveAll(dst); err != nil {
+
+	if entries, err := os.ReadDir(staged); err == nil {
+		for _, e := range entries {
+			if !strings.HasSuffix(e.Name(), ".app") {
+				continue
+			}
+			src := filepath.Join(staged, e.Name())
+			dstDir := apps
+			if prunedPosterApps[e.Name()] {
+				dstDir = pruned
+			}
+			if err := moveReplace(src, filepath.Join(dstDir, e.Name())); err != nil {
 				return err
 			}
 		}
-		if err := os.Rename(src, dst); err != nil {
-			return err
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	for name := range prunedPosterApps {
+		src := filepath.Join(apps, name)
+		if _, err := os.Lstat(src); err == nil {
+			if err := moveReplace(src, filepath.Join(pruned, name)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
