@@ -81,6 +81,14 @@ take under a minute and end at the Home Screen: there is no lock screen (the And
 device has its own), the screen stays on, and the side button does not lock.
 iOS keeps running while the app is in the background; force-stopping the app ends it.
 
+## Hardware rendering
+
+With `scripts/boot-gpu.sh` (the development boot, on a phone) iOS draws with the phone's
+GPU: its Metal goes through [reims-vgpu](https://github.com/steelbrain/reims-vgpu) to
+Vulkan, and the frames reach the screen without a copy, at the screen's refresh rate.
+The sources it is built from are fetched and patched by `scripts/gpu-sources.sh`; what
+the parts are, how to build, boot, test and measure is in [gpu/README.md](gpu/README.md).
+
 ## The app
 
 `app/` (package `dev.idroid.panel`, plain Java, built without Gradle) shows the panel on
@@ -176,12 +184,14 @@ with `IDROID_LOCKSCREEN=1` in the environment the phone keeps it.
 | `fw/` | firmware tools: `cache_apply.py` (prepares the shared cache), `isa_census.py` |
 | `tools/` | `gen_registry.py` (device tree to IOKit registry), `panel.py` (panel and audio link client), `gen_logo.py` |
 | `guest/audio/` | the speaker's driver, the one part that runs as iOS code (built with the iOS SDK, arm64e) |
+| `gpu/` | hardware rendering: the GPU's host process, patches to reims-vgpu and metal2vulkan, the Metal bundle's build, tests ([gpu/README.md](gpu/README.md)) |
 | `app/` | the Android app |
 | `scripts/` | build, run, boot, demo, tests; `device.sh` says where iOS lives on the device (`IDROID_TARGET=shell` or `app`) |
 | `tests/guest/` | test programs that run as iOS processes (built with the iOS SDK, arm64e) |
 | `tests/host/` | tests of `ikernel`'s own parts, run on the device |
 | `spikes/p0probe.c` | checks what a host allows (seccomp traps, PAuth keys, …) |
-| `work/` (ignored) | firmware, root file system, prepared cache, Apple's open sources |
+| `work/` (ignored) | firmware, root file system, prepared cache; under `work/src`, Apple's open sources (for reference; `kernel/gen/` was made from the tables of [xnu](https://github.com/apple-oss-distributions/xnu) at `xnu-12377.1.9`) and the reims-vgpu and metal2vulkan working copies |
+| `build/` (ignored) | everything built |
 
 ## Legal
 
@@ -189,7 +199,12 @@ iDroid is an independent project, not affiliated with or endorsed by Apple or Go
 iOS and iPhone are trademarks of Apple Inc.; Android is a trademark of Google LLC.
 
 This repository contains no firmware and no code of Apple's. `kernel/gen/` holds names
-of system calls and MIG routines taken from the tables in Apple's open-source XNU.
+of system calls and MIG routines taken from the tables in Apple's open-source XNU;
+`gpu/bundle/compat/` declares a few calls and records as those sources give them.
+
+`gpu/patches/` holds changes to reims-vgpu and metal2vulkan, which are their authors'
+under the GNU GPL (version 2 or later) or LGPL (version 3 or later); the patches carry
+those licenses.
 
 The Android robot in the app's icon and boot picture is reproduced or modified from work
 created and shared by Google and used according to terms described in the
