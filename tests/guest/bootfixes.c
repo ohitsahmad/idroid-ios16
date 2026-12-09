@@ -22,6 +22,8 @@
 #include <sys/attr.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
@@ -403,6 +405,39 @@ int main(void) {
     } else {
       printf("ipc p0-2: FAIL\n");
     }
+    bad += !ok;
+  }
+
+  // 13. IOPMrootDomain kPMRequestIdleSleepRevert (selector 17) returns 1 (awake)
+  //     and wake-time sysctls succeed so SWSystemActivityAssertion / BKBootUIPresenter activate.
+  {
+    io_service_t pm = IORegistryEntryFromPath(kIOMainPortDefault, "IOPower:/IOPowerConnection/IOPMrootDomain");
+    io_connect_t conn = IO_OBJECT_NULL;
+    kern_return_t kr_open = pm ? IOServiceOpen(pm, mach_task_self(), 0, &conn) : kIOReturnNotFound;
+    uint64_t reverted = 0;
+    uint32_t out_cnt = 1;
+    kern_return_t kr_call =
+        (kr_open == KERN_SUCCESS && conn)
+            ? IOConnectCallScalarMethod(conn, 17, NULL, 0, &reverted, &out_cnt)
+            : kIOReturnError;
+    if (conn) IOServiceClose(conn);
+    if (pm) IOObjectRelease(pm);
+
+    uint64_t wcont = 1, wabs = 1;
+    size_t sz1 = sizeof wcont, sz2 = sizeof wabs;
+    struct timeval wtv = {.tv_sec = 1, .tv_usec = 1};
+    size_t sz3 = sizeof wtv;
+    int r1 = sysctlbyname("machdep.wake_conttime", &wcont, &sz1, NULL, 0);
+    int r2 = sysctlbyname("machdep.wake_abstime", &wabs, &sz2, NULL, 0);
+    int r3 = sysctlbyname("kern.waketime", &wtv, &sz3, NULL, 0);
+
+    int ok = (pm != IO_OBJECT_NULL && kr_open == KERN_SUCCESS && kr_call == KERN_SUCCESS &&
+              out_cnt == 1 && reverted == 1 &&
+              r1 == 0 && sz1 == sizeof wcont && wcont == 0 &&
+              r2 == 0 && sz2 == sizeof wabs && wabs == 0 &&
+              r3 == 0 && sz3 == sizeof wtv && wtv.tv_sec == 0 && wtv.tv_usec == 0);
+    printf("iopm+waketime (rev=%llu r=%d/%d/%d): %s\n",
+           (unsigned long long)reverted, r1, r2, r3, ok ? "ok" : "FAIL");
     bad += !ok;
   }
 

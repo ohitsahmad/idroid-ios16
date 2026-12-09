@@ -1869,6 +1869,13 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         }
         inband_out = static_cast<uint32_t>(inband.size() - 8);
         obytes.assign(inband.begin() + 8, inband.end());
+      } else if (cls == "IOPMrootDomain" && selector == 17 && scalar_out >= 1) {
+        // kPMRequestIdleSleepRevert -> bool (1 = awake / revert succeeded).
+        // powerd calls this in IOPMAssertionDeclareSystemActivityWithProperties;
+        // returning 0 makes powerd report systemState=1 (sleeping), causing
+        // SWSystemActivityAssertion (BKBootUIPresenter, BacklightServices) to
+        // hang waiting for the next wake instead of activating immediately.
+        oscal[0] = 1;
       } else if (conforms(g_nodes[cn.node], "IOHIDEventService")) {
         // IOHIDEventServiceUserClient: 0 open(options), 1 close. Nothing here answers
         // copyEvent or takes element values.
