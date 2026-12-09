@@ -199,11 +199,27 @@ Sys do_mmap(const uint64_t* a) {
   if (anon) lflags |= MAP_ANONYMOUS;
   if (flags & d::MAP_NORESERVE_) lflags |= MAP_NORESERVE;
   memobj::on_unmap(addr, len);
-  void* r = mmap(reinterpret_cast<void*>(addr), len, prot, lflags, anon ? -1 : fd, anon ? 0 : off);
+  // Code dyld maps from a file (an app's own frameworks and dylibs: everything not in the shared
+  // cache or the executable, which the loader rewrites) gets the loader's rewrite too: its inline
+  // TSD accesses (`mrs xN, tpidrro_el0`) read the guest thread pointer from x18, as the host's
+  // TPIDRRO_EL0 is 0. Unity's UnityFramework wrote its TSD slot through it at start (Sneaky
+  // Sasquatch: SIGSEGV at 0x860). Mapped writable for the rewrite, which copies only the pages it
+  // changes, then given the asked protection; only the file's own bytes are scanned.
+  const bool code = !anon && !(flags & d::MAP_SHARED_) && (prot & PROT_EXEC);
+  void* r = mmap(reinterpret_cast<void*>(addr), len, code ? prot | PROT_WRITE : prot, lflags,
+                 anon ? -1 : fd, anon ? 0 : off);
   if (r == MAP_FAILED) {
     int e = errno;
     if (!(flags & d::MAP_FIXED_)) vm::release(addr, len);
     return Sys::fail(d::err(e));
+  }
+  if (code) {
+    struct stat st;
+    if (fstat(fd, &st) == 0 && st.st_size > off) {
+      uint64_t in_file = static_cast<uint64_t>(st.st_size - off);
+      loader::rewrite_tpidrro(addr, (in_file < len ? in_file : len) & ~3ull);
+    }
+    mprotect(r, len, prot);
   }
   vm::mark(addr, len, true);
   ILOG(kVm, "mmap %#llx+%#llx prot %d flags %#x fd %d off %#llx", (unsigned long long)addr,

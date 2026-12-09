@@ -26,6 +26,13 @@ struct ThreadHost {
   uint64_t tmp_x16;     // +72: fast-svc scratch for guest x16 (entry.S / trampoline)
   alignas(16) uint64_t fast_q[64];  // +80: saved guest q0..q31 (512 bytes)
   alignas(16) ucontext_t fast_uc;   // +592: guest register frame for userspace fast svc
+  // Mach thread_suspend from another thread of the process (thread_suspend_port): the
+  // suspends outstanding, and whether the thread stands still for them, with the guest
+  // registers it stands with. Futex words.
+  int32_t suspend_count;
+  int32_t stopped;
+  ucontext_t* stopped_uc;
+  int32_t call_state;  // 1 in a system call, 2 once a suspender took the call's registers
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
@@ -53,6 +60,21 @@ ThreadHost* current_thread();  // valid inside the signal handler
 // (the program counter and the frames' return addresses; in a system call, the call's).
 // For a system that has stopped doing something: what each thread waits in.
 inline constexpr int kDumpSignal = 30;  // SIGPWR, which no guest signal maps to
+
+// Mach thread_suspend, thread_resume and thread_get_state on a thread of this process named
+// by its thread port (in this process's space), as a garbage collector stops the world with
+// them (Boehm GC's darwin_stop_world, in Unity's IL2CPP). KERN_* results. A thread suspended
+// in guest code stands still in kSuspendSignal's handler; one in a system call stands with the
+// call's guest registers and stops where the call returns to guest code, so it never stops
+// inside the kernel holding a lock.
+inline constexpr int kSuspendSignal = 63;  // a real-time signal no guest signal maps to
+int thread_suspend_port(uint32_t port);
+int thread_resume_port(uint32_t port);
+// ARM_THREAD_STATE64 (flavor 6, 68 words) or ARM_THREAD_STATE (1, unified: 70 words) into
+// `out` (room for `*count` words); `*count` becomes the words written.
+int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count);
+// Where a system call returns to guest code: stops there while the thread is suspended.
+void stop_if_suspended(ThreadHost* th, ucontext_t* uc);
 
 // pthread_create for every thread of the kernel's: it starts with kDumpSignal blocked (a
 // thread that will run guest code takes it in thread_prepare).

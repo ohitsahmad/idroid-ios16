@@ -19,6 +19,7 @@
 #include <cerrno>
 #include <cstring>
 #include <initializer_list>
+#include <linux/futex.h>
 
 #include "kevent.h"
 #include "loader.h"
@@ -42,6 +43,7 @@ int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(v
   sigset_t set, old;
   sigemptyset(&set);
   sigaddset(&set, kDumpSignal);
+  sigaddset(&set, kSuspendSignal);
   pthread_sigmask(SIG_BLOCK, &set, &old);
   int r = pthread_create(t, attr, main, arg);
   pthread_sigmask(SIG_SETMASK, &old, nullptr);
@@ -55,6 +57,7 @@ static void dump_signal_mask(int how) {
   sigset_t set;
   sigemptyset(&set);
   sigaddset(&set, kDumpSignal);
+  sigaddset(&set, kSuspendSignal);
   pthread_sigmask(how, &set, nullptr);
 }
 extern char g_exe_path[1024];
@@ -92,12 +95,156 @@ uint64_t take_retired() {
   return 0;
 }
 
+// The threads that can run guest code, for thread_suspend_port to find by their ports.
+constexpr int kMaxLive = 1024;
+std::atomic<ThreadHost*> g_live[kMaxLive];
+
+void live_add(ThreadHost* th) {
+  for (auto& slot : g_live) {
+    ThreadHost* none = nullptr;
+    if (slot.compare_exchange_strong(none, th)) return;
+  }
+  logf("ikernel: more than %d threads: thread_suspend will not find thread %d", kMaxLive, th->host_tid);
+}
+
+void live_remove(ThreadHost* th) {
+  for (auto& slot : g_live) {
+    ThreadHost* was = th;
+    if (slot.compare_exchange_strong(was, nullptr)) return;
+  }
+}
+
+ThreadHost* live_find(uint32_t port) {
+  if (!port) return nullptr;
+  for (auto& slot : g_live) {
+    ThreadHost* th = slot.load(std::memory_order_acquire);
+    if (th && __atomic_load_n(&th->thread_port, __ATOMIC_ACQUIRE) == port) return th;
+  }
+  return nullptr;
+}
+
+long futex(int32_t* word, int op, int32_t val, const struct timespec* ts = nullptr) {
+  return syscall(SYS_futex, word, op, val, ts, nullptr, 0);
+}
+
+int32_t load(const int32_t* w) { return __atomic_load_n(w, __ATOMIC_SEQ_CST); }
+
+// Stands still with the guest registers `uc` while the thread is suspended.
+void park(ThreadHost* th, ucontext_t* uc) {
+  int saved = errno;
+  for (;;) {
+    th->stopped_uc = uc;
+    __atomic_store_n(&th->stopped, 1, __ATOMIC_SEQ_CST);
+    futex(&th->stopped, FUTEX_WAKE_PRIVATE, INT32_MAX);
+    for (int32_t c; (c = load(&th->suspend_count)) > 0;) futex(&th->suspend_count, FUTEX_WAIT_PRIVATE, c);
+    __atomic_store_n(&th->stopped, 0, __ATOMIC_SEQ_CST);
+    // A suspend between the count reaching 0 and `stopped` clearing saw the thread stopped:
+    // it stays so.
+    if (load(&th->suspend_count) == 0) break;
+  }
+  errno = saved;
+}
+
+// The system call a thread is in: entered, and left (where it stops if suspended meanwhile).
+// call_state is 1 in a call, 2 once a suspender has taken the call's registers as the
+// thread's (the thread is then stopped without a signal, which would interrupt the call).
+inline void call_enter(ThreadHost* th, ucontext_t* uc) {
+  th->in_call = uc;
+  __atomic_store_n(&th->call_state, 1, __ATOMIC_SEQ_CST);
+}
+
+inline void call_leave(ThreadHost* th, ucontext_t* uc) {
+  int32_t was = __atomic_exchange_n(&th->call_state, 0, __ATOMIC_SEQ_CST);
+  if (was == 2 || load(&th->suspend_count) > 0) park(th, uc);
+  th->in_call = nullptr;
+}
+
 }  // namespace
+
+void stop_if_suspended(ThreadHost* th, ucontext_t* uc) {
+  if (load(&th->suspend_count) > 0) park(th, uc);
+}
+
+int thread_suspend_port(uint32_t port) {
+  ThreadHost* th = live_find(port);
+  if (!th) {
+    logf("ikernel: thread_suspend: no thread of port %#x", port);
+    return 4;  // KERN_INVALID_ARGUMENT
+  }
+  if (th == g_tls_th) return 4;  // suspending oneself: nothing would resume it here
+  if (__atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST) > 0) return 0;
+  for (int tries = 0; tries < 500; ++tries) {
+    if (load(&th->stopped)) return 0;
+    int32_t in = 1;
+    if (__atomic_compare_exchange_n(&th->call_state, &in, 2, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ||
+        in == 2)
+      return 0;
+    if (syscall(SYS_tgkill, getpid(), th->host_tid, kSuspendSignal) != 0 && errno == ESRCH) return 0;
+    struct timespec ts = {0, 2 * 1000 * 1000};
+    futex(&th->stopped, FUTEX_WAIT_PRIVATE, 0, &ts);
+  }
+  logf("ikernel: thread_suspend: thread %d did not stop in a second", th->host_tid);
+  __atomic_fetch_sub(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
+  futex(&th->suspend_count, FUTEX_WAKE_PRIVATE, INT32_MAX);
+  return 5;  // KERN_FAILURE
+}
+
+int thread_resume_port(uint32_t port) {
+  ThreadHost* th = live_find(port);
+  if (!th) return 4;
+  for (int32_t c = load(&th->suspend_count);;) {
+    if (c <= 0) return 5;  // KERN_FAILURE: not suspended
+    if (__atomic_compare_exchange_n(&th->suspend_count, &c, c - 1, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+      if (c == 1) futex(&th->suspend_count, FUTEX_WAKE_PRIVATE, INT32_MAX);
+      return 0;
+    }
+  }
+}
+
+int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count) {
+  ThreadHost* th = live_find(port);
+  if (!th) return 4;
+  constexpr uint32_t kWords = 68;  // ARM_THREAD_STATE64_COUNT
+  uint32_t head = flavor == 1 ? 2 : 0;
+  if ((flavor != 6 && flavor != 1) || *count < head + kWords) {
+    logf("ikernel: thread_get_state: flavor %u count %u", flavor, *count);
+    return 4;
+  }
+  ucontext_t* uc = nullptr;
+  if (th == g_tls_th) {
+    uc = th->in_call;
+  } else {
+    if (load(&th->suspend_count) <= 0) {
+      logf("ikernel: thread_get_state of thread %d, which is not suspended", th->host_tid);
+      return 5;
+    }
+    uc = load(&th->stopped) ? th->stopped_uc : __atomic_load_n(&th->in_call, __ATOMIC_ACQUIRE);
+  }
+  if (!uc) return 5;
+  auto& m = uc->uc_mcontext;
+  // arm_thread_state64: x0..x28, fp, lr, sp, pc, cpsr, flags (NO_PTRAUTH: plain pointers)
+  uint64_t st[34];
+  for (int i = 0; i < 29; ++i) st[i] = m.regs[i];
+  st[29] = m.regs[29];
+  st[30] = m.regs[30];
+  st[31] = m.sp;
+  st[32] = m.pc;
+  uint32_t tail[2] = {static_cast<uint32_t>(m.pstate), 1};
+  memcpy(&st[33], tail, 8);
+  if (head) {
+    out[0] = 6;  // ARM_THREAD_STATE64
+    out[1] = kWords;
+  }
+  memcpy(out + head, st, sizeof st);
+  *count = head + kWords;
+  return 0;
+}
 
 void thread_retire() {
   ThreadHost* th = current_thread();
   if (!th) return;
   dump_signal_mask(SIG_BLOCK);
+  live_remove(th);
   RetiredHold h;
   if (g_nretired == kMaxRetired) {
     // Full: give back the ones whose threads are gone.
@@ -117,6 +264,9 @@ void threads_retired_reset() {
   // After fork: the list's lock may have been held by a thread that is not here. The
   // blocks listed are threads' of the parent, gone here: the next new threads take them.
   g_retired_lock.store(0);
+  // The threads of the parent but this one are not here.
+  for (auto& slot : g_live)
+    if (slot.load() != g_tls_th) slot.store(nullptr);
 }
 
 ThreadHost* thread_prepare() {
@@ -143,7 +293,12 @@ ThreadHost* thread_prepare() {
   asm volatile("mrs %0, tpidr_el0" : "=r"(tpidr));
   th->host_tpidr = tpidr;
   th->host_tid = static_cast<int32_t>(gettid());
+  th->suspend_count = 0;
+  th->stopped = 0;
+  th->stopped_uc = nullptr;
+  th->call_state = 0;
   g_tls_th = th;
+  live_add(th);
   stack_t ss{};
   ss.ss_sp = reinterpret_cast<void*>(base + ThreadHost::kAltStackOffset);
   ss.ss_size = kSize - ThreadHost::kAltStackOffset;
@@ -403,9 +558,9 @@ extern "C" ThreadHost* idroid_thread_host_for_enter() {
 }
 
 extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {
-  th->in_call = uc;
+  call_enter(th, uc);
   trap::dispatch(uc);
-  th->in_call = nullptr;
+  call_leave(th, uc);
 }
 
 extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
@@ -413,6 +568,14 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
   uint64_t pc = uc->uc_mcontext.pc;
   if (sig == kDumpSignal) {
     dump_guest_threads(si, uc);
+    return;
+  }
+  if (sig == kSuspendSignal) {
+    // thread_suspend_port: in guest code the thread stands here; in a call the suspender
+    // takes the call's registers (call_state); elsewhere (on the way in or out of a call)
+    // the suspender sends again.
+    ThreadHost* th = current_thread();
+    if (th && vm::in_guest(pc)) stop_if_suspended(th, uc);
     return;
   }
   // A write into memory that is being made shareable: it waited, and goes again.
@@ -442,9 +605,9 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
   switch (sig) {
     case SIGSYS: {
       ThreadHost* th = current_thread();
-      if (th) th->in_call = uc;
+      if (th) call_enter(th, uc);
       trap::dispatch(uc);
-      if (th) th->in_call = nullptr;
+      if (th) call_leave(th, uc);
       return;
     }
     case SIGILL:
@@ -509,6 +672,7 @@ void install_signal_handlers() {
     if (sigaction(s, &sa, nullptr) != 0) fatal("sigaction %d", s);
   sa.sa_flags |= SA_RESTART;
   if (sigaction(kDumpSignal, &sa, nullptr) != 0) fatal("sigaction %d", kDumpSignal);
+  if (sigaction(kSuspendSignal, &sa, nullptr) != 0) fatal("sigaction %d", kSuspendSignal);
   dump_signal_mask(SIG_BLOCK);
 }
 

@@ -265,6 +265,11 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   th->host_tid = static_cast<int32_t>(gettid());
   th->thread_port = ipc::kobject_port(mig::Kobj::kThread, 0);
   th->reply_port = 0;
+  // An execve's call does not return to the old image: the thread is in no call.
+  th->in_call = nullptr;
+  th->call_state = 0;
+  th->suspend_count = 0;
+  th->stopped = 0;
 
   uint64_t lo, hi;
   uint64_t sp = loader::build_stack(exe, path_buf, argc, argv, envp, &lo, &hi, th->thread_port);
