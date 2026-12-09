@@ -1,0 +1,260 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/blacktop/go-plist"
+)
+
+// Bump whenever launchdDisabledLabels or launchdCoreKeepLabels changes so existing roots
+// automatically re-prune from launchd.plist.orig on the next `fwprep data`.
+const launchdPruneVersion = "p0-1-v1\n"
+
+// Daemons disabled in both /private/var/db/com.apple.xpc.launchd/disabled.plist and
+// /System/Library/xpc/launchd.plist. Limited to hardware drivers absent on Android,
+// Apple Watch/Vision companion services, always-crashing daemons, and background telemetry /
+// proactive / Duet schedulers that no foreground iOS app depends on.
+//
+// Daemons whose live clients retry-loop on bootstrap_look_up (bluetoothd, wifid,
+// WirelessRadioManager, PerfPowerServices, seld, aonsensed) are intentionally NOT here.
+var launchdDisabledLabels = []string{
+	// Absent SEP DRM, IOWatchdog, NVMe panic dump, CoreDevice TCP pairing.
+	"com.apple.fairplayd.H2",
+	"com.apple.watchdogd",
+	"com.apple.DumpPanic",
+	"com.apple.dt.remotepairingdeviced",
+
+	// Apple Watch / Vision / companion sync (includes crash-looping replicatord).
+	"com.apple.nanoprefsyncd.2",
+	"com.apple.wcd",
+	"com.apple.pairedsyncd",
+	"com.apple.bulletindistributord",
+	"com.apple.brook.brookcompaniond",
+	"com.apple.nanophone",
+	"com.apple.magicswitchd.companion",
+	"com.apple.companioninferenceserviced",
+	"com.apple.replicatord",
+	"com.apple.nanoregistryd",
+	"com.apple.nanoregistrylaunchd",
+	"com.apple.nanotimekitcompaniond",
+	"com.apple.watchpresenced",
+	"com.apple.visioncompaniond",
+
+	// Hardware / firmware / accessory / UWB / NFC / camera ISP updaters absent on Android.
+	"com.apple.iomfb_bics_daemon",
+	"com.apple.iomfb_fdr_loader",
+	"com.apple.mtmergeprops",
+	"com.apple.batterytrapd",
+	"com.apple.peakpowermanagerd",
+	"com.apple.accessoryupdaterd",
+	"com.apple.driverkitd",
+	"com.apple.appleh13camerad",
+	"com.apple.dietappleh13camerad",
+	"com.apple.uarpassetmanagerd",
+	"com.apple.uarpd",
+	"com.apple.uarphidd",
+	"com.apple.uarppersonalizationd",
+	"com.apple.usbsmartcardreaderd",
+	"com.apple.retimerd",
+	"com.apple.ioupsd",
+	"com.apple.wifiFirmwareLoader",
+	"com.apple.corerepaird",
+	"com.apple.sensorkitd",
+	"com.apple.SensorKitALSHelper",
+	"com.apple.facemetricsd",
+	"com.apple.nearbyd",
+	"com.apple.wirelessinsightsd",
+	"com.apple.accessoryd",
+	"com.apple.caraccessoryd",
+	"com.apple.dockaccessoryd",
+	"com.apple.nfcd",
+
+	// OTA / crash reporters / daemons that immediately brk on unsupported host features.
+	"com.apple.OTACrashCopier",
+	"com.apple.mobile.softwareupdated",
+	"com.apple.DumpBasebandCrash",
+	"com.apple.mobile.lockdown",
+	"com.apple.terminusd",
+
+	// Pure telemetry, analytics, and diagnostic uploaders.
+	"com.apple.osanalytics.osanalyticshelper",
+	"com.apple.osanalytics.osanalyticshelper.agent",
+	"com.apple.analyticsagent",
+	"com.apple.audioanalyticsd",
+	"com.apple.ecosystemanalyticsd",
+	"com.apple.geoanalyticsd",
+	"com.apple.inputanalyticsd",
+	"com.apple.wifianalyticsd",
+	"com.apple.cloudtelemetryd",
+	"com.apple.hangtelemetryd",
+	"com.apple.libsqlite3.dbtelemetryd",
+	"com.apple.usbctelemetryd",
+	"com.apple.rtcreportingd",
+	"com.apple.diagnosticspushd",
+	"com.apple.logd_reporter",
+	"com.apple.signpost.signpost_reporter",
+	"com.apple.systemstats.microstackshot_periodic",
+	"com.apple.nand.aspcarry",
+	"com.apple.proactiveeventtrackerd",
+	"com.apple.Maps.geocorrectiond",
+	"com.apple.ap.adprivacyd",
+
+	// Background Duet / proactive / AI / Fitness+ schedulers that trigger boot storms.
+	"com.apple.dasd",
+	"com.apple.biomed",
+	"com.apple.contextstored",
+	"com.apple.coreduetd",
+	"com.apple.duetexpertd",
+	"com.apple.suggestd",
+	"com.apple.siriknowledged",
+	"com.apple.modelcatalogd",
+	"com.apple.modelmanagerd",
+	"com.apple.visualintelligenced",
+	"com.apple.spotlightknowledged",
+	"com.apple.spotlightknowledged.updater",
+	"com.apple.parsecd",
+	"com.apple.triald",
+	"com.apple.fitcore",
+	"com.apple.fitcore.session",
+	"com.apple.activityawardsd",
+	"com.apple.activitysharingd",
+}
+
+// Core system daemons whose launchd.plist definitions stay completely untouched (eager
+// RunAtLoad/KeepAlive/LaunchEvents preserved). Includes hardware-adjacent daemons whose
+// clients spin-loop or stall backboardd if disabled or deferred.
+var launchdCoreKeepLabels = map[string]bool{
+	"com.apple.SpringBoard":                      true,
+	"com.apple.backboardd":                       true,
+	"com.apple.runningboardd":                    true,
+	"com.apple.logd":                             true,
+	"com.apple.UserEventAgent-System":            true,
+	"com.apple.containermanagerd":                true,
+	"com.apple.configd":                          true,
+	"com.apple.distnoted.xpc.daemon":             true,
+	"com.apple.fseventsd":                        true,
+	"com.apple.mobile.keybagd":                   true,
+	"com.apple.mobile.usermanagerd":              true,
+	"com.apple.MobileFileIntegrity":              true,
+	"com.apple.powerd":                           true,
+	"com.apple.powerexceptionsd":                 true,
+	"com.apple.timed":                            true,
+	"com.apple.syslogd":                          true,
+	"com.apple.securityd":                        true,
+	"com.apple.tccd":                             true,
+	"com.apple.trustd":                           true,
+	"com.apple.notifyd":                          true,
+	"com.apple.cfprefsd.xpc.daemon.system":       true,
+	"com.apple.lsd":                              true,
+	"com.apple.mDNSResponder.reloaded":           true,
+	"com.apple.audiomxd":                         true,
+	"com.apple.iconservices.iconservicesagent":   true,
+	"com.apple.pluginkit.pkd":                    true,
+	"com.apple.fonts.fontservicesd":              true,
+	"com.apple.filesystems.apfs_iosd":            true,
+	"com.apple.ClarityBoard":                     true,
+	"com.apple.checkerboard":                     true,
+	"com.apple.devicerecoveryassistant":          true,
+	"com.apple.dhcp6d":                           true,
+	"com.apple.sntpd":                            true,
+	"com.apple.bluetoothd":                       true,
+	"com.apple.wifid":                            true,
+	"com.apple.WirelessRadioManager":             true,
+	"com.apple.PerfPowerServices":                true,
+	"com.apple.seld":                             true,
+	"com.apple.aonsensed":                        true,
+}
+
+// pruneLaunchdCache rewrites /System/Library/xpc/launchd.plist (the firmware's sole job
+// cache) from a preserved .orig copy: core daemons stay untouched, absent/telemetry/duet
+// daemons are marked Disabled, and all other daemons lose eager RunAtLoad/KeepAlive/
+// LaunchEvents while keeping their MachServices intact so they still launch on demand.
+func pruneLaunchdCache(root string) error {
+	xpcDir := filepath.Join(root, "System/Library/xpc")
+	cachePath := filepath.Join(xpcDir, "launchd.plist")
+	origPath := cachePath + ".orig"
+	stampPath := filepath.Join(xpcDir, ".launchd.pruned")
+
+	if _, err := os.Stat(cachePath); os.IsNotExist(err) {
+		return nil
+	}
+	if _, err := os.Stat(origPath); err == nil {
+		if b, err := os.ReadFile(stampPath); err == nil && string(b) == launchdPruneVersion {
+			return nil
+		}
+	} else if os.IsNotExist(err) {
+		origBytes, err := os.ReadFile(cachePath)
+		if err != nil {
+			return fmt.Errorf("read launchd.plist: %w", err)
+		}
+		tmp := origPath + ".tmp"
+		if err := os.WriteFile(tmp, origBytes, 0o644); err != nil {
+			return fmt.Errorf("backup launchd.plist: %w", err)
+		}
+		if err := os.Rename(tmp, origPath); err != nil {
+			os.Remove(tmp)
+			return fmt.Errorf("commit launchd.plist.orig: %w", err)
+		}
+	} else {
+		return err
+	}
+
+	raw, err := os.ReadFile(origPath)
+	if err != nil {
+		return fmt.Errorf("read launchd.plist.orig: %w", err)
+	}
+	var doc map[string]any
+	if _, err := plist.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("unmarshal launchd.plist: %w", err)
+	}
+
+	pruneLaunchdDoc(doc)
+
+	out, err := plist.Marshal(doc, plist.BinaryFormat)
+	if err != nil {
+		return fmt.Errorf("marshal launchd.plist: %w", err)
+	}
+	tmp := cachePath + ".tmp"
+	if err := os.WriteFile(tmp, out, 0o644); err != nil {
+		return fmt.Errorf("write launchd.plist: %w", err)
+	}
+	if err := os.Rename(tmp, cachePath); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("replace launchd.plist: %w", err)
+	}
+	return os.WriteFile(stampPath, []byte(launchdPruneVersion), 0o644)
+}
+
+func pruneLaunchdDoc(doc map[string]any) {
+	lds, ok := doc["LaunchDaemons"].(map[string]any)
+	if !ok {
+		return
+	}
+	disabled := make(map[string]bool, len(launchdDisabledLabels))
+	for _, l := range launchdDisabledLabels {
+		disabled[l] = true
+	}
+	for _, rawJob := range lds {
+		job, ok := rawJob.(map[string]any)
+		if !ok {
+			continue
+		}
+		label, _ := job["Label"].(string)
+		if launchdCoreKeepLabels[label] {
+			continue
+		}
+		if disabled[label] {
+			job["Disabled"] = true
+			delete(job, "RunAtLoad")
+			delete(job, "KeepAlive")
+			delete(job, "LaunchEvents")
+			continue
+		}
+		// Keep MachServices (and all other attributes) so user-facing daemons start on demand.
+		delete(job, "RunAtLoad")
+		delete(job, "KeepAlive")
+		delete(job, "LaunchEvents")
+	}
+}

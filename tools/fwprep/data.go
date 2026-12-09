@@ -91,6 +91,9 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 	if err := markMigrated(root, v); err != nil {
 		return err
 	}
+	if err := pruneLaunchdCache(root); err != nil {
+		return err
+	}
 	return disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"))
 }
 
@@ -231,8 +234,7 @@ func disableDaemons(dir string) error {
 			disabled = map[string]any{}
 		}
 	}
-	for _, label := range []string{"com.apple.fairplayd.H2", "com.apple.watchdogd", "com.apple.DumpPanic",
-		"com.apple.dt.remotepairingdeviced"} {
+	for _, label := range launchdDisabledLabels {
 		disabled[label] = true
 	}
 	b, err := plist.MarshalIndent(disabled, plist.XMLFormat, "\t")
