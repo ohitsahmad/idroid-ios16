@@ -305,7 +305,21 @@ public final class SetupActivity extends Activity {
     private String firmwareShape() {
         FirmwareDownload.Status s = FirmwareDownload.status;
         return Kernel.hasFirmware(this) + "/" + FirmwareDownload.downloaded(this) + "/" + DownloadService.running()
-                + "/" + (s.phase == FirmwareDownload.Phase.FAILED);
+                + "/" + (s.phase == FirmwareDownload.Phase.FAILED) + "/" + DownloadService.installing()
+                + "/" + FirmwareInstall.status.phase;
+    }
+
+    /** The install's step, in words (the notification shows it too). */
+    static String installStep(android.content.Context c) {
+        String step = FirmwareInstall.stepName();
+        if (step == null) return c.getString(R.string.install_starting);
+        switch (step) {
+            case "system": return c.getString(R.string.install_system);
+            case "cryptex": return c.getString(R.string.install_cryptex);
+            case "cache": return c.getString(R.string.install_cache);
+            case "registry": return c.getString(R.string.install_registry);
+            default: return c.getString(R.string.install_data);
+        }
     }
 
     private void firmware() {
@@ -320,12 +334,30 @@ public final class SetupActivity extends Activity {
         text(body, getString(R.string.firmware_body, FirmwareDownload.VERSION, FirmwareDownload.BUILD,
                 FirmwareDownload.DEVICE_NAME, total), 16, WHITE);
         if (FirmwareDownload.downloaded(this)) {
+            // Downloaded: made into the root on this device (FirmwareInstall), which takes minutes.
             item(R.string.firmware_title, getString(R.string.firmware_downloaded), GREEN);
-            text(body, getString(R.string.firmware_unpack_pending), 15, AMBER);
-            button(body, getString(R.string.firmware_delete), v -> {
-                FirmwareDownload.delete(this);
-                render();
-            });
+            text(body, getString(R.string.install_body), 15, WHITE);
+            if (DownloadService.installing() || DownloadService.running()) {
+                progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                progress.setMax(1000);
+                progress.setProgressTintList(ColorStateList.valueOf(GREEN));
+                body.addView(progress, wrap(dp(20)));
+                progressText = text(body, "", 15, WHITE);
+                progressDetail = text(body, "", 14, GREY);
+                updateProgress();
+            } else {
+                if (FirmwareInstall.status.phase == FirmwareInstall.Phase.FAILED)
+                    text(body, getString(R.string.install_failed, FirmwareInstall.status.error), 15, RED);
+                button(body, getString(R.string.install_start), v -> {
+                    DownloadService.start(this);
+                    FirmwareInstall.status.phase = FirmwareInstall.Phase.RUNNING;
+                    main.postDelayed(this::render, 100);
+                });
+                button(body, getString(R.string.firmware_delete), v -> {
+                    FirmwareDownload.delete(this);
+                    render();
+                });
+            }
             return;
         }
         boolean running = DownloadService.running();
@@ -361,6 +393,18 @@ public final class SetupActivity extends Activity {
 
     private void updateProgress() {
         if (progress == null) return;
+        if (FirmwareDownload.downloaded(this)) {
+            FirmwareInstall.Status i = FirmwareInstall.status;
+            boolean on = DownloadService.installing();
+            int permille = on ? (int) (i.done * 1000 / FirmwareInstall.TOTAL) : 0;
+            progress.setProgress(permille);
+            progressText.setText(on ? installStep(this) + " · " + permille / 10 + " %" : "");
+            progressDetail.setText(on && i.rate > 0
+                    ? getString(R.string.time_left, Setup.duration(this, (long) ((FirmwareInstall.TOTAL - i.done) / i.rate)))
+                    : on ? getString(R.string.install_keep_open) : "");
+            progressDetail.setTextColor(GREY);
+            return;
+        }
         FirmwareDownload.Status s = FirmwareDownload.status;
         boolean running = DownloadService.running();
         long done = running ? s.done : FirmwareDownload.have(this);

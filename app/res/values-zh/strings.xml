@@ -80,7 +80,18 @@
     <string name="firmware_error">下载失败：%1$s</string>
     <string name="firmware_no_space">可用存储不足</string>
     <string name="firmware_downloaded">固件已下载并校验。</string>
-    <string name="firmware_unpack_pending">在手机上解包和准备固件将在下一个版本的 App 中提供。在那之前需要用电脑安装（scripts/demo.sh）。</string>
+    <string name="install_body">接下来在这台设备上解包并准备固件，需要几分钟。期间可以离开 App，最好接上充电器。</string>
+    <string name="install_starting">正在开始…</string>
+    <string name="install_system">正在解包系统</string>
+    <string name="install_cryptex">正在解包共享缓存</string>
+    <string name="install_cache">正在准备共享缓存</string>
+    <string name="install_registry">正在生成硬件描述</string>
+    <string name="install_data">正在建立数据卷</string>
+    <string name="install_start">开始准备</string>
+    <string name="install_failed">准备失败：%1$s</string>
+    <string name="install_keep_open">正在估算剩余时间…</string>
+    <string name="time_left">剩余约 %1$s</string>
+    <string name="notification_title_install">正在准备 iOS 固件</string>
     <string name="firmware_delete">删除下载</string>
 
     <string name="first_boot_title">首次启动</string>

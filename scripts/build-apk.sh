@@ -42,6 +42,26 @@ if [ -f build/gpu/host/bin/gpu-host ] && [ -d build/gpu/bundle/reims-graphics.bu
 else
   echo "build-apk.sh: no build/gpu: the app will draw on the CPU"
 fi
+# The firmware's preparation on the device (tools/fwprep, Go with cgo for LZFSE): what the
+# app's first-run guide runs after the download (app/src/.../FirmwareInstall.java).
+if command -v go >/dev/null; then
+  LIBS="$(cd "$O/lib/arm64-v8a" && pwd)"
+  (cd tools/fwprep && CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CC" go build -trimpath -ldflags="-s -w" \
+    -o "$LIBS/libfwprep.so" . 2>&1 | grep -v -e "__packed" -e "cdefs.h" -e "^# github.com/blacktop/lzfse-cgo" || true)
+  [ -f "$O/lib/arm64-v8a/libfwprep.so" ] || { echo "build-apk.sh: tools/fwprep did not build" >&2; exit 1; }
+  (cd "$O" && zip -q base.apk lib/arm64-v8a/libfwprep.so)
+else
+  echo "build-apk.sh: no Go: the app cannot prepare a downloaded firmware"
+fi
+# The speaker's driver (scripts/build-audio.sh), which the app puts into the root at every boot
+# (app/src/.../GuestFiles.java).
+if [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ]; then
+  mkdir -p "$O/assets/audio"
+  cp -R build/guest-audio/iDroidAudio.driver "$O/assets/audio/"
+  (cd "$O" && zip -q -r base.apk assets/audio)
+else
+  echo "build-apk.sh: no build/guest-audio: iOS will have no sound device"
+fi
 "$BT/zipalign" -f 4 "$O/base.apk" "$O/aligned.apk"
 # One signing key for every build, so a new build installs over the last one.
 KS=build/debug.keystore

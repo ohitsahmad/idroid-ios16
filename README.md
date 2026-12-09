@@ -80,7 +80,12 @@ device is set up: it checks the processor, kernel, memory and free storage, prob
 has the user lift the child-process limit (Developer options from Android 13, ADB on 12)
 and allow background running, downloads the firmware's three members from Apple's CDN
 with HTTP ranges (resumable, checked against the archive's CRCs, `files/firmware/`), and
-says what the first boot is like. Unpacking the download on the device is not done yet.
+says what the first boot is like. After the download, `tools/fwprep` (Go, packed as
+`libfwprep.so`) makes the root on the device: it reads the APFS images straight out of the
+AEA archives (the key from the URL Apple puts in them), unpacks the System volume and the
+OS cryptex, and does what `fw/cache_apply.py`, `tools/gen_registry.py` and
+`scripts/prepare-data.sh` do from a computer (it carries Go copies of the three, which have
+to be kept in step), about five minutes on a phone.
 `demo.sh` leaves `files/setup-by-script` beside the root: the app then boots without the
 guide. `files/setup-ignore-space` lets the guide go on without the free storage it asks for.
 

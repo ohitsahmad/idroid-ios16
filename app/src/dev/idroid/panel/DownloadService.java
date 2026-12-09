@@ -15,15 +15,17 @@ import android.os.Looper;
 import android.os.PowerManager;
 
 /**
- * The firmware's download (FirmwareDownload), in the foreground with a notification, so that
- * it goes on while the user is elsewhere and the screen is off: it takes a while.
+ * The firmware's download (FirmwareDownload) and then its install (FirmwareInstall), in the
+ * foreground with a notification, so that they go on while the user is elsewhere and the
+ * screen is off: they take a while.
  */
 public final class DownloadService extends Service {
     static final String START = "dev.idroid.panel.download.START", PAUSE = "dev.idroid.panel.download.PAUSE";
     private static final String CHANNEL = "download";
     private static final int NOTIFICATION = 1;
 
-    private static FirmwareDownload running;  // main thread
+    private static FirmwareDownload running;  // main thread; also while the install runs
+    private static volatile FirmwareInstall installing;
     private final Handler main = new Handler(Looper.getMainLooper());
     private PowerManager.WakeLock wake;
     private WifiManager.WifiLock wifi;
@@ -40,10 +42,15 @@ public final class DownloadService extends Service {
         return running != null;
     }
 
+    static boolean installing() {
+        return installing != null;
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
         if (PAUSE.equals(action)) {
+            if (installing != null) return START_NOT_STICKY;  // it would start over: it goes on
             if (running != null) running.stop();
             else stopSelf();
             return START_NOT_STICKY;
@@ -57,7 +64,13 @@ public final class DownloadService extends Service {
         wifi = getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "iDroid:download");
         wifi.acquire();
         new Thread(() -> {
-            d.run();
+            if (!FirmwareDownload.downloaded(this)) d.run();
+            else FirmwareDownload.status.phase = FirmwareDownload.Phase.DONE;
+            if (FirmwareDownload.status.phase == FirmwareDownload.Phase.DONE && !Kernel.hasFirmware(this)) {
+                installing = new FirmwareInstall(this);
+                installing.run();
+                installing = null;
+            }
             main.post(() -> {
                 running = null;
                 wake.release();
@@ -84,27 +97,40 @@ public final class DownloadService extends Service {
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, getString(R.string.notification_channel),
                 NotificationManager.IMPORTANCE_LOW));
         FirmwareDownload.Status s = FirmwareDownload.status;
-        String text = getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(FirmwareDownload.TOTAL));
-        if (s.phase == FirmwareDownload.Phase.DOWNLOADING && s.speed > 0)
-            text += " · " + getString(R.string.firmware_speed, Setup.bytes((long) s.speed),
-                    Setup.duration(this, (long) ((FirmwareDownload.TOTAL - s.done) / s.speed)));
+        boolean install = installing != null;
+        String text;
+        int permille;
+        if (install) {
+            FirmwareInstall.Status i = FirmwareInstall.status;
+            permille = (int) (i.done * 1000 / FirmwareInstall.TOTAL);
+            text = SetupActivity.installStep(this) + " · " + permille / 10 + " %";
+            if (i.rate > 0)
+                text += " · " + getString(R.string.time_left, Setup.duration(this, (long) ((FirmwareInstall.TOTAL - i.done) / i.rate)));
+        } else {
+            permille = (int) (s.done * 1000 / FirmwareDownload.TOTAL);
+            text = getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(FirmwareDownload.TOTAL));
+            if (s.phase == FirmwareDownload.Phase.DOWNLOADING && s.speed > 0)
+                text += " · " + getString(R.string.firmware_speed, Setup.bytes((long) s.speed),
+                        Setup.duration(this, (long) ((FirmwareDownload.TOTAL - s.done) / s.speed)));
+        }
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, SetupActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE);
         PendingIntent pause = PendingIntent.getService(this, 1,
                 new Intent(this, DownloadService.class).setAction(PAUSE), PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this, CHANNEL)
+        Notification.Builder b = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_launcher_monochrome)
-                .setContentTitle(getString(R.string.notification_title))
+                .setContentTitle(getString(install ? R.string.notification_title_install : R.string.notification_title))
                 .setContentText(text)
-                .setProgress(1000, (int) (s.done * 1000 / FirmwareDownload.TOTAL), false)
+                .setProgress(1000, permille, false)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .setContentIntent(open)
-                .addAction(new Notification.Action.Builder(
-                        Icon.createWithResource(this, R.drawable.ic_launcher_monochrome),
-                        getString(R.string.firmware_pause), pause).build())
-                .build();
+                .setContentIntent(open);
+        if (!install)
+            b.addAction(new Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_launcher_monochrome),
+                    getString(R.string.firmware_pause), pause).build());
+        return b.build();
     }
 
     @Override
