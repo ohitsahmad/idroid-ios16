@@ -10,7 +10,7 @@ for src in tests/guest/*.c tests/guest/*.m; do
   case "$name" in
     metaldev) extra="-framework Metal" ;;
     tone) extra="-framework AVFAudio" ;;
-    metaltri|metalsurf|metalblur)
+    metaltri|metalsurf|metalblur|metalfetch)
       # Their shaders (metaltri's), compiled here and carried in the binary.
       mkdir -p build/guest-shaders
       xcrun -sdk iphoneos metal -mios-version-min=27.0 -c tests/guest/metaltri.metal -o build/guest-shaders/metaltri.air

@@ -199,15 +199,25 @@ constexpr uint32_t kRecordMagic = 0x56444749;
 
 bool g_verbose = false;
 bool g_trace = false;  // --trace: a line for each command buffer the GPU completed, with what it holds
+bool g_trace_draws = false;  // --trace-draws: --trace, with each render pass's fragment functions
 bool g_batch = true;  // --no-batch: the bundle's messages one a call, as before SubmitBatch
 
 void say(const char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
   char line[512];
-  vsnprintf(line, sizeof line, fmt, ap);
+  va_list again;
+  va_copy(again, ap);
+  const int n = vsnprintf(line, sizeof line, fmt, ap);
   va_end(ap);
-  fprintf(stderr, "gpu-host: %s\n", line);
+  if (n >= static_cast<int>(sizeof line)) {  // a long one (--trace's lines)
+    std::string all(static_cast<size_t>(n) + 1, 0);
+    vsnprintf(&all[0], all.size(), fmt, again);
+    fprintf(stderr, "gpu-host: %s\n", all.c_str());
+  } else {
+    fprintf(stderr, "gpu-host: %s\n", line);
+  }
+  va_end(again);
 }
 #define VERBOSE(...) \
   do { \
@@ -1708,19 +1718,50 @@ class Host {
       if (placed(m.heap_obj_id, &heap)) place(obj_id, heap + m.offset);
       return;
     }
+    // How the texture was made, for --trace-draws: h in a heap, p on its own, b over a buffer,
+    // l linear over a buffer, i an IOSurface's, m managed, s shared, x a shared one opened,
+    // v a view.
+    char kind = 0;
+    bool memoryless = false;  // (MTLStorageModeMemoryless: the letter in upper case)
     if (h.type == RGFX_CMD_TEXTURE_CREATE && size >= sizeof(RgfxTextureCreate)) {
       RgfxTextureCreate m;
       memcpy(&m, message, sizeof m);
       wh = {m.desc.width, m.desc.height};
       format = m.desc.pixel_format;
+      kind = m.heap_obj_id ? 'h' : 'p';
+      memoryless = ((m.desc.options >> 4) & 0xf) == 3;
     } else if (h.type == RGFX_CMD_TEXTURE_FROM_IOSURFACE && size >= sizeof(RgfxTextureFromIOSurface)) {
       RgfxTextureFromIOSurface m;
       memcpy(&m, message, sizeof m);
       wh = {m.desc.width, m.desc.height};
+      format = m.desc.pixel_format;
+      kind = 'i';
     } else if (h.type == RGFX_CMD_MANAGED_TEXTURE_CREATE && size >= sizeof(RgfxManagedTextureCreate)) {
       RgfxManagedTextureCreate m;
       memcpy(&m, message, sizeof m);
       wh = {m.desc.width, m.desc.height};
+      format = m.desc.pixel_format;
+      kind = 'm';
+    } else if (h.type == RGFX_CMD_TEXTURE_FROM_BUFFER && size >= sizeof(RgfxTextureFromBuffer)) {
+      RgfxTextureFromBuffer m;
+      memcpy(&m, message, sizeof m);
+      wh = {m.desc.width, m.desc.height};
+      format = m.desc.pixel_format;
+      kind = 'b';
+    } else if (h.type == RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER && size >= sizeof(RgfxLinearTextureFromBuffer)) {
+      RgfxLinearTextureFromBuffer m;
+      memcpy(&m, message, sizeof m);
+      wh = {m.desc.width, m.desc.height};
+      format = m.desc.pixel_format;
+      kind = 'l';
+    } else if (h.type == RGFX_CMD_SHARED_TEXTURE_CREATE && size >= sizeof(RgfxSharedTextureCreate)) {
+      RgfxSharedTextureCreate m;
+      memcpy(&m, message, sizeof m);
+      wh = {m.desc.width, m.desc.height};
+      format = m.desc.pixel_format;
+      kind = 's';
+    } else if (h.type == RGFX_CMD_SHARED_TEXTURE_IMPORT && size >= sizeof(RgfxSharedTextureImport)) {
+      kind = 'x';
     } else if (h.type == RGFX_CMD_COMPUTE_PIPELINE_CREATE && size >= sizeof(RgfxComputePipelineCreate)) {
       RgfxComputePipelineCreate m;
       memcpy(&m, message, sizeof m);
@@ -1729,20 +1770,32 @@ class Host {
       if (names_.size() > 20000) names_.clear();
       names_[obj_id] = std::string(reinterpret_cast<const char*>(message) + m.name_offset, m.name_len);
       return;
+    } else if (h.type == RGFX_CMD_RENDER_PIPELINE_CREATE && size >= sizeof(RgfxRenderPipelineCreate)) {
+      // A render pipeline's fragment function, for --trace-draws.
+      RgfxRenderPipelineCreate m;
+      memcpy(&m, message, sizeof m);
+      if (m.fragment_name_offset > size || m.fragment_name_len > size - m.fragment_name_offset) return;
+      std::lock_guard<std::mutex> hold(trace_lock_);
+      if (names_.size() > 20000) names_.clear();
+      names_[obj_id] = std::string(reinterpret_cast<const char*>(message) + m.fragment_name_offset, m.fragment_name_len);
+      return;
     } else if (h.type == RGFX_CMD_TEXTURE_VIEW && size >= sizeof(RgfxTextureView)) {
       RgfxTextureView m;
       memcpy(&m, message, sizeof m);
       std::lock_guard<std::mutex> hold(trace_lock_);
       auto it = sizes_.find(m.parent_obj_id);
       if (it != sizes_.end()) sizes_[obj_id] = it->second;
+      formats_[obj_id] = m.pixel_format;
+      kinds_[obj_id] = 'v';
       return;
     } else {
       return;
     }
     std::lock_guard<std::mutex> hold(trace_lock_);
-    if (sizes_.size() > 200000) sizes_.clear(), formats_.clear();
+    if (sizes_.size() > 200000) sizes_.clear(), formats_.clear(), kinds_.clear();
     sizes_[obj_id] = wh;
-    if (format) formats_[obj_id] = format;
+    formats_[obj_id] = format;
+    kinds_[obj_id] = memoryless ? static_cast<char>(toupper(kind)) : kind;
   }
 
   bool note_completed(Client& c, Queue& q, volatile uint8_t* complete, uint64_t producer) {
@@ -1832,9 +1885,10 @@ class Host {
         std::string kernel;  // the compute encoder's, as last set
         uint32_t pass_draws = 0;
         bool in_pass = false;
+        uint32_t pipeline_draws = 0;  // the pass's draws when its last pipeline was set
         auto end_pass = [&] {
           if (in_pass) text += ":" + std::to_string(pass_draws) + "d";
-          in_pass = false, pass_draws = 0;
+          in_pass = false, pass_draws = 0, pipeline_draws = 0;
         };
         for (uint64_t o = sizeof(RgfxCommandBuffer); o + sizeof(RgfxOpHeader) <= record.size();) {
           RgfxOpHeader h;
@@ -1851,17 +1905,42 @@ class Host {
               if (desc.color_count && h.len >= sizeof h + sizeof desc + sizeof color)
                 memcpy(&color, record.data() + o + sizeof h + sizeof desc, sizeof color);
               std::pair<uint32_t, uint32_t> wh = {0, 0};
+              uint32_t format = 0;
+              char kind = '?';
               {
                 std::lock_guard<std::mutex> tracing(trace_lock_);
                 auto it = sizes_.find(color.texture_obj_id);
                 if (it != sizes_.end()) wh = it->second;
+                auto f = formats_.find(color.texture_obj_id);
+                if (f != formats_.end()) format = f->second;
+                auto k = kinds_.find(color.texture_obj_id);
+                if (k != kinds_.end() && k->second) kind = k->second;
               }
               char one[96];
-              snprintf(one, sizeof one, " R%ux%u/%c%c%s", wh.first, wh.second,
+              if (g_trace_draws) {  // which texture: the low bits of its object, its format and kind
+                snprintf(one, sizeof one, " #%llx/f%u%c", (unsigned long long)(color.texture_obj_id & 0xffff), format, kind);
+                text += one;
+              }
+              snprintf(one, sizeof one, "%sR%ux%u/%c%c%s", g_trace_draws ? "" : " ", wh.first, wh.second,
                        color.load_action == 1 ? 'L' : color.load_action == 2 ? 'C' : '-',
                        color.store_action == 1 ? 'S' : color.store_action == 0 ? '-' : 'r',
                        desc.depth.texture_obj_id || desc.stencil.texture_obj_id ? "+ds" : "");
               text += one;
+              // The pass's other colour attachments, each with its index.
+              for (uint32_t i = 1; g_trace_draws && i < desc.color_count && i < 8; i++) {
+                RgfxRenderPassColorAttachment more = {};
+                if (h.len < sizeof h + sizeof desc + (i + 1) * sizeof more) break;
+                memcpy(&more, record.data() + o + sizeof h + sizeof desc + i * sizeof more, sizeof more);
+                if (!more.texture_obj_id) continue;
+                std::lock_guard<std::mutex> tracing(trace_lock_);
+                auto f = formats_.find(more.texture_obj_id);
+                auto k = kinds_.find(more.texture_obj_id);
+                snprintf(one, sizeof one, "+%u#%llx/f%u%c/%c%c", i, (unsigned long long)(more.texture_obj_id & 0xffff),
+                         f != formats_.end() ? f->second : 0, k != kinds_.end() && k->second ? k->second : '?',
+                         more.load_action == 1 ? 'L' : more.load_action == 2 ? 'C' : '-',
+                         more.store_action == 1 ? 'S' : more.store_action == 0 ? '-' : 'r');
+                text += one;
+              }
             }
           } else if (h.tag == 2) {
             ++c.computes;
@@ -1876,6 +1955,35 @@ class Host {
             snprintf(one, sizeof one, " %s(%llx,%llu)", h.tag == 5 ? "signal" : "wait", (unsigned long long)body[0],
                      (unsigned long long)body[1]);
             end_pass(), text += one;
+          } else if (g_trace_draws && h.tag == RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE && h.len >= sizeof h + 8) {
+            // --trace-draws: the fragment function of each pipeline a pass sets, and how many
+            // draws it had (the count follows the name of the one before).
+            uint64_t id;
+            memcpy(&id, record.data() + o + sizeof h, sizeof id);
+            std::lock_guard<std::mutex> tracing(trace_lock_);
+            auto it = names_.find(id);
+            if (pass_draws != pipeline_draws) text += "*" + std::to_string(pass_draws - pipeline_draws);
+            pipeline_draws = pass_draws;
+            text += " {" + (it != names_.end() ? it->second : std::string("?")) + "}";
+          } else if (g_trace_draws && h.tag == RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE && h.len >= sizeof h + 16) {
+            uint64_t d[2];  // the texture, the index
+            memcpy(d, record.data() + o + sizeof h, sizeof d);
+            std::lock_guard<std::mutex> tracing(trace_lock_);
+            auto it = sizes_.find(d[0]);
+            auto f = formats_.find(d[0]);
+            char one[96];
+            auto k = kinds_.find(d[0]);
+            snprintf(one, sizeof one, " t%llu=#%llx:%ux%u/f%u%c", (unsigned long long)d[1], (unsigned long long)(d[0] & 0xffff),
+                     it != sizes_.end() ? it->second.first : 0, it != sizes_.end() ? it->second.second : 0,
+                     f != formats_.end() ? f->second : 0, k != kinds_.end() && k->second ? k->second : '?');
+            text += one;
+          } else if (g_trace_draws && h.tag == RGFX_OP_RENDER_SET_SCISSOR_RECT && h.len >= sizeof h + 32) {
+            uint64_t d[4];
+            memcpy(d, record.data() + o + sizeof h, sizeof d);
+            char one[96];
+            snprintf(one, sizeof one, " s%llu,%llu+%llux%llu", (unsigned long long)d[0], (unsigned long long)d[1],
+                     (unsigned long long)d[2], (unsigned long long)d[3]);
+            text += one;
           } else if (g_trace && h.tag == RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE && h.len >= sizeof h + 8) {
             // A compute encoder's kernel, the textures it is given and what it dispatches.
             uint64_t id;
@@ -1894,6 +2002,10 @@ class Host {
             snprintf(one, sizeof one, " t%ux%u/f%u", it != sizes_.end() ? it->second.first : 0,
                      it != sizes_.end() ? it->second.second : 0, f != formats_.end() ? f->second : 0);
             text += one;
+            if (g_trace_draws) {
+              snprintf(one, sizeof one, "#%llx", (unsigned long long)(id & 0xffff));
+              text += one;
+            }
           } else if (g_trace && h.tag == RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH && h.len >= sizeof h + 16) {
             uint64_t d[2];
             memcpy(d, record.data() + o + sizeof h, sizeof d);
@@ -2505,6 +2617,7 @@ class Host {
   std::map<uint64_t, std::pair<uint32_t, uint32_t>> sizes_;           // a texture's width and height
   std::unordered_map<uint64_t, std::string> names_;  // a compute pipeline's function, by its object
   std::unordered_map<uint64_t, uint32_t> formats_;   // a texture's pixel format
+  std::unordered_map<uint64_t, char> kinds_;         // how a texture was made (note_texture)
   std::unordered_map<uint64_t, uint64_t> where_;     // a heap's or a buffer's place in the region
   std::unordered_map<std::string, int> shown_;       // how often a kernel's uniforms were printed
   std::map<std::pair<uint64_t, uint64_t>, std::string> posted_text_;  // (queue, seqno): what a buffer holds
@@ -2575,6 +2688,19 @@ int main(int argc, char** argv) {
       surface_ram_mib = strtoull(argv[++arg], nullptr, 0);
     } else if (!strcmp(argv[arg], "--trace")) {
       g_trace = g_verbose = true;
+    } else if (!strcmp(argv[arg], "--trace-draws")) {
+      g_trace_draws = g_trace = g_verbose = true;
+    } else if (!strcmp(argv[arg], "--env") && arg + 1 < argc) {
+      // NAME=VALUE, set before the library is loaded: its own switches, for a boot's own run.
+      char* pair = strdup(argv[++arg]);
+      char* value = strchr(pair, '=');
+      if (!value) {
+        fprintf(stderr, "gpu-host: --env takes NAME=VALUE\n");
+        return 2;
+      }
+      *value = 0;
+      setenv(pair, value + 1, 1);
+      free(pair);
     } else if (!strcmp(argv[arg], "--no-batch")) {
       g_batch = false;
     } else {
@@ -2583,12 +2709,16 @@ int main(int argc, char** argv) {
   }
   if (argc - arg != 1) {
     fprintf(stderr,
-            "usage: gpu-host [-v] [--trace] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch] SOCKET\n"
+            "usage: gpu-host [-v] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch] SOCKET\n"
             "  SOCKET           \"@name\" is a socket in the abstract namespace\n"
             "  --surface-ram N  the IOSurfaces' memory, which the GPU uses in place: N MiB (1024; 0: none,\n"
             "                   every surface is copied)\n"
             "  --trace          -v, and a line for each command buffer the GPU completed: when it ran, how\n"
             "                   long, its encoders, each render pass's first colour, load, store and draws\n"
+            "  --trace-draws    --trace, and in each render pass the fragment function of every pipeline\n"
+            "                   it sets, with the draws made with it, its scissors and its fragment\n"
+            "                   textures; every texture with the low bits of its object\n"
+            "  --env NAME=VALUE the environment variable, set before the library is loaded\n"
             "  --no-batch       the bundle's creates and destroys one a call, not held and sent together\n"
             "  --display RELAY  the panel's pictures go to the app as the GPU's buffers; RELAY is the\n"
             "                   command that runs the display link's relay as the app's user\n");

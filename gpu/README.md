@@ -105,7 +105,7 @@ the GPU for `cameracaptured`, SwiftUI's RenderBox on the GPU.
 ## Tests
 
 ```sh
-scripts/build-guest.sh                           # tests/guest: metaldev, metaltri, metalsurf, metalblur
+scripts/build-guest.sh                           # tests/guest: metaldev, metaltri, metalsurf, metalblur, metalfetch
 scripts/test-gpu.sh /usr/local/bin/metaltri      # a triangle and a compute pass, read back
 scripts/test-gpu.sh --record /usr/local/bin/metaldev   # a device object from the record
 scripts/test-gpu.sh --script gpu/tests/regress.sh      # ikernel's tests with a host beside them
@@ -120,6 +120,24 @@ the library go to the app's `files/dev` and run from there, so the package is no
 involved and a change needs no new one. The Metal bundle is the root's, shared with the
 system of that root: the script puts the build's there where it differs and refuses while
 that system runs. `gpu/tests/lib-tests.sh` runs the library's own tests on the device.
+
+`tests/guest/metalfetch.m` is the attachment-read test: a fragment function that reads
+the colour it draws into (`[[color(n)]]`), checked pixel by pixel against what Metal
+leaves. Its arguments shape the pass after the one Core Animation composites in:
+
+```sh
+# metalfetch [WIDTH HEIGHT [FORMAT [CELLS [ROUNDS [HEAP [THREE [SURFACE [OVERLAP [PLAIN [MIXED]]]]]]]]]]
+scripts/test-gpu.sh /usr/local/bin/metalfetch 512 512 115 4 2        # the plain shape
+scripts/test-gpu.sh /usr/local/bin/metalfetch 1170 2532 80 10 2 0 1 1  # three attachments, over a surface
+```
+
+`THREE` gives the pass three colour attachments as Core Animation's have (the stored one,
+then `RGBA16Float` and `R32Float` neither loaded nor stored), `SURFACE` renders into an
+IOSurface's texture, `HEAP` puts the target in a heap, `OVERLAP` makes each reading draw
+two triangles over each other (Metal orders them in primitive order), `PLAIN` makes the
+two scratch attachments Private rather than Memoryless, and `MIXED` puts draws that write
+colour 0 alone between the reading ones. Every combination run on the Adreno 840 passed
+with 0 wrong pixels, so the test does not yet reproduce the garbage below.
 
 ## Measuring frame rates
 
@@ -145,6 +163,24 @@ at night, and 60 Hz whenever the screen is not being touched through Android's i
 `gpu-host -v` (the default) logs once a second per client its calls and the GPU's time;
 `HOST_FLAGS=--trace` a line per command buffer; `kill -USR1` of the host dumps its rings
 and queues to its log.
+
+`--trace-draws` is `--trace` with each render pass opened up: the fragment function of
+every pipeline the pass sets, with `*N` for the draws made with it, the scissors, the
+fragment textures and every colour attachment. A pass reads
+
+```
+#68/f80i+1#69/f115p/--+2#6a/f55p/-- R1170x2532/LS {fixed_frag_lph_cph} s0,0+1170x2532*4 …
+```
+
+— colour 0 is object `#68`, pixel format 80, made from an IOSurface (`i`), loaded and
+stored; colours 1 and 2 are Private textures (`p`) of formats 115 and 55 that the pass
+neither loads nor stores. The letter after a texture's format says how it was made: `p`
+on its own, `h` in a heap, `b` over a buffer, `l` linear over one, `i` an IOSurface's,
+`m` managed, `s` shared, `x` a shared one opened, `v` a view; upper case for Memoryless.
+
+`--env NAME=VALUE` sets an environment variable before the library is loaded, for the
+library's own diagnostics in a working copy. In the app both go in `files/gpu-host.args`,
+one per line, which replaces the host's `-v` for that boot.
 
 ## Finding out what happens
 
@@ -182,16 +218,48 @@ and queues to its log.
   have not been run.
 - `cameracaptured` gets no GPU, Core Animation's precompiled pipelines and compressed
   images are off, SwiftUI's RenderBox draws on the CPU (`scripts/boot-gpu.sh` says why:
-  an Adreno shader compiler crash, and reads of the attachment being drawn into, which
-  metal2vulkan refuses without `VK_EXT_attachment_feedback_loop_layout`).
+  an Adreno shader compiler crash, and reads of the attachment being drawn into, whose
+  form on this phone is the one the garbage above comes from).
 - Core Animation's compute kernels are slow on Adreno (an imageblock is emulated with
   threadgroup memory and barriers). Its blurs are switched to render passes for that; the
-  backdrop's capture and the variable blur still run as kernels (with
-  `CA_DISABLE_BACKDROP_COMPUTE`, `CA_DISABLE_COMPUTE_COPY_BASE_MIP` and
-  `CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR` as well, tried together, no kernel is left, but
-  widgets get garbage at their corners). `tests/guest/metalblur.m` times one of the
-  kernels by itself.
-- The App Library's lower folders are drawn with noise around them.
+  backdrop's capture and the variable blur still run as kernels.
+  `tests/guest/metalblur.m` times one of the kernels by itself.
+- **Garbage where a shader reads the attachment it draws into.** The Today View's widget
+  corners show coloured speckle and the App Library's folders noise behind them; software
+  rendering has neither. Both come from one path, found by turning parts of it off one at
+  a time and comparing the App Library against a known-clean picture of the same scene
+  (pixels that differ over the pods' area; the scene repeats exactly, so two clean boots
+  differ in 0 pixels):
+
+  | What was changed | Pixels differing |
+  | --- | --- |
+  | nothing (as it ships) | 73662 |
+  | heap textures zeroed as they are made | 73790 |
+  | `VK_EXT_rasterization_order_attachment_access` enabled (the device has it) | 73403 |
+  | every unwritten input-attachment binding filled | 84351 |
+  | IOSurfaces copied rather than used in place (`--surface-ram 0`) | 19899 |
+  | attachments a draw may read loaded rather than left alone | 18030 |
+  | Memoryless attachments cleared to zero on load | 9924 |
+  | attachments the pass does not load cleared | 5911, 9846 (two boots) |
+  | **`[[color(n)]]` reads taken through the copy form** | **0** |
+  | every attachment read taken through the copy form | 0 |
+
+  So the garbage is in the `[[color(n)]]` read through Vulkan's input attachment, not in
+  the texture-slot read beside it (turning *that* off leaves 223825, since more reads then
+  go through copies), and not in what the attachments hold before the pass: clearing them
+  removes most of the garbage but what is left still differs from boot to boot.
+  `metal2vulkan` takes this path on a device without
+  `VK_EXT_attachment_feedback_loop_layout`, which this phone lacks.
+
+  Reading every `[[color(n)]]` through the copy form instead costs no frame rate that the
+  measurements separate: flinging the Home Screen gave 57 and 79 frames a second with the
+  path on and 68 and 43 with it off, four boots interleaved, while taking *every*
+  attachment read through the copy form gave 42 to 49 against 60 to 66. What is left is to
+  find why the read itself is wrong — both paths end in the same `OpImageRead` of the
+  input attachment, so the fault is likely in how the draws are ordered or in the
+  descriptor, not in the read — and to fix it in a form that can ship: the switches used
+  here are `M2V_DIAG_*` environment variables in a working copy, which metal2vulkan's
+  rules do not allow on a product path.
 - Video: a YCbCr `444f` plane texture samples a wrong green on Adreno, and render targets
   of the `RGB84442P` plane format are refused.
 - In `gpu-host`: surface seeds and refills, dormant blocks and the copying form of the
