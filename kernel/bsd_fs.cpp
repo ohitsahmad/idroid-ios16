@@ -25,6 +25,7 @@
 
 #include "darwin.h"
 #include "log.h"
+#include "memobj.h"
 #include "path.h"
 #include "trap.h"
 #include "proc.h"
@@ -710,10 +711,15 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_sendto: case B_sendto_nocancel:  // (fd, buf, len, flags, to, tolen): connected sockets only
       *out = host(send(static_cast<int>(a[0]), gp<void>(a[1]), a[2], MSG_NOSIGNAL | MSG_DONTWAIT));
       return true;
-    case B_recvfrom: case B_recvfrom_nocancel:  // (fd, buf, len, flags, from, fromlen*)
-      *out = host(recv(static_cast<int>(a[0]), gp<void>(a[1]), a[2], (a[3] & 0x80) ? MSG_DONTWAIT : 0));
+    case B_recvfrom: case B_recvfrom_nocancel: {  // (fd, buf, len, flags, from, fromlen*)
+      int rflags = (a[3] & 0x80) ? MSG_DONTWAIT : 0;
+      ssize_t r = recv(static_cast<int>(a[0]), gp<void>(a[1]), a[2], rflags);
+      if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
+        r = recv(static_cast<int>(a[0]), gp<void>(a[1]), a[2], rflags);
+      *out = host(r);
       if (a[5]) memset(gp<void>(a[5]), 0, 4);
       return true;
+    }
     case B_getsockopt: {
       // (fd, level, name, value, len*): zeroes of the size asked for.
       uint32_t len = 0;

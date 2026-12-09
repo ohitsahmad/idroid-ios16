@@ -544,6 +544,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
             hi = b2;
             off = o;
             prot = (perm[0] == 'r' ? 1 : 0) | (perm[1] == 'w' ? 2 : 0) | (perm[2] == 'x' ? 4 : 0);
+            prot = memobj::logical_prot(lo, prot);
             shared = perm[3] == 's';
             found = true;
           }
@@ -580,8 +581,8 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
         n = r.simple(1);  // KERN_INVALID_ADDRESS
         return 0;
       }
-      memmove(reinterpret_cast<void*>(dst), reinterpret_cast<void*>(src), size);
-      n = r.simple(KERN_SUCCESS);
+      int kr = memobj::vm_copy(src, size, dst);
+      n = r.simple(kr);
       return 0;
     }
     case gen::MIG_mach_port_extract_right: {

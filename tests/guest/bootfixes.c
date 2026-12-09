@@ -34,6 +34,12 @@ extern int fileport_makeport(int fd, mach_port_t* port);
 extern kern_return_t mach_voucher_attr_command(mach_voucher_t, mach_voucher_attr_key_t, mach_voucher_attr_command_t,
                                                mach_voucher_attr_content_t, mach_voucher_attr_content_size_t,
                                                mach_voucher_attr_content_t, mach_voucher_attr_content_size_t*);
+extern kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t*, mach_vm_size_t, int);
+extern kern_return_t mach_vm_deallocate(vm_map_t, mach_vm_address_t, mach_vm_size_t);
+extern kern_return_t mach_vm_copy(vm_map_t, mach_vm_address_t, mach_vm_size_t, mach_vm_address_t);
+extern kern_return_t mach_vm_map(vm_map_t, mach_vm_address_t*, mach_vm_size_t, mach_vm_offset_t, int,
+                                 mem_entry_name_port_t, memory_object_offset_t, boolean_t,
+                                 vm_prot_t, vm_prot_t, vm_inherit_t);
 
 static void* pidpath_worker(void* arg) {
   int* fail = (int*)arg;
@@ -469,6 +475,108 @@ int main(void) {
               v0 == 3.141592653589793 && v8 == -2.718281828459045);
     printf("fast-svc (tp=%#llx pid=%d/%d enoent=%d): %s\n",
            (unsigned long long)tp, (int)raw_pid, (int)lib_pid, bad_err, ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
+
+  // 15. Zero-copy CoW mach_vm_copy + mach_make_memory_entry_64(VM_COPY):
+  //     - repeated vm_copy + VM_COPY entries share snapshot without corrupting across writes;
+  //     - host read() syscall into a write-protected CoW page transparently unprotects & succeeds;
+  //     - VM_SHARE mutable entries still propagate writes across mappings.
+  {
+    const mach_vm_size_t kSz = 256 * 1024;
+    mach_vm_address_t src = 0, dst1 = 0, dst2 = 0, dst3 = 0, dst4 = 0;
+    mach_vm_address_t v1 = 0, v2 = 0, v3 = 0, sh_src = 0, sh_view = 0;
+    mach_port_t e1 = MACH_PORT_NULL, e2 = MACH_PORT_NULL, e3 = MACH_PORT_NULL, esh = MACH_PORT_NULL;
+    int ok = 1;
+
+    if (mach_vm_allocate(mach_task_self(), &src, kSz, VM_FLAGS_ANYWHERE) != KERN_SUCCESS ||
+        mach_vm_allocate(mach_task_self(), &dst1, kSz, VM_FLAGS_ANYWHERE) != KERN_SUCCESS ||
+        mach_vm_allocate(mach_task_self(), &dst2, kSz, VM_FLAGS_ANYWHERE) != KERN_SUCCESS ||
+        mach_vm_allocate(mach_task_self(), &dst3, kSz, VM_FLAGS_ANYWHERE) != KERN_SUCCESS ||
+        mach_vm_allocate(mach_task_self(), &dst4, kSz, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+      ok = 0;
+    } else {
+      memset((void*)src, 0xAA, kSz);
+      memory_object_size_t sz1 = kSz, sz2 = kSz, sz3 = kSz;
+      const vm_prot_t kVmCopyRW = VM_PROT_READ | VM_PROT_WRITE | 0x000040 | 0x200000;
+      if (mach_vm_copy(mach_task_self(), src, kSz, dst1) != KERN_SUCCESS ||
+          mach_make_memory_entry_64(mach_task_self(), &sz1, dst1, kVmCopyRW, &e1, MACH_PORT_NULL) != KERN_SUCCESS ||
+          mach_vm_copy(mach_task_self(), src, kSz, dst2) != KERN_SUCCESS ||
+          mach_make_memory_entry_64(mach_task_self(), &sz2, dst2, kVmCopyRW, &e2, MACH_PORT_NULL) != KERN_SUCCESS) {
+        ok = 0;
+      }
+      if (ok && (mach_vm_map(mach_task_self(), &v1, kSz, 0, VM_FLAGS_ANYWHERE, e1, 0, FALSE,
+                             VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_COPY) != KERN_SUCCESS ||
+                 mach_vm_map(mach_task_self(), &v2, kSz, 0, VM_FLAGS_ANYWHERE, e2, 0, FALSE,
+                             VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_COPY) != KERN_SUCCESS)) {
+        ok = 0;
+      }
+      // Verify initial snapshot bytes, then mutate src (CoW fault!) and v1 (client isolation!).
+      if (ok) {
+        uint8_t* ps = (uint8_t*)src;
+        uint8_t* p1 = (uint8_t*)v1;
+        uint8_t* p2 = (uint8_t*)v2;
+        if (p1[0] != 0xAA || p1[kSz - 1] != 0xAA || p2[0] != 0xAA || p2[kSz - 1] != 0xAA) ok = 0;
+        ps[0] = 0xBB;
+        ps[200000] = 0xBB;
+        p1[0] = 0xCC;
+        // v2 must still see original 0xAA (isolated from both src and v1 writes!).
+        if (p2[0] != 0xAA || p2[200000] != 0xAA || ps[0] != 0xBB || p1[0] != 0xCC) ok = 0;
+        // Fresh copy after src mutation must see 0xBB.
+        if (mach_vm_copy(mach_task_self(), src, kSz, dst3) != KERN_SUCCESS ||
+            mach_make_memory_entry_64(mach_task_self(), &sz3, dst3, kVmCopyRW, &e3, MACH_PORT_NULL) != KERN_SUCCESS ||
+            mach_vm_map(mach_task_self(), &v3, kSz, 0, VM_FLAGS_ANYWHERE, e3, 0, FALSE,
+                        VM_PROT_READ, VM_PROT_READ, VM_INHERIT_COPY) != KERN_SUCCESS) {
+          ok = 0;
+        } else {
+          uint8_t* p3 = (uint8_t*)v3;
+          if (p3[0] != 0xBB || p3[200000] != 0xBB || p3[1] != 0xAA) ok = 0;
+        }
+        // Host read() syscall into write-protected CoW page dst4 must unprotect & succeed.
+        int pfd[2] = {-1, -1};
+        if (ok && mach_vm_copy(mach_task_self(), src, kSz, dst4) == KERN_SUCCESS && pipe(pfd) == 0) {
+          (void)write(pfd[1], "HELLO_COW", 9);
+          ssize_t rr = read(pfd[0], (void*)dst4, 9);
+          close(pfd[0]);
+          close(pfd[1]);
+          if (rr != 9 || memcmp((void*)dst4, "HELLO_COW", 9) != 0 || ps[0] != 0xBB) ok = 0;
+        } else if (ok) {
+          ok = 0;
+        }
+      }
+    }
+    // Verify mutable VM_SHARE still propagates writes across mappings.
+    if (ok && mach_vm_allocate(mach_task_self(), &sh_src, 64 * 1024, VM_FLAGS_ANYWHERE) == KERN_SUCCESS) {
+      memset((void*)sh_src, 0x11, 64 * 1024);
+      memory_object_size_t sh_sz = 64 * 1024;
+      if (mach_make_memory_entry_64(mach_task_self(), &sh_sz, sh_src,
+                                    VM_PROT_READ | VM_PROT_WRITE | 0x400000 /*VM_SHARE*/, &esh,
+                                    MACH_PORT_NULL) != KERN_SUCCESS ||
+          mach_vm_map(mach_task_self(), &sh_view, 64 * 1024, 0, VM_FLAGS_ANYWHERE, esh, 0, FALSE,
+                      VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_SHARE) != KERN_SUCCESS) {
+        ok = 0;
+      } else {
+        ((uint8_t*)sh_view)[42] = 0x77;
+        if (((uint8_t*)sh_src)[42] != 0x77) ok = 0;
+      }
+    } else if (ok) {
+      ok = 0;
+    }
+    if (e1) mach_port_deallocate(mach_task_self(), e1);
+    if (e2) mach_port_deallocate(mach_task_self(), e2);
+    if (e3) mach_port_deallocate(mach_task_self(), e3);
+    if (esh) mach_port_deallocate(mach_task_self(), esh);
+    if (v1) mach_vm_deallocate(mach_task_self(), v1, kSz);
+    if (v2) mach_vm_deallocate(mach_task_self(), v2, kSz);
+    if (v3) mach_vm_deallocate(mach_task_self(), v3, kSz);
+    if (src) mach_vm_deallocate(mach_task_self(), src, kSz);
+    if (dst1) mach_vm_deallocate(mach_task_self(), dst1, kSz);
+    if (dst2) mach_vm_deallocate(mach_task_self(), dst2, kSz);
+    if (dst3) mach_vm_deallocate(mach_task_self(), dst3, kSz);
+    if (dst4) mach_vm_deallocate(mach_task_self(), dst4, kSz);
+    if (sh_src) mach_vm_deallocate(mach_task_self(), sh_src, 64 * 1024);
+    if (sh_view) mach_vm_deallocate(mach_task_self(), sh_view, 64 * 1024);
+    printf("memobj-cow (copy+iso+read+share): %s\n", ok ? "ok" : "FAIL");
     bad += !ok;
   }
 

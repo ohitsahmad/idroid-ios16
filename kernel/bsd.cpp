@@ -24,6 +24,7 @@
 #include "darwin.h"
 #include "loader.h"
 #include "log.h"
+#include "memobj.h"
 #include "path.h"
 #include "signals.h"
 #include "threads.h"
@@ -197,6 +198,7 @@ Sys do_mmap(const uint64_t* a) {
   int lflags = MAP_FIXED | ((flags & d::MAP_SHARED_) ? MAP_SHARED : MAP_PRIVATE);
   if (anon) lflags |= MAP_ANONYMOUS;
   if (flags & d::MAP_NORESERVE_) lflags |= MAP_NORESERVE;
+  memobj::on_unmap(addr, len);
   void* r = mmap(reinterpret_cast<void*>(addr), len, prot, lflags, anon ? -1 : fd, anon ? 0 : off);
   if (r == MAP_FAILED) {
     int e = errno;
@@ -742,6 +744,7 @@ std::atomic<int> g_ulock_waiters_lock{0};
 }  // namespace
 
 void reset_sync_after_fork() {
+  memobj::reset_lock_after_fork();
   for (auto& w : g_ulock_waiters) w = {0, 0};
   g_ulock_waiters_lock.store(0);
   for (auto& g : g_mutex_grants) {
@@ -858,7 +861,12 @@ Sys do_ulock_wake(uint32_t op, uint64_t addr) {
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
   switch (n) {
     case B_exit: do_exit(static_cast<int>(a[0]));
-    case B_read: case B_read_nocancel: return host(read(static_cast<int>(a[0]), gp<void>(a[1]), a[2]));
+    case B_read: case B_read_nocancel: {
+      ssize_t r = read(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
+      if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
+        r = read(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
+      return host(r);
+    }
     case B_write: case B_write_nocancel: {
       if (log_on(Log::kTrap) && a[2] < 1024) {
         char t[200];
@@ -876,13 +884,29 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       return host(r);
     }
-    case B_pread: case B_pread_nocancel: return host(pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3])));
+    case B_pread: case B_pread_nocancel: {
+      ssize_t r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
+      if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
+        r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
+      return host(r);
+    }
     case B_pwrite: case B_pwrite_nocancel: return host(pwrite(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3])));
     // Guarded variants (fd, guard*, ...): the guard only makes misuse of the fd fatal.
     case B_guarded_write_np: return host(write(static_cast<int>(a[0]), gp<void>(a[2]), a[3]));
     case B_guarded_pwrite_np: return host(pwrite(static_cast<int>(a[0]), gp<void>(a[2]), a[3], static_cast<off_t>(a[4])));
     case B_guarded_writev_np: return host(writev(static_cast<int>(a[0]), gp<iovec>(a[2]), static_cast<int>(a[3])));
-    case B_readv: case B_readv_nocancel: return host(readv(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2])));
+    case B_readv: case B_readv_nocancel: {
+      auto* iov = gp<iovec>(a[1]);
+      int cnt = static_cast<int>(a[2]);
+      ssize_t r = readv(static_cast<int>(a[0]), iov, cnt);
+      if (r < 0 && errno == EFAULT && cnt > 0 && cnt <= 1024) {
+        bool hit = false;
+        for (int i = 0; i < cnt; ++i)
+          hit |= memobj::prepare_write(reinterpret_cast<uint64_t>(iov[i].iov_base), iov[i].iov_len);
+        if (hit) r = readv(static_cast<int>(a[0]), iov, cnt);
+      }
+      return host(r);
+    }
     case B_writev: case B_writev_nocancel: {
       if (log_on(Log::kTrap) && (a[0] == 1 || a[0] == 2)) {
         const iovec* v = gp<iovec>(a[1]);
@@ -1105,6 +1129,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (!vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
       int prot = linux_prot(a[2]);
       if (prot & PROT_WRITE) vm::note_ro_cache_write(addr, len);
+      memobj::on_protect(addr, len, prot);
       return host(mprotect(reinterpret_cast<void*>(addr), len, prot));
     }
     case B_mincore: {
@@ -1134,6 +1159,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (a[2] == 11 && a[1]) {
         uint64_t lo = a[0], hi = a[0] + a[1];
         if (!vm::range_in_guest(lo, a[1])) return Sys::fail(d::EINVAL_);
+        memobj::prepare_write(lo, a[1]);
         uint64_t plo = (lo + 4095) & ~4095ull, phi = hi & ~4095ull;
         if (plo < phi) {
           if (madvise(reinterpret_cast<void*>(plo), phi - plo, MADV_DONTNEED) != 0 ||

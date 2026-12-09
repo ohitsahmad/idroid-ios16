@@ -23,6 +23,7 @@
 #include "kevent.h"
 #include "loader.h"
 #include "log.h"
+#include "memobj.h"
 #include "proc.h"
 #include "trap.h"
 #include "vm.h"
@@ -416,6 +417,10 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
   }
   // A write into memory that is being made shareable: it waited, and goes again.
   if (sig == SIGSEGV && vm::write_held(reinterpret_cast<uint64_t>(si->si_addr))) return;
+  // A write into a write-protected CoW snapshot range: restore writability and retry.
+  if (sig == SIGSEGV && si->si_code == SEGV_ACCERR &&
+      pc != reinterpret_cast<uint64_t>(si->si_addr) &&
+      memobj::on_write_fault(reinterpret_cast<uint64_t>(si->si_addr))) return;
   if (!vm::in_guest(pc)) {
     // A fault in the kernel itself: report and die with the default action.
     logf("ikernel: host fault signal %d pc %#llx lr %#llx addr %#llx (%s)", sig, (unsigned long long)pc,

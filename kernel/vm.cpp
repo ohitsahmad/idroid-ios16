@@ -13,6 +13,7 @@
 #include <mutex>
 
 #include "log.h"
+#include "memobj.h"
 #include "shm.h"
 
 namespace idroid::vm {
@@ -111,6 +112,7 @@ void reserve_all() {
 }
 
 void reset() {
+  memobj::reset_local();
   mmap(reinterpret_cast<void*>(kGuestLo), kGuestHi - kGuestLo, PROT_NONE,
        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
   // (Not memset: untouched pages of the map stay shared with the parent.)
@@ -120,6 +122,7 @@ void reset() {
 }
 
 void reset_keeping(const Range* kept, int nkept) {
+  memobj::reset_local();
   uint64_t cur = kGuestLo;
   for (int i = 0; i < nkept; ++i) {
     if (kept[i].lo > cur) {
@@ -202,6 +205,7 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align) {
 
 void release(uint64_t addr, uint64_t len) {
   len = round_up(len);
+  memobj::on_unmap(addr, len);
   note_ro_cache_write(addr, len);
   ILOG(kVm, "release %#llx+%#llx", (unsigned long long)addr, (unsigned long long)len);
   mmap(reinterpret_cast<void*>(addr), len, PROT_NONE,
@@ -241,6 +245,7 @@ int map_anon(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, in
     return 3;
   }
   if (!(flags & 1)) note_ro_cache_write(addr, len);
+  memobj::on_unmap(addr, len);
   if (mmap(reinterpret_cast<void*>(addr), len, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
     return 3;
   mark(addr, len, true);
@@ -255,6 +260,7 @@ int protect(uint64_t a, uint64_t size, int prot) {
   if (!len) return 0;
   if (!range_in_guest(addr, len)) return 1;
   if (prot & PROT_WRITE) note_ro_cache_write(addr, len);
+  memobj::on_protect(addr, len, prot);
   return mprotect(reinterpret_cast<void*>(addr), len, prot) == 0 ? 0 : 2;  // KERN_PROTECTION_FAILURE
 }
 
@@ -266,6 +272,7 @@ int deallocate(uint64_t a, uint64_t size) {
 
 bool write_code(uint64_t addr, const void* bytes, size_t n) {
   uint64_t page = round_down(addr), len = round_up(addr + n) - page;
+  memobj::prepare_write(page, len);
   note_ro_cache_write(page, len);
   void* at = reinterpret_cast<void*>(page);
   if (mprotect(at, len, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
@@ -306,6 +313,7 @@ int64_t monotonic_ns() {
 }  // namespace
 
 bool make_shareable(uint64_t addr, uint64_t len, int prot) {
+  memobj::prepare_write(addr, len);
   note_ro_cache_write(addr, len);
   int fd = static_cast<int>(syscall(SYS_memfd_create, "ikernel-twice", 1 /*MFD_CLOEXEC*/));
   if (fd < 0) return false;
@@ -336,6 +344,7 @@ bool make_shareable(uint64_t addr, uint64_t len, int prot) {
 }
 
 bool share_at(uint64_t src, uint64_t len, uint64_t dst) {
+  memobj::on_unmap(dst, len);
   note_ro_cache_write(dst, len);
   // An old size of 0 maps a shared mapping's pages again and leaves the mapping where it is.
   return mremap(reinterpret_cast<void*>(src), 0, len, MREMAP_MAYMOVE | MREMAP_FIXED,
