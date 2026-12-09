@@ -35,6 +35,17 @@ void reserve_all();
 // Drops every guest mapping and starts over (exec).
 void reset();
 
+struct Range { uint64_t lo, hi; };  // page-aligned [lo, hi)
+// Drops every guest mapping except the sorted, non-overlapping `kept` ranges (inherited
+// read-only shared cache segments) and starts over.
+void reset_keeping(const Range* kept, int nkept);
+// Registers the immutable read-only shared cache ranges so any subsequent write/unmap
+// overlapping them forces a full remap on the next exec.
+void set_ro_cache_ranges(const Range* ranges, int nranges);
+void note_ro_cache_write(uint64_t addr, uint64_t len);
+bool ro_cache_dirty();
+void clear_ro_cache_dirty();
+
 // Marks [addr, addr+len) used or free in the allocator (no host mapping change).
 void mark(uint64_t addr, uint64_t len, bool used);
 bool is_free(uint64_t addr, uint64_t len);

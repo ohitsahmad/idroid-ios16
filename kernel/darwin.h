@@ -73,10 +73,11 @@ void stat_from_linux(const struct ::stat& in, stat64_* out);
 // owner access added, and the guest's own mode lives in the xattr user.idroid.mode.
 // Either a host path (lchmod semantics when !follow) or an fd.
 int set_guest_mode(const char* host_path, int fd, uint32_t mode, bool follow = true);
-// Puts the guest's mode into a host stat result.
-void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool follow = true);
+// Puts the guest's mode into a host stat result (owner/mode lookups can be skipped when unneeded).
+void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool follow = true,
+                      bool need_owner = true, bool need_mode = true);
 // Guest file owner (kept in an xattr; the host's is the App's). A new file is its creator's.
-void set_owner(const char* host_path, int fd, uint32_t uid, uint32_t gid, bool follow = true);
+void set_owner(const char* host_path, int fd, uint32_t uid, uint32_t gid, bool follow = true, bool is_new = false);
 // BSD file flags (chflags/fchflags, e.g. UF_DATAVAULT), persisted in user.idroid.flags.
 int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow = true);
 uint32_t get_guest_flags(const char* host_path, int fd, bool follow = true);

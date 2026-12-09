@@ -94,6 +94,7 @@ struct Port {
   uint32_t pd_notify;  // MACH_NOTIFY_PORT_DESTROYED: where the receive right goes when it would die
   int32_t owner_task;  // kernel objects that are a task's (its threads, its semaphores): that
                        // task; they end with it. -1: none
+  uint32_t owner_prev, owner_next;  // intrusive list on owner_task's owned_head
 };
 
 struct Entry {
@@ -119,16 +120,20 @@ struct Task {
   uint32_t special[16];         // special ports (port ids, a send right each)
   uint32_t registered[3];       // mach_ports_register / PSPA_REGISTERED_PORTS
   uint32_t name_next;
+  uint32_t name_hi;             // one past highest name index ever allocated in this task
   std::atomic<uint32_t> events; // kevent notifications for this task (shared futex)
   uint32_t ring[kRing];         // ports whose watcher must be told (by port id), each once
   uint32_t ring_head, ring_tail;
   bool ring_overflow;           // one did not fit: the watcher looks at every port it watches
   uint32_t owned;               // ports with owner_task == this task
+  uint32_t owned_head;          // head of intrusive doubly-linked list of owned ports
+  bool ever_used;               // slot has been allocated at least once
 };
 
 struct Ipc {
   shm::Lock lock;
   uint32_t port_next;
+  uint32_t task_hi;             // one past highest task slot ever allocated
   uint32_t host_port, host_priv_port, clock_port;
   uint32_t host_special[64];  // host special ports set by launchd (port ids, a send right each)
   Port ports[kMaxPorts];
@@ -189,12 +194,14 @@ uint32_t alloc_port(Kind kind) {
 
 uint32_t alloc_name_in(int t, uint32_t want = 0) {
   Entry* tbl = names(t);
+  Task& tk = g->tasks[t];
   if (want) {
-    tbl[index_of(want)] = {};
-    tbl[index_of(want)].used = true;
+    uint32_t idx = index_of(want);
+    tbl[idx] = {};
+    tbl[idx].used = true;
+    if (idx + 1 > tk.name_hi) tk.name_hi = idx + 1;
     return want;
   }
-  Task& tk = g->tasks[t];
   for (uint32_t n = 0; n < kMaxNames; ++n) {
     uint32_t i = tk.name_next++;
     if (tk.name_next >= kMaxNames) tk.name_next = 0x10;
@@ -202,10 +209,36 @@ uint32_t alloc_name_in(int t, uint32_t want = 0) {
     if (!tbl[i].used) {
       tbl[i] = {};
       tbl[i].used = true;
+      if (i + 1 > tk.name_hi) tk.name_hi = i + 1;
       return name_of(i);
     }
   }
   fatal("ipc: out of names");
+}
+
+void owner_link(int t, uint32_t id) {
+  Task& tk = g->tasks[t];
+  Port& p = g->ports[id];
+  p.owner_task = t;
+  p.owner_prev = 0;
+  p.owner_next = tk.owned_head;
+  if (tk.owned_head) g->ports[tk.owned_head].owner_prev = id;
+  tk.owned_head = id;
+  tk.owned++;
+}
+
+void owner_unlink(uint32_t id) {
+  Port& p = g->ports[id];
+  int t = p.owner_task;
+  if (t < 0) return;
+  Task& tk = g->tasks[t];
+  if (p.owner_prev) g->ports[p.owner_prev].owner_next = p.owner_next;
+  else if (tk.owned_head == id) tk.owned_head = p.owner_next;
+  if (p.owner_next) g->ports[p.owner_next].owner_prev = p.owner_prev;
+  p.owner_prev = 0;
+  p.owner_next = 0;
+  p.owner_task = -1;
+  if (tk.owned) tk.owned--;
 }
 uint32_t alloc_name(uint32_t want = 0) { return alloc_name_in(g_task, want); }
 
@@ -445,10 +478,7 @@ void enqueue(uint32_t id, Msg* m) {
 void kill_port(uint32_t id) {
   Port& p = g->ports[id];
   if (!p.used || !p.alive) return;
-  if (p.owner_task >= 0) {
-    if (g->tasks[p.owner_task].owned) g->tasks[p.owner_task].owned--;
-    p.owner_task = -1;
-  }
+  if (p.owner_task >= 0) owner_unlink(id);
   if (p.srights > 1 && !p.pd_notify && p.recv_task >= 0) {
     logf("ikernel: port %u dies with %d send rights (receiver pid %d)", id, p.srights,
          g->tasks[p.recv_task].pid);
@@ -497,7 +527,7 @@ void kill_port(uint32_t id) {
   p.tail = nullptr;
   p.count = 0;
   leave_sets(id);
-  for (int t = 0; t < kMaxTasks; ++t) {
+  for (uint32_t t = 0; t < g->task_hi; ++t) {
     if (!g->tasks[t].used) continue;
     uint32_t idx = rev(t)[id];
     // Send rights share the port's entry; send-once rights have their own: scan those
@@ -1062,13 +1092,18 @@ int new_task(int32_t pid) {
   for (int t = 0; t < kMaxTasks; ++t) {
     Task& tk = g->tasks[t];
     if (tk.used) continue;
-    // Clear the name space and reverse table left by an earlier task in this slot.
-    shm::zero(names(t), sizeof(Entry) * kMaxNames);
-    shm::zero(rev(t), sizeof(uint32_t) * kMaxPorts);
+    // Fresh slots come zero-initialized from memfd; reused slots were cleared by
+    // task_destroy(), so only reclaim memfd pages if the prior task grew very large.
+    if (tk.ever_used && tk.name_hi > 4096) {
+      shm::zero(names(t), sizeof(Entry) * tk.name_hi);
+    }
     memset(static_cast<void*>(&tk), 0, sizeof tk);
     tk.used = true;
+    tk.ever_used = true;
     tk.pid = pid;
     tk.name_next = 0x10;
+    tk.name_hi = 0x10;
+    if (static_cast<uint32_t>(t + 1) > g->task_hi) g->task_hi = static_cast<uint32_t>(t + 1);
     // Fixed names: task, host, host_priv, clock.
     tk.task_port = alloc_port(Kind::kKobj);
     g->ports[tk.task_port].kobj = mig::Kobj::kTask;
@@ -1146,23 +1181,36 @@ void task_destroy(int t) {
   Task& tk = g->tasks[t];
   if (!tk.used) return;
   Entry* tbl = names(t);
-  for (uint32_t i = 0x10; i < kMaxNames; ++i) {
+  uint32_t* rtbl = rev(t);
+  uint32_t hi = tk.name_hi;
+  if (hi > kMaxNames) hi = kMaxNames;
+  for (uint32_t i = 0x10; i < hi; ++i) {
     Entry& e = tbl[i];
     if (!e.used) continue;
-    if (e.pset) destroy_set(e.port);
-    else if (e.recv && e.port != kDead) kill_port(e.port);
-    else if (e.send_urefs && e.port != kDead) {
-      for (uint32_t k = 0; k < e.send_urefs; ++k) drop_send(e.port);
+    uint32_t ep = e.port;
+    if (e.pset) destroy_set(ep);
+    else if (e.recv && ep != kDead) kill_port(ep);
+    else if (e.send_urefs && ep != kDead) {
+      for (uint32_t k = 0; k < e.send_urefs; ++k) drop_send(ep);
     }
-    if (e.sonce && e.port != kDead)
-      for (uint32_t k = 0; k < e.sonce; ++k) notify_send_once(e.port);
+    if (e.sonce && ep != kDead)
+      for (uint32_t k = 0; k < e.sonce; ++k) notify_send_once(ep);
+    if (ep && ep != kDead && rtbl[ep] == i) rtbl[ep] = 0;
+    e = {};
+  }
+  for (uint32_t i = 0; i < 0x10; ++i) {
+    Entry& e = tbl[i];
+    if (!e.used) continue;
+    if (e.port && e.port != kDead && rtbl[e.port] == i) rtbl[e.port] = 0;
     e = {};
   }
   for (int i = 0; i < 16; ++i) drop_send(tk.special[i]);
   for (int i = 0; i < 3; ++i) drop_send(tk.registered[i]);
   // Its threads and semaphores go with it (whoever else holds a right has a dead name).
-  for (uint32_t id = 1; id < kMaxPorts && tk.owned; ++id)
-    if (g->ports[id].used && g->ports[id].owner_task == t) kill_port(id);
+  while (uint32_t id = tk.owned_head) {
+    owner_unlink(id);
+    kill_port(id);
+  }
   tk.owned = 0;
   kill_port(tk.task_port);
   tk.used = false;
@@ -1276,10 +1324,8 @@ uint32_t kobject_port(mig::Kobj kind, uint64_t data) {
   g->ports[id].kobj = kind;
   g->ports[id].kobj_data = data;
   g->ports[id].srights = 1;
-  if (kind == mig::Kobj::kThread || kind == mig::Kobj::kSemaphore) {
-    g->ports[id].owner_task = g_task;
-    g->tasks[g_task].owned++;
-  }
+  if (kind == mig::Kobj::kThread || kind == mig::Kobj::kSemaphore)
+    owner_link(g_task, id);
   return insert(id, R_SEND);
 }
 

@@ -10,6 +10,7 @@ inline constexpr size_t kMax = 4096;
 
 void set_root(const char* host_root);
 const char* root();
+size_t root_len();
 // The host directory of this boot's shared memory files (POSIX shared memory and
 // semaphores, IOSurfaces, memory entries): .ikernel-shm beside the root, where the guest
 // cannot list or clean it. A boot empties it. set_shm_parent puts it in another directory

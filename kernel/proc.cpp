@@ -237,11 +237,10 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   }
 
   ILOG(kLoad, "exec %s: fd0 %s", path_buf, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
-  vm::reset();
   iosurface::reset();
   gpu::reset();
+  loader::reset_and_map_shared_cache("/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld");
   commpage::install();
-  loader::map_shared_cache("/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld");
   loader::Image exe;
   if (int e = loader::map_executable(path_buf, &exe)) {
     logf("ikernel: cannot load %s: errno %d", path_buf, e);

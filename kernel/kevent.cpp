@@ -100,7 +100,8 @@ struct Kq {
 };
 
 constexpr int kMaxKnotes = 16384;
-constexpr int kMaxKqs = 1024;
+constexpr int kMaxKqs = 4096;
+constexpr int kWlHash = 8192;  // power of 2, >= 2 * kMaxKqs
 constexpr uint32_t NOTE_WL_THREAD_REQUEST = 0x1, NOTE_WL_SYNC_WAIT = 0x4, NOTE_WL_SYNC_WAKE = 0x8,
                    NOTE_WL_END_OWNERSHIP = 0x20, NOTE_WL_DISCOVER_OWNER = 0x80,
                    NOTE_WL_IGNORE_ESTALE = 0x100, NOTE_WL_DISCOVER_INTERMEDIATE = 0x200;
@@ -111,8 +112,61 @@ Knote g_knotes[kMaxKnotes];
 // table is megabytes; a process has tens to hundreds of knotes.
 int g_knote_end;
 Kq g_kqs[kMaxKqs];
+int g_kq_end;
+// Open-addressed map from workloop id (wl_id != 0) to kq index + 1 (0 = empty, -1 = tombstone).
+int32_t g_wl_hash[kWlHash];
+int g_wl_tombstones;
 Lock g_lock;
 int g_workq_kq = -1;
+
+inline uint32_t wl_slot_hash(uint64_t id) {
+  id ^= id >> 30;
+  id *= 0xbf58476d1ce4e5b9ull;
+  id ^= id >> 27;
+  return static_cast<uint32_t>(id) & (kWlHash - 1);
+}
+
+void wl_hash_rebuild() {
+  for (auto& v : g_wl_hash)
+    if (v) v = 0;
+  g_wl_tombstones = 0;
+  for (int i = 0; i < g_kq_end; ++i) {
+    if (!g_kqs[i].used || !g_kqs[i].wl_id) continue;
+    uint32_t h = wl_slot_hash(g_kqs[i].wl_id);
+    while (g_wl_hash[h] > 0) h = (h + 1) & (kWlHash - 1);
+    g_wl_hash[h] = i + 1;
+  }
+}
+
+int wl_hash_find(uint64_t id) {
+  if (!id) return -1;
+  uint32_t h = wl_slot_hash(id);
+  for (int probe = 0; probe < kWlHash; ++probe) {
+    int32_t v = g_wl_hash[h];
+    if (v == 0) return -1;
+    if (v > 0 && g_kqs[v - 1].used && g_kqs[v - 1].wl_id == id) return v - 1;
+    h = (h + 1) & (kWlHash - 1);
+  }
+  return -1;
+}
+
+void wl_hash_insert(uint64_t id, int kq) {
+  if (!id) return;
+  if (g_wl_tombstones > kWlHash / 4) wl_hash_rebuild();
+  uint32_t h = wl_slot_hash(id);
+  int first_tomb = -1;
+  for (int probe = 0; probe < kWlHash; ++probe) {
+    int32_t v = g_wl_hash[h];
+    if (v == 0) {
+      if (first_tomb >= 0) { g_wl_hash[first_tomb] = kq + 1; --g_wl_tombstones; }
+      else g_wl_hash[h] = kq + 1;
+      return;
+    }
+    if (v < 0 && first_tomb < 0) first_tomb = static_cast<int>(h);
+    h = (h + 1) & (kWlHash - 1);
+  }
+  wl_hash_rebuild();
+}
 
 int g_epoll = -1;
 pthread_t g_epoll_thread;
@@ -226,12 +280,12 @@ void wl_watchdog() {
   Hold h(g_lock);
   // The first deliverable knote of each kqueue, in one pass over the knotes.
   static int32_t ready[kMaxKqs];
-  for (int q = 0; q < kMaxKqs; ++q) ready[q] = -1;
+  for (int q = 0; q < g_kq_end; ++q) ready[q] = -1;
   for (int i = 0; i < g_knote_end; ++i) {
     Knote& n = g_knotes[i];
-    if (n.used && n.enabled && n.active && !n.busy && n.kq >= 0 && n.kq < kMaxKqs && ready[n.kq] < 0) ready[n.kq] = i;
+    if (n.used && n.enabled && n.active && !n.busy && n.kq >= 0 && n.kq < g_kq_end && ready[n.kq] < 0) ready[n.kq] = i;
   }
-  for (int q = 0; q < kMaxKqs; ++q) {
+  for (int q = 0; q < g_kq_end; ++q) {
     Kq& k = g_kqs[q];
     if (!k.used || !k.wl_id) { g_wl_stall[q] = 0; continue; }
     bool stalled = ready[q] >= 0 && !k.requested && !k.servicing && !k.owner && !wl_lock_owner(q);
@@ -714,7 +768,7 @@ int collect(int kq, Kev* out, int max, uint64_t* data_top, uint64_t data_bottom,
 }
 
 int kq_from_fd(int fd) {
-  for (int i = 0; i < kMaxKqs; ++i)
+  for (int i = 0; i < g_kq_end; ++i)
     if (g_kqs[i].used && g_kqs[i].fd == fd) return i;
   return -1;
 }
@@ -727,6 +781,7 @@ int workq_kq() {
         g_kqs[i].workq = true;
         g_kqs[i].fd = -1;
         g_workq_kq = i;
+        if (i >= g_kq_end) g_kq_end = i + 1;
         break;
       }
   }
@@ -781,12 +836,12 @@ void store(uint64_t addr, int which, const Kev& k) {
 // taken back when a new workloop finds none free.
 int reclaim_workloops() {
   static uint16_t knotes[kMaxKqs];
-  memset(knotes, 0, sizeof knotes);
+  if (g_kq_end > 0) memset(knotes, 0, sizeof(uint16_t) * static_cast<size_t>(g_kq_end));
   for (int i = 0; i < g_knote_end; ++i)
-    if (g_knotes[i].used && g_knotes[i].kq >= 0 && g_knotes[i].kq < kMaxKqs && knotes[g_knotes[i].kq] < 0xffff)
+    if (g_knotes[i].used && g_knotes[i].kq >= 0 && g_knotes[i].kq < g_kq_end && knotes[g_knotes[i].kq] < 0xffff)
       knotes[g_knotes[i].kq]++;
   int freed = 0;
-  for (int i = 0; i < kMaxKqs; ++i) {
+  for (int i = 0; i < g_kq_end; ++i) {
     Kq& q = g_kqs[i];
     if (!q.used || q.workq || q.fd >= 0 || i == g_workq_kq) continue;  // not a workloop
     if (q.held || q.servicing || q.requested || q.owner || knotes[i]) continue;
@@ -794,29 +849,37 @@ int reclaim_workloops() {
     q.wl_id = 0;
     ++freed;
   }
+  if (freed > 0) wl_hash_rebuild();
   return freed;
 }
 
 int find_workloop(uint64_t id, bool create) {
-  for (int i = 0; i < kMaxKqs; ++i)
-    if (g_kqs[i].used && g_kqs[i].wl_id == id) return i;
+  if (id) {
+    int hit = wl_hash_find(id);
+    if (hit >= 0) return hit;
+  } else {
+    for (int i = 0; i < g_kq_end; ++i)
+      if (g_kqs[i].used && !g_kqs[i].workq && g_kqs[i].fd < 0 && g_kqs[i].wl_id == 0) return i;
+  }
   if (!create) return -1;
   for (int pass = 0; pass < 2; ++pass) {
     if (pass == 1 && reclaim_workloops() == 0) break;
     for (int i = 0; i < kMaxKqs; ++i) {
-    if (g_kqs[i].used) continue;
-    Kq& q = g_kqs[i];
-    q.used = true;
-    q.workq = false;
-    q.fd = -1;
-    q.wl_id = id;
-    q.servicing = false;
-    q.servicer = 0;
-    q.requested = false;
-    q.wl_qos = 0;
-    q.owner = 0;
-    q.held = false;
-    return i;
+      if (g_kqs[i].used) continue;
+      Kq& q = g_kqs[i];
+      q.used = true;
+      q.workq = false;
+      q.fd = -1;
+      q.wl_id = id;
+      q.servicing = false;
+      q.servicer = 0;
+      q.requested = false;
+      q.wl_qos = 0;
+      q.owner = 0;
+      q.held = false;
+      if (i >= g_kq_end) g_kq_end = i + 1;
+      wl_hash_insert(id, i);
+      return i;
     }
   }
   ILOG(kMissing, "out of kqueues: %d workloops are all in use", kMaxKqs);
@@ -1061,7 +1124,8 @@ void reset_after_fork() {
   for (int i = 0; i < g_knote_end; ++i)
     if (g_knotes[i].used) g_knotes[i] = {};
   g_knote_end = 0;
-  for (auto& q : g_kqs) {
+  for (int i = 0; i < g_kq_end; ++i) {
+    Kq& q = g_kqs[i];
     if (!q.used) continue;
     if (q.fd >= 0) close(q.fd);
     q.used = false;
@@ -1071,6 +1135,15 @@ void reset_after_fork() {
     q.servicing = false;
     q.servicer = 0;
     q.requested = false;
+    q.wl_qos = 0;
+    q.owner = 0;
+    q.held = false;
+  }
+  if (g_kq_end > 0) {
+    for (auto& v : g_wl_hash)
+      if (v) v = 0;
+    g_wl_tombstones = 0;
+    g_kq_end = 0;
   }
   g_workq_kq = -1;
   if (g_epoll >= 0) close(g_epoll);
@@ -1088,6 +1161,7 @@ trap::Sys kqueue_create() {
     g_kqs[i].used = true;
     g_kqs[i].workq = false;
     g_kqs[i].fd = fd;
+    if (i >= g_kq_end) g_kq_end = i + 1;
     return trap::Sys::ok(static_cast<uint64_t>(fd));
   }
   return trap::Sys::fail(d::ENOMEM_);
@@ -1282,7 +1356,7 @@ bool workq_pending(bool manager) {
 
 // Every kqueue of this process with its workloop state and its knotes (crash reports).
 static void dump_state() {
-  for (int q = 0; q < kMaxKqs; ++q) {
+  for (int q = 0; q < g_kq_end; ++q) {
     const Kq& k = g_kqs[q];
     if (!k.used) continue;
     logf("  kq %d%s wl %#llx servicing %d servicer %#x requested %d owner %#x qos %d", q, k.workq ? " (workq)" : "",

@@ -8,6 +8,8 @@
 #include <cstring>
 #include <unistd.h>
 
+#include "path.h"
+
 namespace idroid::darwin {
 
 int err(int e) {
@@ -128,6 +130,25 @@ int set_guest_mode(const char* host_path, int fd, uint32_t mode, bool follow) {
 constexpr const char* kOwnerAttr = "user.idroid.owner";
 constexpr const char* kFlagsAttr = "user.idroid.flags";
 
+// Files on the immutable System volume or /dev never carry user.idroid.* xattrs and are
+// always owned by root (0:0) with host permissions and flags == 0. Skipping xattr queries
+// on them avoids three getxattr syscalls per stat/getattrlist during LaunchServices and
+// dyld scans.
+bool is_immutable_system_path(const char* host_path) {
+  if (!host_path) return false;
+  if (strncmp(host_path, "/dev/", 5) == 0 || strcmp(host_path, "/dev") == 0) return true;
+  const char* root = path::root();
+  size_t rl = path::root_len();
+  if (!rl || strncmp(host_path, root, rl) != 0) return false;
+  const char* rel = host_path + rl;
+  if (rel[0] != '/') return false;
+  auto match = [&](const char* prefix, size_t n) {
+    return strncmp(rel, prefix, n) == 0 && (rel[n] == 0 || rel[n] == '/');
+  };
+  return match("/System", 7) || match("/Applications", 13) || match("/usr", 4) ||
+         match("/bin", 4) || match("/sbin", 5);
+}
+
 int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow) {
   struct ::stat st;
   int r = fd >= 0 ? fstat(fd, &st) : (follow ? stat(host_path, &st) : lstat(host_path, &st));
@@ -146,6 +167,7 @@ int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow) 
 }
 
 uint32_t get_guest_flags(const char* host_path, int fd, bool follow) {
+  if (host_path && is_immutable_system_path(host_path)) return 0;
   uint32_t flags = 0;
   ssize_t n = fd >= 0 ? fgetxattr(fd, kFlagsAttr, &flags, 4)
                       : (follow ? getxattr(host_path, kFlagsAttr, &flags, 4)
@@ -168,10 +190,11 @@ uint32_t default_owner(const char* host_path, int fd) {
   return m && (m[19] == 0 || m[19] == '/') ? 501 : 0;
 }
 
-void set_owner(const char* host_path, int fd, uint32_t uid, uint32_t gid, bool follow) {
+void set_owner(const char* host_path, int fd, uint32_t uid, uint32_t gid, bool follow, bool is_new) {
   uint32_t v[2] = {uid, gid};
   uint32_t def = default_owner(host_path, fd);
   if (uid == def && gid == def) {
+    if (is_new) return;
     if (fd >= 0) fremovexattr(fd, kOwnerAttr);
     else if (follow) removexattr(host_path, kOwnerAttr);
     else lremovexattr(host_path, kOwnerAttr);
@@ -182,17 +205,25 @@ void set_owner(const char* host_path, int fd, uint32_t uid, uint32_t gid, bool f
   else lsetxattr(host_path, kOwnerAttr, v, 8, 0);
 }
 
-void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool follow) {
-  uint32_t own[2];
-  ssize_t on = fd >= 0 ? fgetxattr(fd, kOwnerAttr, own, 8)
-                       : (follow ? getxattr(host_path, kOwnerAttr, own, 8) : lgetxattr(host_path, kOwnerAttr, own, 8));
-  if (on == 8) {
-    st.st_uid = own[0];
-    st.st_gid = own[1];
-  } else {
-    st.st_uid = st.st_gid = default_owner(host_path, fd);
+void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool follow,
+                      bool need_owner, bool need_mode) {
+  if (!need_owner && !need_mode) return;
+  if (host_path && is_immutable_system_path(host_path)) {
+    if (need_owner) st.st_uid = st.st_gid = 0;
+    return;
   }
-  if (S_ISLNK(st.st_mode)) return;
+  if (need_owner) {
+    uint32_t own[2];
+    ssize_t on = fd >= 0 ? fgetxattr(fd, kOwnerAttr, own, 8)
+                         : (follow ? getxattr(host_path, kOwnerAttr, own, 8) : lgetxattr(host_path, kOwnerAttr, own, 8));
+    if (on == 8) {
+      st.st_uid = own[0];
+      st.st_gid = own[1];
+    } else {
+      st.st_uid = st.st_gid = default_owner(host_path, fd);
+    }
+  }
+  if (!need_mode || S_ISLNK(st.st_mode)) return;
   uint16_t v;
   ssize_t n = fd >= 0 ? fgetxattr(fd, kModeAttr, &v, 2)
                       : (follow ? getxattr(host_path, kModeAttr, &v, 2) : lgetxattr(host_path, kModeAttr, &v, 2));

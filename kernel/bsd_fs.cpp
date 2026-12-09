@@ -192,7 +192,14 @@ int clone_tree(const char* src, const char* dst, bool own, int depth = 0) {
     int out = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, (st.st_mode & 07777) | 0600);
     if (out < 0) { int e = d::err(errno); close(in); return e; }
     int e = 0;
-    if (ioctl(out, 0x40049409 /*FICLONE*/, in) != 0) {
+    static std::atomic<bool> g_ficlone_unsupported{false};
+    bool cloned = false;
+    if (!g_ficlone_unsupported.load(std::memory_order_relaxed)) {
+      if (ioctl(out, 0x40049409 /*FICLONE*/, in) == 0) cloned = true;
+      else if (errno == EOPNOTSUPP || errno == ENOTTY || errno == EINVAL || errno == ENOSYS)
+        g_ficlone_unsupported.store(true, std::memory_order_relaxed);
+    }
+    if (!cloned) {
       off_t left = st.st_size;
       while (left > 0 && !e) {
         ssize_t k = syscall(SYS_copy_file_range, in, nullptr, out, nullptr, static_cast<size_t>(left), 0);
@@ -223,11 +230,13 @@ int clone_tree(const char* src, const char* dst, bool own, int depth = 0) {
       ssize_t v = lgetxattr(src, names + i, value, sizeof value);
       if (v >= 0) lsetxattr(dst, names + i, value, static_cast<size_t>(v), 0);
     }
-    d::set_guest_mode(dst, -1, guest.st_mode & 07777, false);
+    uint32_t gperms = guest.st_mode & 07777;
+    uint32_t hperms = (st.st_mode & 07777) | (S_ISDIR(st.st_mode) ? 0700 : 0600);
+    if (gperms != hperms) d::set_guest_mode(dst, -1, gperms, false);
     if (uint32_t fl = d::get_guest_flags(src, -1, false)) d::set_guest_flags(dst, -1, fl, false);
   }
-  if (own) d::set_owner(dst, -1, proc::cred().euid, proc::cred().egid, false);
-  else d::set_owner(dst, -1, guest.st_uid, guest.st_gid, false);
+  if (own) d::set_owner(dst, -1, proc::cred().euid, proc::cred().egid, false, true);
+  else d::set_owner(dst, -1, guest.st_uid, guest.st_gid, false, true);
   return 0;
 }
 
@@ -252,7 +261,9 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
   struct stat st;
   int r = fd >= 0 ? fstat(fd, &st) : (options & 1 /*FSOPT_NOFOLLOW*/) ? lstat(host_path, &st) : stat(host_path, &st);
   if (r != 0) return Sys::fail(d::err(errno));
-  d::apply_guest_mode(st, host_path, fd, !(options & 1));
+  bool need_owner = (common & (0x8000u | 0x10000u)) != 0;
+  bool need_mode = (common & 0x20000u) != 0;
+  d::apply_guest_mode(st, host_path, fd, !(options & 1), need_owner, need_mode);
   bool returned = common & 0x80000000u;
   const uint32_t kCmnKnown = 0x7FFFFFFFu, kDirKnown = 0x3F, kFileKnown = 0x37FF & ~0x800u;
   uint32_t vol_known = 0x80000000u | 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 |
@@ -499,7 +510,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       uint32_t want = static_cast<uint32_t>(a[isat ? 2 : 1]) & 07777;
       if (mkdir(hp, want | 0700) != 0) { *out = Sys::fail(d::err(errno)); return true; }
       if ((want & 0700) != 0700) d::set_guest_mode(hp, -1, want);
-      d::set_owner(hp, -1, proc::cred().euid, proc::cred().egid);
+      d::set_owner(hp, -1, proc::cred().euid, proc::cred().egid, true, true);
       *out = Sys::ok();
       return true;
     }
@@ -644,8 +655,12 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
       *out = host(ftruncate(static_cast<int>(a[0]), static_cast<off_t>(a[1])));
       return true;
-    case B_fsync: case B_fsync_nocancel: *out = host(fsync(static_cast<int>(a[0]))); return true;
-    case B_sync: sync(); *out = Sys::ok(); return true;
+    // Same strategy as F_FULLFSYNC / F_BARRIERFSYNC in do_fcntl: keep SQLite and app
+    // installs from stalling on host block-device flushes during boot.
+    case B_fsync: case B_fsync_nocancel:
+      *out = fcntl(static_cast<int>(a[0]), F_GETFD) < 0 ? Sys::fail(d::EBADF_) : Sys::ok();
+      return true;
+    case B_sync: *out = Sys::ok(); return true;
     case B_chdir:
       *out = (e = path::chdir(gstr(a[0]))) ? Sys::fail(e) : Sys::ok();
       return true;

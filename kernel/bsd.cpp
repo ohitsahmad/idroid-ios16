@@ -80,24 +80,32 @@ bool disk_node(const char* host_path, bool* raw, uint32_t* rdev, char* image) {
   return true;
 }
 
-// Is fd an open disk (its image)? Gives the image's stat and the disk's device number.
-bool fd_is_disk(int fd, struct stat* st, uint32_t* rdev = nullptr) {
-  char proc[64], host[path::kMax], dir[path::kMax];
-  snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
-  ssize_t n = readlink(proc, host, sizeof host - 1);
-  if (n <= 0) return false;
-  host[n] = 0;
+// Is host_path an open disk image? Gives the disk's device number.
+bool host_path_is_disk(const char* host, uint32_t* rdev = nullptr) {
+  if (!host) return false;
+  char dir[path::kMax];
   // path::root() is absolute and has no trailing slash; its parent holds disks/.
   snprintf(dir, sizeof dir, "%s", path::root());
   char* slash = strrchr(dir, '/');
   if (!slash) return false;
   snprintf(slash, sizeof dir - (slash - dir), "/disks/");
-  if (strncmp(host, dir, strlen(dir)) != 0) return false;
+  size_t dlen = strlen(dir);
+  if (strncmp(host, dir, dlen) != 0) return false;
   bool raw;
   uint32_t dev = 0;
-  iokit::disk_node(host + strlen(dir), &raw, &dev);
+  iokit::disk_node(host + dlen, &raw, &dev);
   if (rdev) *rdev = dev;
-  return fstat(fd, st) == 0;
+  return true;
+}
+
+// Is fd an open disk (its image)? Gives the image's stat and the disk's device number.
+bool fd_is_disk(int fd, struct stat* st, uint32_t* rdev = nullptr) {
+  char proc[64], host[path::kMax];
+  snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
+  ssize_t n = readlink(proc, host, sizeof host - 1);
+  if (n <= 0) return false;
+  host[n] = 0;
+  return host_path_is_disk(host, rdev) && fstat(fd, st) == 0;
 }
 
 void disk_stat(struct stat* st, bool raw, uint32_t rdev) {
@@ -145,7 +153,7 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   if (!strcmp(host_path, hostlink::kAudioDevice)) return host(hostlink::audio_open(lflags & O_CLOEXEC));
   int fd = open(host_path, lflags, narrow ? (want | 0600) : want);
   if (fd >= 0 && narrow) d::set_guest_mode(nullptr, fd, want);
-  if (fd >= 0 && creating) d::set_owner(nullptr, fd, proc::cred().euid, proc::cred().egid);
+  if (fd >= 0 && creating) d::set_owner(host_path, fd, proc::cred().euid, proc::cred().egid, true, true);
   ILOG(kPath, "open %s -> %d", host_path, fd);
   return host(fd);
 }
@@ -180,6 +188,7 @@ Sys do_mmap(const uint64_t* a) {
   bool anon = flags & d::MAP_ANON_;
   if (flags & d::MAP_FIXED_) {
     if ((addr & (vm::kPage - 1)) || !vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
+    vm::note_ro_cache_write(addr, len);
   } else if (!(addr && !(addr & (vm::kPage - 1)) && vm::is_free(addr, len))) {
     bool heap = anon && vm::is_heap_tag(static_cast<uint32_t>(fd) >> 24);
     addr = vm::allocate(len, heap ? vm::kHeapRangeLo : (addr ? addr : vm::kAllocHint));
@@ -908,20 +917,33 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (static_cast<int>(a[1]) == kLogFd) return Sys::fail(d::EBADF_);
       return host(dup2(static_cast<int>(a[0]), static_cast<int>(a[1])));
     case B_fstat64: {
+      int fd = static_cast<int>(a[0]);
       struct stat st;
-      if (fstat(static_cast<int>(a[0]), &st) != 0) return Sys::fail(d::err(errno));
+      if (fstat(fd, &st) != 0) return Sys::fail(d::err(errno));
+      // Resolve the fd's host path once: reused for disk detection, immutable-system
+      // xattr skipping, default_owner, and volume_dev (instead of three readlinks).
+      char hp_buf[path::kMax];
+      const char* hp = nullptr;
+      if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) {
+        char proc[64];
+        snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
+        ssize_t n = readlink(proc, hp_buf, sizeof hp_buf - 1);
+        if (n > 0) { hp_buf[n] = 0; hp = hp_buf; }
+      }
       // (Whether it was opened by its block or its raw name is not kept: raw.)
       uint32_t rdev;
-      if (struct stat img; S_ISREG(st.st_mode) && fd_is_disk(static_cast<int>(a[0]), &img, &rdev)) {
+      if (S_ISREG(st.st_mode) && host_path_is_disk(hp, &rdev)) {
         disk_stat(&st, true, rdev);
         d::stat_from_linux(st, gp<d::stat64_>(a[1]));
         return Sys::ok();
       }
-      d::apply_guest_mode(st, nullptr, static_cast<int>(a[0]));
+      d::apply_guest_mode(st, hp, fd);
       d::stat_from_linux(st, gp<d::stat64_>(a[1]));
-      gp<d::stat64_>(a[1])->flags = d::get_guest_flags(nullptr, static_cast<int>(a[0]));
-      if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))
-        if (int32_t dev = volume_dev(static_cast<int>(a[0])); dev >= 0) gp<d::stat64_>(a[1])->dev = dev;
+      gp<d::stat64_>(a[1])->flags = d::get_guest_flags(hp, fd);
+      if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) {
+        int32_t dev = hp ? volume_dev(hp) : volume_dev(fd);
+        if (dev >= 0) gp<d::stat64_>(a[1])->dev = dev;
+      }
       return Sys::ok();
     }
     case B_stat64: case B_lstat64: case B_stat64_extended: case B_lstat64_extended: {
@@ -1081,7 +1103,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_mprotect: {
       uint64_t addr = vm::round_down(a[0]), len = vm::round_up(a[0] + a[1] - addr);
       if (!vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
-      return host(mprotect(reinterpret_cast<void*>(addr), len, linux_prot(a[2])));
+      int prot = linux_prot(a[2]);
+      if (prot & PROT_WRITE) vm::note_ro_cache_write(addr, len);
+      return host(mprotect(reinterpret_cast<void*>(addr), len, prot));
     }
     case B_mincore: {
       // mincore(addr, len, vec): a byte per (16 KiB) page: MINCORE_INCORE (1) when the page

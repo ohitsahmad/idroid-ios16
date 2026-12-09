@@ -22,6 +22,47 @@ constexpr uint64_t kPages = (kGuestHi - kGuestLo) / kPage;
 uint64_t g_bits[kPages / 64];  // 1 = used
 std::atomic_flag g_lock = ATOMIC_FLAG_INIT;
 
+constexpr int kMaxRoRanges = 256;
+Range g_ro_ranges[kMaxRoRanges];
+int g_nro_ranges = 0;
+uint64_t g_ro_lo = 0, g_ro_hi = 0;
+std::atomic<bool> g_ro_dirty{false};
+
+bool overlaps_ro_cache(uint64_t addr, uint64_t len) {
+  int n = g_nro_ranges;
+  if (!n || !len) return false;
+  uint64_t end = addr + len;
+  if (end <= g_ro_lo || addr >= g_ro_hi) return false;
+  int lo = 0, hi = n;
+  while (lo < hi) {
+    int mid = (lo + hi) >> 1;
+    if (g_ro_ranges[mid].hi <= addr) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < n && g_ro_ranges[lo].lo < end;
+}
+
+bool any_used(uint64_t lo_addr, uint64_t hi_addr) {
+  if (hi_addr <= lo_addr) return false;
+  uint64_t p = (lo_addr - kGuestLo) / kPage;
+  uint64_t end = (hi_addr - kGuestLo) / kPage;
+  uint64_t w = p >> 6, w_end = end >> 6;
+  if (w == w_end) {
+    uint64_t mask = ((1ull << (end - p)) - 1) << (p & 63);
+    return (g_bits[w] & mask) != 0;
+  }
+  if (p & 63) {
+    if (g_bits[w] & (~0ull << (p & 63))) return true;
+    ++w;
+  }
+  for (; w < w_end; ++w)
+    if (g_bits[w]) return true;
+  if (end & 63) {
+    if (g_bits[w_end] & ((1ull << (end & 63)) - 1)) return true;
+  }
+  return false;
+}
+
 struct Guard {
   Guard() { while (g_lock.test_and_set(std::memory_order_acquire)) {} }
   ~Guard() { g_lock.clear(std::memory_order_release); }
@@ -29,12 +70,33 @@ struct Guard {
 
 inline bool used(uint64_t p) { return (g_bits[p >> 6] >> (p & 63)) & 1; }
 
-void set_range(uint64_t p, uint64_t n, bool v) {
-  for (uint64_t i = p; i < p + n; ++i) {
-    if (v) g_bits[i >> 6] |= 1ull << (i & 63);
-    else g_bits[i >> 6] &= ~(1ull << (i & 63));
+void set_range_bits(uint64_t p, uint64_t n, bool v) {
+  if (!n) return;
+  uint64_t end = p + n;
+  uint64_t w = p >> 6, w_end = end >> 6;
+  if (w == w_end) {
+    uint64_t mask = ((1ull << (end - p)) - 1) << (p & 63);
+    if (v) { if ((g_bits[w] & mask) != mask) g_bits[w] |= mask; }
+    else { if (g_bits[w] & mask) g_bits[w] &= ~mask; }
+    return;
+  }
+  if (p & 63) {
+    uint64_t mask = ~0ull << (p & 63);
+    if (v) { if ((g_bits[w] & mask) != mask) g_bits[w] |= mask; }
+    else { if (g_bits[w] & mask) g_bits[w] &= ~mask; }
+    ++w;
+  }
+  const uint64_t fill = v ? ~0ull : 0ull;
+  for (; w < w_end; ++w)
+    if (g_bits[w] != fill) g_bits[w] = fill;
+  if (end & 63) {
+    uint64_t mask = (1ull << (end & 63)) - 1;
+    if (v) { if ((g_bits[w_end] & mask) != mask) g_bits[w_end] |= mask; }
+    else { if (g_bits[w_end] & mask) g_bits[w_end] &= ~mask; }
   }
 }
+
+void set_range(uint64_t p, uint64_t n, bool v) { set_range_bits(p, n, v); }
 
 }  // namespace
 
@@ -51,11 +113,53 @@ void reserve_all() {
 void reset() {
   mmap(reinterpret_cast<void*>(kGuestLo), kGuestHi - kGuestLo, PROT_NONE,
        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
-  for (auto& w : g_bits)  // (not memset: untouched pages of the map stay shared with the parent)
-    if (w) w = 0;
+  // (Not memset: untouched pages of the map stay shared with the parent.)
+  set_range(0, (kNestingStart - kGuestLo) / kPage, false);
+  set_range((kNestingStart - kGuestLo) / kPage, (kGuestHi - kNestingStart) / kPage, true);
+  g_lock.clear();
+}
+
+void reset_keeping(const Range* kept, int nkept) {
+  uint64_t cur = kGuestLo;
+  for (int i = 0; i < nkept; ++i) {
+    if (kept[i].lo > cur) {
+      if (any_used(cur, kept[i].lo)) {
+        mmap(reinterpret_cast<void*>(cur), kept[i].lo - cur, PROT_NONE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+      }
+      uint64_t clr_hi = kept[i].lo < kNestingStart ? kept[i].lo : kNestingStart;
+      if (clr_hi > cur) set_range((cur - kGuestLo) / kPage, (clr_hi - cur) / kPage, false);
+    }
+    if (kept[i].hi > cur) cur = kept[i].hi;
+  }
+  if (cur < kGuestHi) {
+    if (any_used(cur, kGuestHi)) {
+      mmap(reinterpret_cast<void*>(cur), kGuestHi - cur, PROT_NONE,
+           MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+    }
+    if (cur < kNestingStart)
+      set_range((cur - kGuestLo) / kPage, (kNestingStart - cur) / kPage, false);
+  }
   g_lock.clear();
   set_range((kNestingStart - kGuestLo) / kPage, (kGuestHi - kNestingStart) / kPage, true);
+  for (int i = 0; i < nkept; ++i)
+    set_range((kept[i].lo - kGuestLo) / kPage, (kept[i].hi - kept[i].lo) / kPage, true);
 }
+
+void set_ro_cache_ranges(const Range* ranges, int nranges) {
+  g_nro_ranges = nranges > kMaxRoRanges ? 0 : nranges;
+  for (int i = 0; i < g_nro_ranges; ++i) g_ro_ranges[i] = ranges[i];
+  g_ro_lo = g_nro_ranges ? g_ro_ranges[0].lo : 0;
+  g_ro_hi = g_nro_ranges ? g_ro_ranges[g_nro_ranges - 1].hi : 0;
+  g_ro_dirty.store(false, std::memory_order_relaxed);
+}
+
+void note_ro_cache_write(uint64_t addr, uint64_t len) {
+  if (overlaps_ro_cache(addr, len)) g_ro_dirty.store(true, std::memory_order_relaxed);
+}
+
+bool ro_cache_dirty() { return g_ro_dirty.load(std::memory_order_relaxed); }
+void clear_ro_cache_dirty() { g_ro_dirty.store(false, std::memory_order_relaxed); }
 
 void mark(uint64_t addr, uint64_t len, bool v) {
   Guard g;
@@ -98,6 +202,7 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align) {
 
 void release(uint64_t addr, uint64_t len) {
   len = round_up(len);
+  note_ro_cache_write(addr, len);
   ILOG(kVm, "release %#llx+%#llx", (unsigned long long)addr, (unsigned long long)len);
   mmap(reinterpret_cast<void*>(addr), len, PROT_NONE,
        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
@@ -135,6 +240,7 @@ int map_anon(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, in
   } else if (!(flags & 0x4000) && !is_free(addr, len)) {
     return 3;
   }
+  if (!(flags & 1)) note_ro_cache_write(addr, len);
   if (mmap(reinterpret_cast<void*>(addr), len, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
     return 3;
   mark(addr, len, true);
@@ -148,6 +254,7 @@ int protect(uint64_t a, uint64_t size, int prot) {
   uint64_t addr = round_down(a), len = round_up(a + size - addr);
   if (!len) return 0;
   if (!range_in_guest(addr, len)) return 1;
+  if (prot & PROT_WRITE) note_ro_cache_write(addr, len);
   return mprotect(reinterpret_cast<void*>(addr), len, prot) == 0 ? 0 : 2;  // KERN_PROTECTION_FAILURE
 }
 
@@ -159,6 +266,7 @@ int deallocate(uint64_t a, uint64_t size) {
 
 bool write_code(uint64_t addr, const void* bytes, size_t n) {
   uint64_t page = round_down(addr), len = round_up(addr + n) - page;
+  note_ro_cache_write(page, len);
   void* at = reinterpret_cast<void*>(page);
   if (mprotect(at, len, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
     memcpy(reinterpret_cast<void*>(addr), bytes, n);
@@ -198,6 +306,7 @@ int64_t monotonic_ns() {
 }  // namespace
 
 bool make_shareable(uint64_t addr, uint64_t len, int prot) {
+  note_ro_cache_write(addr, len);
   int fd = static_cast<int>(syscall(SYS_memfd_create, "ikernel-twice", 1 /*MFD_CLOEXEC*/));
   if (fd < 0) return false;
   if (ftruncate(fd, static_cast<off_t>(len)) != 0) {
@@ -227,6 +336,7 @@ bool make_shareable(uint64_t addr, uint64_t len, int prot) {
 }
 
 bool share_at(uint64_t src, uint64_t len, uint64_t dst) {
+  note_ro_cache_write(dst, len);
   // An old size of 0 maps a shared mapping's pages again and leaves the mapping where it is.
   return mremap(reinterpret_cast<void*>(src), 0, len, MREMAP_MAYMOVE | MREMAP_FIXED,
                 reinterpret_cast<void*>(dst)) != MAP_FAILED;

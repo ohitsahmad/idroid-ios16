@@ -284,6 +284,7 @@ int make_entry(uint64_t* size, uint64_t offset, uint32_t permission, uint32_t pa
     if (!(permission & 0x200000 /*VM_COPY*/)) {
       // The entry's permission limits what others map; the owner's range keeps its own
       // access (read-write: entries are made from data).
+      vm::note_ro_cache_write(addr, len);
       if (mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE,
                MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED) { close(fd); port_gone(static_cast<uint64_t>(idx)); return 1; }
     }

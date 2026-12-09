@@ -7,8 +7,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <cstdio>
+#include <algorithm>
 #include <alloca.h>
+#include <cstdio>
 #include <cstring>
 
 #include "darwin.h"
@@ -25,6 +26,30 @@ SharedCache g_cache;
 namespace {
 
 struct CacheMapping { uint64_t addr, size, file_off; uint32_t max_prot, init_prot; };
+
+// Pre-parsed shared cache layout captured during the first full map_shared_cache() and
+// inherited across fork(). Read-only/RX subcache segments + the read-only dynamic region
+// stay mapped across exec_image(); only the writable segments (3 .dylddata files on iOS
+// 27) are remapped fresh per process.
+constexpr int kMaxWrFiles = 64;
+constexpr int kMaxWrMaps = 256;
+constexpr int kMaxRoRanges = 256;
+
+struct WrMap {
+  uint64_t addr, size, file_off;
+  uint32_t init_prot;
+  int file_idx;
+};
+
+char g_cache_dir[256];
+char g_wr_files[kMaxWrFiles][path::kMax];
+int g_nwr_files = 0;
+WrMap g_wr_maps[kMaxWrMaps];
+int g_nwr_maps = 0;
+vm::Range g_ro_ranges[kMaxRoRanges];
+int g_nro_ranges = 0;
+bool g_cache_ready = false;
+bool g_cache_overflow = false;
 
 template <typename T>
 T rd(const uint8_t* p) {
@@ -58,6 +83,7 @@ void map_cache_file(const char* host_path, bool first) {
     close(fd);
     return;
   }
+  int wr_file_idx = -1;
   uint32_t moff = rd<uint32_t>(hdr + 0x10), mcount = rd<uint32_t>(hdr + 0x14);
   for (uint32_t i = 0; i < mcount; ++i) {
     uint8_t m[32];
@@ -73,6 +99,29 @@ void map_cache_file(const char* host_path, bool first) {
     if (r == MAP_FAILED) fatal("map %s @%#llx: %s", host_path, (unsigned long long)cm.addr, strerror(errno));
     vm::mark(cm.addr, cm.size, true);
     if (first && (!g_cache.base || cm.addr < g_cache.base)) g_cache.base = cm.addr;
+    if ((cm.addr & (vm::kPage - 1)) || (cm.size & (vm::kPage - 1))) {
+      g_cache_overflow = true;
+    } else if ((cm.max_prot & 2) || (cm.init_prot & 2)) {
+      if (wr_file_idx < 0) {
+        if (g_nwr_files < kMaxWrFiles) {
+          wr_file_idx = g_nwr_files++;
+          snprintf(g_wr_files[wr_file_idx], sizeof g_wr_files[0], "%s", host_path);
+        } else {
+          g_cache_overflow = true;
+        }
+      }
+      if (wr_file_idx >= 0 && g_nwr_maps < kMaxWrMaps) {
+        g_wr_maps[g_nwr_maps++] = {cm.addr, cm.size, cm.file_off, cm.init_prot, wr_file_idx};
+      } else {
+        g_cache_overflow = true;
+      }
+    } else {
+      if (g_nro_ranges < kMaxRoRanges) {
+        g_ro_ranges[g_nro_ranges++] = {cm.addr, cm.addr + vm::round_up(cm.size)};
+      } else {
+        g_cache_overflow = true;
+      }
+    }
     ILOG(kLoad, "cache %s: %#llx+%#llx prot %u", strrchr(host_path, '/') + 1,
          (unsigned long long)cm.addr, (unsigned long long)cm.size, cm.init_prot);
   }
@@ -173,6 +222,12 @@ const char* known_path(uint64_t dev, uint64_t ino) {
 void map_shared_cache(const char* guest_dir) {
   g_nknown = 0;
   g_cache = SharedCache{};
+  g_nwr_files = 0;
+  g_nwr_maps = 0;
+  g_nro_ranges = 0;
+  g_cache_ready = false;
+  g_cache_overflow = false;
+  snprintf(g_cache_dir, sizeof g_cache_dir, "%s", guest_dir);
   char host[path::kMax];
   if (path::resolve(guest_dir, true, host) != 0) fatal("cache dir %s", guest_dir);
   DIR* d = opendir(host);
@@ -190,9 +245,73 @@ void map_shared_cache(const char* guest_dir) {
   closedir(d);
   if (gpu::present()) restore_metal_compositor();
   make_dynamic_region(guest_dir);
-  ILOG(kLoad, "shared cache base %#llx size %#llx dyld %#llx entry %#llx",
+  if (g_cache.dynamic_offset && g_cache.dynamic_size) {
+    uint64_t daddr = g_cache.base + g_cache.dynamic_offset;
+    uint64_t dlen = vm::round_up(g_cache.dynamic_size);
+    if ((daddr & (vm::kPage - 1)) == 0 && g_nro_ranges < kMaxRoRanges) {
+      g_ro_ranges[g_nro_ranges++] = {daddr, daddr + dlen};
+    } else {
+      g_cache_overflow = true;
+    }
+  }
+  if (!g_cache_overflow && g_nro_ranges > 0) {
+    std::sort(g_ro_ranges, g_ro_ranges + g_nro_ranges,
+              [](const vm::Range& a, const vm::Range& b) { return a.lo < b.lo; });
+    int merged = 0;
+    for (int i = 0; i < g_nro_ranges; ++i) {
+      if (merged > 0 && g_ro_ranges[i].lo <= g_ro_ranges[merged - 1].hi) {
+        if (g_ro_ranges[i].hi > g_ro_ranges[merged - 1].hi)
+          g_ro_ranges[merged - 1].hi = g_ro_ranges[i].hi;
+      } else {
+        g_ro_ranges[merged++] = g_ro_ranges[i];
+      }
+    }
+    g_nro_ranges = merged;
+    bool overlap = false;
+    for (int m = 0; m < g_nwr_maps && !overlap; ++m) {
+      uint64_t mlo = g_wr_maps[m].addr, mhi = mlo + vm::round_up(g_wr_maps[m].size);
+      for (int r = 0; r < g_nro_ranges; ++r) {
+        if (mlo < g_ro_ranges[r].hi && g_ro_ranges[r].lo < mhi) { overlap = true; break; }
+      }
+    }
+    if (!overlap) {
+      vm::set_ro_cache_ranges(g_ro_ranges, g_nro_ranges);
+      g_cache_ready = true;
+    }
+  }
+  ILOG(kLoad, "shared cache base %#llx size %#llx dyld %#llx entry %#llx (ro %d ranges, wr %d maps/%d files)",
        (unsigned long long)g_cache.base, (unsigned long long)g_cache.size,
-       (unsigned long long)g_cache.dyld_mh, (unsigned long long)g_cache.dyld_entry);
+       (unsigned long long)g_cache.dyld_mh, (unsigned long long)g_cache.dyld_entry,
+       g_nro_ranges, g_nwr_maps, g_nwr_files);
+}
+
+void reset_and_map_shared_cache(const char* guest_dir) {
+  if (g_cache_ready && !vm::ro_cache_dirty() && strcmp(guest_dir, g_cache_dir) == 0) {
+    vm::reset_keeping(g_ro_ranges, g_nro_ranges);
+    g_nknown = 0;
+    register_file(g_cache.dev, g_cache.ino,
+                  "/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e");
+    for (int f = 0; f < g_nwr_files; ++f) {
+      int fd = open(g_wr_files[f], O_RDONLY | O_CLOEXEC);
+      if (fd < 0) fatal("open %s: %s", g_wr_files[f], strerror(errno));
+      for (int m = 0; m < g_nwr_maps; ++m) {
+        if (g_wr_maps[m].file_idx != f) continue;
+        const WrMap& wm = g_wr_maps[m];
+        void* r = mmap(reinterpret_cast<void*>(wm.addr), wm.size, to_host_prot(wm.init_prot),
+                       MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(wm.file_off));
+        if (r == MAP_FAILED)
+          fatal("remap %s @%#llx: %s", g_wr_files[f], (unsigned long long)wm.addr, strerror(errno));
+        vm::mark(wm.addr, wm.size, true);
+      }
+      close(fd);
+    }
+    ILOG(kLoad, "shared cache reused (%d ro ranges kept, %d wr maps from %d files)",
+         g_nro_ranges, g_nwr_maps, g_nwr_files);
+    return;
+  }
+  vm::reset();
+  vm::clear_ro_cache_dirty();
+  map_shared_cache(guest_dir);
 }
 
 void rewrite_tpidrro(uint64_t addr, uint64_t len) {

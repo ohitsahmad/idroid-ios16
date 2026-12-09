@@ -55,6 +55,7 @@ void set_root(const char* r_in) {
 }
 
 const char* root() { return g_root; }
+size_t root_len() { return g_root_len; }
 
 void set_shm_parent(const char* dir) {
   char abs[kMax];

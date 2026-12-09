@@ -11,7 +11,10 @@
 
 namespace idroid {
 
-uint32_t g_log_mask = static_cast<uint32_t>(Log::kMissing);
+// Silent by default (pass --log missing,trap,... to enable): unbuffered kMissing writes
+// otherwise emit hundreds of thousands of lines per boot. Fatal/crash/dump logf() lines
+// are unconditional.
+uint32_t g_log_mask = 0;
 char g_log_only[256];
 namespace {
 uint32_t g_full = 0;

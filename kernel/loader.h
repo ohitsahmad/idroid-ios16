@@ -23,6 +23,11 @@ const char* known_path(uint64_t dev, uint64_t ino);
 // Maps every subcache found in the guest directory with the cache (resolved under the
 // root). Fatal on failure.
 void map_shared_cache(const char* guest_dir);
+// Resets guest VM and prepares the shared cache for a fresh exec: when this process
+// inherited pristine read-only/RX shared cache mappings, keeps them intact and only
+// remaps the writable subcache data segments; otherwise performs a full vm::reset +
+// map_shared_cache.
+void reset_and_map_shared_cache(const char* guest_dir);
 
 struct Image {
   uint64_t mh = 0;  // address of the image's mach_header_64

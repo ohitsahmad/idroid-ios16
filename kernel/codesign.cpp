@@ -24,6 +24,7 @@ uint32_t be32(const uint8_t* p) { return (uint32_t(p[0]) << 24) | (uint32_t(p[1]
 uint32_t le32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }
 
 struct Sig {
+  uint32_t hash;
   char path[256];
   char ident[256];
   char team[64];
@@ -33,10 +34,18 @@ struct Sig {
   uint32_t der_len;
 };
 
-constexpr int kCache = 64;
+constexpr int kCache = 512;
 std::mutex g_sig_mu;
 Sig g_cache[kCache];
 int g_next;
+int g_count;
+
+uint32_t path_hash(const char* s) {
+  uint32_t h = 2166136261u;
+  for (const auto* p = reinterpret_cast<const unsigned char*>(s); *p; ++p)
+    h = (h ^ *p) * 16777619u;
+  return h;
+}
 
 // Reads the signature of a (thin or fat) arm64e Mach-O.
 bool load(const char* guest_path, Sig* s) {
@@ -105,12 +114,16 @@ bool load(const char* guest_path, Sig* s) {
 }
 
 const Sig* sig_of(const char* guest_path) {
-  for (auto& s : g_cache)
-    if (s.path[0] && strcmp(s.path, guest_path) == 0) return &s;
-  Sig& s = g_cache[g_next++ % kCache];
+  const uint32_t h = path_hash(guest_path);
+  for (int i = 0; i < g_count; ++i)
+    if (g_cache[i].hash == h && strcmp(g_cache[i].path, guest_path) == 0) return &g_cache[i];
+  const int idx = g_next++ % kCache;
+  if (g_count < kCache) ++g_count;
+  Sig& s = g_cache[idx];
   free(s.ents);
   free(s.der);
   s = {};
+  s.hash = h;
   snprintf(s.path, sizeof s.path, "%s", guest_path);
   load(guest_path, &s);
   return &s;

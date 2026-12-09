@@ -10,9 +10,11 @@
 //  - IOKit Root entry publishes OSKernelCPUType and OSKernelCPUSubtype.
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +22,7 @@
 #include <sys/attr.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 
@@ -190,6 +193,60 @@ int main(void) {
     if (ct) CFRelease(ct);
     if (cs) CFRelease(cs);
     if (root) IOObjectRelease(root);
+    bad += !ok;
+  }
+
+  // 9. fsync validates fd (no-op on open fd, EBADF on invalid fd) and sync returns cleanly.
+  {
+    char tmpl[] = "/tmp/idroid_fsync_XXXXXX";
+    int fd = mkstemp(tmpl);
+    int r1 = fd >= 0 ? fsync(fd) : -1;
+    errno = 0;
+    int r2 = fsync(9999);
+    int e2 = errno;
+    sync();
+    int ok = (fd >= 0 && r1 == 0 && r2 == -1 && e2 == EBADF);
+    printf("fsync+sync: r1=%d r2=%d e2=%d -> %s\n", r1, r2, e2, ok ? "ok" : "FAIL");
+    if (fd >= 0) { close(fd); unlink(tmpl); }
+    bad += !ok;
+  }
+
+  // 10. Immutable system path stat / fstat / getattrlist fast-path (uid=0, gid=0, flags=0).
+  {
+    const char* p = "/System/Library/CoreServices/SystemVersion.plist";
+    struct stat st1 = {}, st2 = {};
+    int r1 = stat(p, &st1);
+    int fd = open(p, O_RDONLY);
+    int r2 = fd >= 0 ? fstat(fd, &st2) : -1;
+    struct attrlist al = {.bitmapcount = ATTR_BIT_MAP_COUNT,
+                          .commonattr = ATTR_CMN_OWNERID | ATTR_CMN_GRPID | ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS};
+    struct { uint32_t len; uid_t uid; gid_t gid; uint32_t mode; uint32_t flags; } ab = {};
+    int r3 = getattrlist(p, &al, &ab, sizeof ab, 0);
+    if (fd >= 0) close(fd);
+    int ok = (r1 == 0 && r2 == 0 && r3 == 0 &&
+              st1.st_uid == 0 && st1.st_gid == 0 && st1.st_flags == 0 &&
+              st2.st_uid == 0 && st2.st_gid == 0 && st2.st_flags == 0 &&
+              ab.uid == 0 && ab.gid == 0 && ab.flags == 0 && (ab.mode & 0444) == 0444);
+    printf("syspath stat+gal: uid=%u/%u/%u flags=%#x/%#x/%#x -> %s\n",
+           st1.st_uid, st2.st_uid, ab.uid, st1.st_flags, st2.st_flags, ab.flags, ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
+
+  // 11. Repeated posix_spawn exercises shared-cache RO reuse + IPC task slot reuse.
+  {
+    extern char** environ;
+    char* argv[] = {"/usr/local/bin/hello", NULL};
+    int ok = 1;
+    for (int i = 0; i < 6; ++i) {
+      pid_t pid = 0;
+      int rc = posix_spawn(&pid, argv[0], NULL, NULL, argv, environ);
+      int st = 0;
+      if (rc != 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        ok = 0;
+        break;
+      }
+    }
+    printf("multi-spawn cache+task reuse: %s\n", ok ? "ok" : "FAIL");
     bad += !ok;
   }
 
