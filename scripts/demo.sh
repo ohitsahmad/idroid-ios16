@@ -47,6 +47,9 @@ dsh "mkdir -p $D/root/System/Library/Caches/idroid"
 dpush build/registry.bin $D/root/System/Library/Caches/idroid/registry.bin
 scripts/prepare-data.sh >/dev/null
 scripts/install-audio.sh
+# What the app's first-run guide would have the user do is done (the limit above, the
+# firmware): the app boots without it.
+dsh "touch $D/setup-by-script"
 adb shell am start -n $PKG/.MainActivity >/dev/null
 echo "The app is open and iOS is booting in it, up to the Home Screen (there is no lock screen)."
 echo "Log: adb shell run-as $PKG cat files/ikernel.log"

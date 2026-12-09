@@ -52,7 +52,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int[] pointerOfFinger = new int[MAX_FINGERS];
     private boolean waking;            // main thread: the touch under way is the side button
-    private volatile String status = "Starting iOS", statusDetail = "";
+    private volatile String status, statusDetail = "";
     private PanelLink link;
 
     private final BootAnimation animation = new BootAnimation();
@@ -68,6 +68,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     PanelView(Context context) {
         super(context);
+        status = context.getString(R.string.status_starting);
         getHolder().addCallback(this);
         textPaint.setColor(Color.LTGRAY);
         textPaint.setTextAlign(Paint.Align.CENTER);

@@ -23,6 +23,11 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (Setup.needed(this)) {  // a device not set up yet: the guide first
+            startActivity(new android.content.Intent(this, SetupActivity.class));
+            finish();
+            return;
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The whole screen, under the system bars (hidden, onWindowFocusChanged) and around
         // a camera cutout, as the phone's own panel goes around its.
@@ -126,10 +131,14 @@ public final class MainActivity extends Activity {
         super.onStart();
         final android.content.Context app = getApplicationContext();
         new Thread(() -> {  // (it looks for a running system over the network first)
+            boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
             Kernel.State state = Kernel.boot(app);
-            panel.setStatus(state == Kernel.State.NO_FIRMWARE ? "No iOS firmware installed"
-                            : state == Kernel.State.FAILED ? "ikernel did not start" : "Starting iOS",
-                    state == Kernel.State.NO_FIRMWARE ? "scripts/demo.sh installs it" : "");
+            if (state == Kernel.State.FAILED)
+                panel.setStatus(app.getString(R.string.status_failed), app.getString(R.string.status_failed_detail));
+            else if (first)
+                panel.setStatus(app.getString(R.string.status_first_boot), app.getString(R.string.status_first_boot_detail));
+            else
+                panel.setStatus(app.getString(R.string.status_starting), "");
         }, "boot").start();
         link.start();
         sound = new AudioLink();

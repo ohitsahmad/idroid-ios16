@@ -75,6 +75,15 @@ Data volume is made from the firmware image's `/private/var`. It also raises And
 limit on an app's child processes ("phantom processes": 32 by default, a boot has
 hundreds) with `device_config`; that setting is the device's and stays.
 
+Without a computer, the app has a first-run guide (`SetupActivity`) that it opens until the
+device is set up: it checks the processor, kernel, memory and free storage, probes the GPU,
+has the user lift the child-process limit (Developer options from Android 13, ADB on 12)
+and allow background running, downloads the firmware's three members from Apple's CDN
+with HTTP ranges (resumable, checked against the archive's CRCs, `files/firmware/`), and
+says what the first boot is like. Unpacking the download on the device is not done yet.
+`demo.sh` leaves `files/setup-by-script` beside the root: the app then boots without the
+guide. `files/setup-ignore-space` lets the guide go on without the free storage it asks for.
+
 Opening the app boots iOS. The first boot of a new Data volume is the phone's first boot
 after a restore, and takes a long time at the Apple logo with a progress bar. Later boots
 take under a minute and end at the Home Screen: there is no lock screen (the Android

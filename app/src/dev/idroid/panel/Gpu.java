@@ -75,6 +75,42 @@ final class Gpu {
         return Collections.emptyList();
     }
 
+    enum Probe { YES, NO_HOST, REFUSED }
+
+    /**
+     * Can this device's GPU draw for iOS? The host is started as a boot starts it (without
+     * the display, on a socket of its own) and asked nothing: it listens once the library
+     * has taken the device. A few seconds; not on the main thread.
+     */
+    static Probe probe(Context c) {
+        File host = new File(c.getApplicationInfo().nativeLibraryDir, "libgpuhost.so");
+        if (!host.exists()) return Probe.NO_HOST;
+        File dir = new File(Kernel.home(c), "gpu"), log = new File(Kernel.home(c), "gpu-probe.log");
+        new File(dir, "tmp").mkdirs();
+        log.delete();
+        Process p = null;
+        try {
+            ProcessBuilder b = new ProcessBuilder(host.getPath(), "-v", SOCKET + "-probe")
+                    .directory(dir)
+                    .redirectErrorStream(true)
+                    .redirectOutput(log);
+            b.environment().put("HOME", dir.getPath());
+            b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
+            p = b.start();
+            for (int i = 0; i < 150 && p.isAlive(); i++) {
+                if (says(log, "listening on")) return Probe.YES;
+                Thread.sleep(100);
+            }
+            Log.w(TAG, "the GPU's host did not start (files/gpu-probe.log)");
+            return says(log, "listening on") ? Probe.YES : Probe.REFUSED;
+        } catch (IOException | InterruptedException e) {
+            Log.w(TAG, "the GPU's host did not start", e);
+            return Probe.REFUSED;
+        } finally {
+            if (p != null) p.destroy();
+        }
+    }
+
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
     private static List<String> options(Context c) {
         List<String> o = new ArrayList<>();
