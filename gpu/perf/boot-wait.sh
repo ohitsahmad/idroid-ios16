@@ -10,6 +10,12 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 S=$HERE/../../scripts
 . "$HERE/../env.sh"
 gpu_target
+# The app comes to the front: only over the launcher or itself (the phone's owner, or another
+# test, may have something else open).
+if ! adb shell 'dumpsys activity activities | grep -a topResumedActivity' | grep -q -E 'dev\.idroid\.panel/|launcher|Launcher'; then
+  echo "boot-wait.sh: something else is in front; nothing started" >&2
+  exit 1
+fi
 if [ "${IDROID_TARGET:-shell}" = app ]; then
   dkill
   dsh "cd $D && { [ ! -e ikernel.args ] || mv ikernel.args ikernel.args.kept; } && printf '%s\n' --log frames $* > ikernel.args && rm -f ikernel.log"

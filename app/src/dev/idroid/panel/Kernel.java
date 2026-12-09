@@ -68,8 +68,9 @@ final class Kernel {
      * For debugging, two files beside the root, absent normally, one argument per line:
      * ikernel.args, options for ikernel (tracing and the like), and ikernel.run, a guest
      * program and its arguments to run instead of launchd (a test, in the app's sandbox).
+     * (A third, gpu-host.args, is the GPU's host's: Gpu.)
      */
-    private static java.util.List<String> lines(File f) {
+    static java.util.List<String> lines(File f) {
         java.util.List<String> args = new java.util.ArrayList<>();
         if (!f.exists()) return args;
         try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f))) {

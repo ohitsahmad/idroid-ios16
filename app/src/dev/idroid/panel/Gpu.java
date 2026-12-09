@@ -51,7 +51,14 @@ final class Gpu {
             log.delete();
             // The frames go to this app's window through the relay the package carries for a
             // host of another user (the development boot's): for this one it only connects.
-            ProcessBuilder b = new ProcessBuilder(host.getPath(), "-v", "--display", libs + "/libidroidrelay.so", SOCKET)
+            // For debugging, a file gpu-host.args beside the root, one argument a line: the
+            // host's options in place of -v (--trace: a line for each command buffer).
+            List<String> cmd = new ArrayList<>();
+            cmd.add(host.getPath());
+            List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
+            if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
+            Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so", SOCKET);
+            ProcessBuilder b = new ProcessBuilder(cmd)
                     .directory(dir)
                     .redirectErrorStream(true)
                     .redirectOutput(log);
@@ -117,7 +124,8 @@ final class Gpu {
         Collections.addAll(o, "--gpu", SOCKET, "--gpu-not", "cameracaptured",
                 "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
-                "--guest-env", "RB_DISABLE_GPU=1");
+                "--guest-env", "RB_DISABLE_GPU=1",
+                "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1");
         // iOS draws as often as this screen refreshes at its fastest.
         float fastest = 0;
         Display d = c.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);

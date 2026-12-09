@@ -1666,10 +1666,53 @@ class Host {
     uint64_t obj_id = 0;
     memcpy(&obj_id, message + sizeof h, sizeof obj_id);
     std::pair<uint32_t, uint32_t> wh = {0, 0};
+    uint32_t format = 0;
+    // Where a buffer's bytes are in the region, for a kernel's uniforms.
+    auto place = [&](uint64_t id, uint64_t at) {
+      std::lock_guard<std::mutex> hold(trace_lock_);
+      if (where_.size() > 200000) where_.clear();
+      where_[id] = at;
+    };
+    auto placed = [&](uint64_t id, uint64_t* at) {
+      std::lock_guard<std::mutex> hold(trace_lock_);
+      auto it = where_.find(id);
+      if (it != where_.end()) *at = it->second;
+      return it != where_.end();
+    };
+    if (h.type == RGFX_CMD_HEAP_OVER_HOST_MEMORY && size >= sizeof(RgfxHeapOverHostMemory)) {
+      RgfxHeapOverHostMemory m;
+      memcpy(&m, message, sizeof m);
+      return place(obj_id, m.region_offset);
+    } else if (h.type == RGFX_CMD_HEAP_OVER_PAGES && size >= sizeof(RgfxHeapOverPages)) {
+      RgfxHeapOverPages m;
+      memcpy(&m, message, sizeof m);
+      return place(obj_id, m.block_offset);
+    } else if (h.type == RGFX_CMD_BUFFER_OVER_HOST_MEMORY && size >= sizeof(RgfxBufferOverHostMemory)) {
+      RgfxBufferOverHostMemory m;
+      memcpy(&m, message, sizeof m);
+      return place(obj_id, m.region_offset);
+    } else if (h.type == RGFX_CMD_BUFFER_OVER_PAGES && size >= sizeof(RgfxBufferOverPages)) {
+      RgfxBufferOverPages m;
+      memcpy(&m, message, sizeof m);
+      return place(obj_id, m.block_offset + m.offset);
+    } else if (h.type == RGFX_CMD_BUFFER_AT_OFFSET && size >= sizeof(RgfxBufferAtOffset)) {
+      RgfxBufferAtOffset m;
+      memcpy(&m, message, sizeof m);
+      uint64_t heap = 0;
+      if (placed(m.heap_obj_id, &heap)) place(obj_id, heap + m.offset);
+      return;
+    } else if (h.type == RGFX_CMD_BUFFER_MANAGED_AT_OFFSET && size >= sizeof(RgfxBufferManagedAtOffset)) {
+      RgfxBufferManagedAtOffset m;
+      memcpy(&m, message, sizeof m);
+      uint64_t heap = 0;
+      if (placed(m.heap_obj_id, &heap)) place(obj_id, heap + m.offset);
+      return;
+    }
     if (h.type == RGFX_CMD_TEXTURE_CREATE && size >= sizeof(RgfxTextureCreate)) {
       RgfxTextureCreate m;
       memcpy(&m, message, sizeof m);
       wh = {m.desc.width, m.desc.height};
+      format = m.desc.pixel_format;
     } else if (h.type == RGFX_CMD_TEXTURE_FROM_IOSURFACE && size >= sizeof(RgfxTextureFromIOSurface)) {
       RgfxTextureFromIOSurface m;
       memcpy(&m, message, sizeof m);
@@ -1678,6 +1721,14 @@ class Host {
       RgfxManagedTextureCreate m;
       memcpy(&m, message, sizeof m);
       wh = {m.desc.width, m.desc.height};
+    } else if (h.type == RGFX_CMD_COMPUTE_PIPELINE_CREATE && size >= sizeof(RgfxComputePipelineCreate)) {
+      RgfxComputePipelineCreate m;
+      memcpy(&m, message, sizeof m);
+      if (m.name_offset > size || m.name_len > size - m.name_offset) return;
+      std::lock_guard<std::mutex> hold(trace_lock_);
+      if (names_.size() > 20000) names_.clear();
+      names_[obj_id] = std::string(reinterpret_cast<const char*>(message) + m.name_offset, m.name_len);
+      return;
     } else if (h.type == RGFX_CMD_TEXTURE_VIEW && size >= sizeof(RgfxTextureView)) {
       RgfxTextureView m;
       memcpy(&m, message, sizeof m);
@@ -1689,8 +1740,9 @@ class Host {
       return;
     }
     std::lock_guard<std::mutex> hold(trace_lock_);
-    if (sizes_.size() > 200000) sizes_.clear();
+    if (sizes_.size() > 200000) sizes_.clear(), formats_.clear();
     sizes_[obj_id] = wh;
+    if (format) formats_[obj_id] = format;
   }
 
   bool note_completed(Client& c, Queue& q, volatile uint8_t* complete, uint64_t producer) {
@@ -1752,12 +1804,32 @@ class Host {
       uint32_t words[2];
       memcpy(words, const_cast<uint8_t*>(ring + RGFX_RING_HEADER_SIZE + at % data), sizeof words);
       if (words[1] < 8 || words[1] % 8 || words[1] > data - at % data || words[1] > producer - at) break;
+      // A command buffer, in the ring or (too large for it) in a block the ring's record names.
+      uint64_t seqno = 0;
+      bool whole = false;
       if (words[0] == RGFX_CMD_COMMAND_BUFFER && words[1] >= sizeof(RgfxCommandBuffer)) {
         record.resize(words[1]);
         memcpy(record.data(), const_cast<uint8_t*>(ring + RGFX_RING_HEADER_SIZE + at % data), words[1]);
+        RgfxMsgHeader mh;
+        memcpy(&mh, record.data(), sizeof mh);
+        seqno = mh.seqno;
+        whole = true;
+      } else if (words[0] == RGFX_CMD_COMMAND_BUFFER_IN_REGION && words[1] >= sizeof(RgfxCommandBufferInRegion)) {
+        RgfxCommandBufferInRegion ref;
+        memcpy(&ref, const_cast<uint8_t*>(ring + RGFX_RING_HEADER_SIZE + at % data), sizeof ref);
+        seqno = ref.header.seqno;
+        if (ref.byte_length >= sizeof(RgfxCommandBuffer) && ref.byte_length <= (64u << 20) &&
+            ref.region_offset <= size_ && ref.byte_length <= size_ - ref.region_offset) {
+          record.resize(ref.byte_length);
+          memcpy(record.data(), const_cast<uint8_t*>(region_ + ref.region_offset), ref.byte_length);
+          whole = true;
+        }
+      }
+      if (whole) {
         ++c.posted_buffers;
-        c.posted_bytes += words[1];
+        c.posted_bytes += record.size();
         std::string text;  // --trace: its encoders, and each render pass's first colour and draws
+        std::string kernel;  // the compute encoder's, as last set
         uint32_t pass_draws = 0;
         bool in_pass = false;
         auto end_pass = [&] {
@@ -1804,6 +1876,65 @@ class Host {
             snprintf(one, sizeof one, " %s(%llx,%llu)", h.tag == 5 ? "signal" : "wait", (unsigned long long)body[0],
                      (unsigned long long)body[1]);
             end_pass(), text += one;
+          } else if (g_trace && h.tag == RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE && h.len >= sizeof h + 8) {
+            // A compute encoder's kernel, the textures it is given and what it dispatches.
+            uint64_t id;
+            memcpy(&id, record.data() + o + sizeof h, sizeof id);
+            std::lock_guard<std::mutex> tracing(trace_lock_);
+            auto it = names_.find(id);
+            kernel = it != names_.end() ? it->second : std::string("?");
+            text += "[" + kernel + "]";
+          } else if (g_trace && h.tag == RGFX_OP_COMPUTE_SET_TEXTURE && h.len >= sizeof h + 16) {
+            uint64_t id;
+            memcpy(&id, record.data() + o + sizeof h, sizeof id);
+            std::lock_guard<std::mutex> tracing(trace_lock_);
+            auto it = sizes_.find(id);
+            auto f = formats_.find(id);
+            char one[64];
+            snprintf(one, sizeof one, " t%ux%u/f%u", it != sizes_.end() ? it->second.first : 0,
+                     it != sizes_.end() ? it->second.second : 0, f != formats_.end() ? f->second : 0);
+            text += one;
+          } else if (g_trace && h.tag == RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH && h.len >= sizeof h + 16) {
+            uint64_t d[2];
+            memcpy(d, record.data() + o + sizeof h, sizeof d);
+            text += " block" + std::to_string(d[0]) + "x" + std::to_string(d[1]);
+          } else if (g_trace && h.tag == RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH && h.len >= sizeof h + 16) {
+            uint64_t d[2];
+            memcpy(d, record.data() + o + sizeof h, sizeof d);
+            text += " mem" + std::to_string(d[0]);
+          } else if (g_trace && h.tag == RGFX_OP_COMPUTE_SET_BUFFERS && h.len >= sizeof h + 16) {
+            // The kernel's uniforms as the client has them now: the first few of each kernel.
+            uint64_t d[2];
+            memcpy(d, record.data() + o + sizeof h, sizeof d);
+            for (uint64_t k = 0; k < d[1] && sizeof h + 16 + (k + 1) * 16 <= h.len; ++k) {
+              uint64_t b[2];
+              memcpy(b, record.data() + o + sizeof h + 16 + k * 16, sizeof b);
+              std::lock_guard<std::mutex> tracing(trace_lock_);
+              auto at = where_.find(b[0]);
+              if (at == where_.end() || at->second + b[1] + 256 > size_ || shown_[kernel]++ >= 6) continue;
+              uint32_t words[64];
+              memcpy(words, const_cast<uint8_t*>(region_ + at->second + b[1]), sizeof words);
+              std::string all;
+              for (uint32_t w : words) {
+                float f;
+                memcpy(&f, &w, 4);
+                char one[40];
+                if (w == 0) snprintf(one, sizeof one, " 0");
+                else if (w < 65536) snprintf(one, sizeof one, " #%u", w);
+                else snprintf(one, sizeof one, " %.6g", f);
+                all += one;
+              }
+              say("uniforms of %s at index %llu:%s", kernel.c_str(), (unsigned long long)(d[0] + k), all.c_str());
+            }
+          } else if (g_trace && (h.tag == RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS || h.tag == RGFX_OP_COMPUTE_DISPATCH_THREADS) &&
+                     h.len >= sizeof h + 48) {
+            uint64_t d[6];
+            memcpy(d, record.data() + o + sizeof h, sizeof d);
+            char one[80];
+            snprintf(one, sizeof one, " %s%llux%llu*%llux%llu", h.tag == RGFX_OP_COMPUTE_DISPATCH_THREADS ? "grid" : "groups",
+                     (unsigned long long)d[0], (unsigned long long)d[1], (unsigned long long)d[3], (unsigned long long)d[4]);
+            text += one;
+            ++c.dispatches;
           } else if (g_trace && h.tag == 8) {
             end_pass(), text += " ask";
           } else if (h.tag >= 4102 && h.tag <= 4113) {
@@ -1815,12 +1946,10 @@ class Host {
         }
         if (g_trace) {
           end_pass();
-          RgfxMsgHeader mh;
-          memcpy(&mh, record.data(), sizeof mh);
           char tail[40];
-          snprintf(tail, sizeof tail, " (%u bytes)", words[1]);
+          snprintf(tail, sizeof tail, " (%zu bytes)", record.size());
           std::lock_guard<std::mutex> tracing(trace_lock_);
-          posted_text_[{q.create.obj_id, mh.seqno}] = text + tail;
+          posted_text_[{q.create.obj_id, seqno}] = text + tail;
         }
       }
       at += words[1];
@@ -2374,6 +2503,10 @@ class Host {
   std::mutex post_lock_;  // the control ring's producer side
   std::mutex trace_lock_;  // --trace: the three below
   std::map<uint64_t, std::pair<uint32_t, uint32_t>> sizes_;           // a texture's width and height
+  std::unordered_map<uint64_t, std::string> names_;  // a compute pipeline's function, by its object
+  std::unordered_map<uint64_t, uint32_t> formats_;   // a texture's pixel format
+  std::unordered_map<uint64_t, uint64_t> where_;     // a heap's or a buffer's place in the region
+  std::unordered_map<std::string, int> shown_;       // how often a kernel's uniforms were printed
   std::map<std::pair<uint64_t, uint64_t>, std::string> posted_text_;  // (queue, seqno): what a buffer holds
   uint64_t trace_base_ns_ = 0;
   // The batched submits this host offers the bundle (--no-batch: none), kRgfxKextFeature bits.

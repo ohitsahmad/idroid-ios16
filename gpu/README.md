@@ -99,13 +99,13 @@ system's frames when it is opened after the boot and has no firmware of its own
 none of this: the tests and the measurements below take the app's (`IDROID_TARGET=app`).
 
 What the boot switches off, and why, is in `scripts/boot-gpu.sh`: Core Animation's
-precompiled pipelines and compressed images, the GPU for `cameracaptured`, SwiftUI's
-RenderBox on the GPU.
+precompiled pipelines, compressed images and compute blurs (it blurs with render passes),
+the GPU for `cameracaptured`, SwiftUI's RenderBox on the GPU.
 
 ## Tests
 
 ```sh
-scripts/build-guest.sh                           # tests/guest: metaldev, metaltri, metalsurf
+scripts/build-guest.sh                           # tests/guest: metaldev, metaltri, metalsurf, metalblur
 scripts/test-gpu.sh /usr/local/bin/metaltri      # a triangle and a compute pass, read back
 scripts/test-gpu.sh --record /usr/local/bin/metaldev   # a device object from the record
 scripts/test-gpu.sh --script gpu/tests/regress.sh      # ikernel's tests with a host beside them
@@ -126,7 +126,8 @@ that system runs. `gpu/tests/lib-tests.sh` runs the library's own tests on the d
 ```sh
 gpu/perf/boot-wait.sh           # boots with --log frames, opens the app, unlocks
 gpu/perf/cpu.sh                 # until it shows the system quiet (a few minutes)
-gpu/perf/drag.sh                # Home Screen pages; `drag.sh settings` scrolls Settings
+gpu/perf/drag.sh                # Home Screen pages; `drag.sh settings` scrolls Settings,
+                                # `flick` flings the pages, `ends` flings past the last and first
 ```
 
 All three take `IDROID_TARGET`: with `app`, `boot-wait.sh` has the app boot its own
@@ -183,6 +184,14 @@ and queues to its log.
   images are off, SwiftUI's RenderBox draws on the CPU (`scripts/boot-gpu.sh` says why:
   an Adreno shader compiler crash, and reads of the attachment being drawn into, which
   metal2vulkan refuses without `VK_EXT_attachment_feedback_loop_layout`).
+- Core Animation's compute kernels are slow on Adreno (an imageblock is emulated with
+  threadgroup memory and barriers). Its blurs are switched to render passes for that; the
+  backdrop's capture and the variable blur still run as kernels (with
+  `CA_DISABLE_BACKDROP_COMPUTE`, `CA_DISABLE_COMPUTE_COPY_BASE_MIP` and
+  `CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR` as well, tried together, no kernel is left, but
+  widgets get garbage at their corners). `tests/guest/metalblur.m` times one of the
+  kernels by itself.
+- The App Library's lower folders are drawn with noise around them.
 - Video: a YCbCr `444f` plane texture samples a wrong green on Adreno, and render targets
   of the `RGB84442P` plane format are refused.
 - In `gpu-host`: surface seeds and refills, dormant blocks and the copying form of the

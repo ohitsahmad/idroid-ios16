@@ -40,7 +40,12 @@ adb shell "sh $M/kill-fast.sh; [ -f $M/host.pid ] && kill \$(cat $M/host.pid) 2>
 # them end Adreno's shader compiler (a null pointer in libllvm-qgl), in the host's process.
 # And SwiftUI's RenderBox on the CPU: its shaders read the attachment they draw into (framebuffer
 # fetch), refused the same way, and what it then draws is black (widgets, rounded corners).
-GPU="--gpu $SOCKET --gpu-not cameracaptured --guest-env CA_DISABLE_PRECOMPILED_PIPELINES=1 --guest-env CA_DISABLE_COMPRESSED_CG_IMAGES=1 --guest-env RB_DISABLE_GPU=1"
+# And Core Animation's blurs as render passes, not as compute kernels: the kernels keep their
+# tile in an imageblock, which Vulkan has none of, so metal2vulkan gives each 32 by 32
+# threadgroup memory and barriers for it, and on Adreno one such pass over the screen takes
+# 4.5 ms. A fling past the Home Screen's last page blurs the screen several times a frame: one
+# frame in seven took over 16 ms, one in twenty with the render passes, the same picture.
+GPU="--gpu $SOCKET --gpu-not cameracaptured --guest-env CA_DISABLE_PRECOMPILED_PIPELINES=1 --guest-env CA_DISABLE_COMPRESSED_CG_IMAGES=1 --guest-env RB_DISABLE_GPU=1 --guest-env CA_DISABLE_COMPUTE_BLUR=1"
 if [ "${1:-}" = --sw ]; then GPU=; shift; fi
 # iOS draws as often as this device's screen refreshes at its fastest (REFRESH=60 for the
 # rate a phone of this model has): with the GPU, where a frame is cheap enough for it.
