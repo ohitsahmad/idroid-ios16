@@ -8,6 +8,7 @@
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include <android/surface_control.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <jni.h>
 #include <poll.h>
@@ -56,6 +57,23 @@ static uint32_t g_on_screen_seq;
 static uint32_t g_frame_width, g_frame_height;  // of the frame on the screen
 static struct Buffer g_buffers[kBuffers];
 static int g_started;
+static float g_rate;      // the pictures a second the layer gets at most (0: not said)
+static float g_rate_set;  // what the layer was last told
+
+// The layer's frame rate goes with the next transaction where it changed (g_lock held). The
+// call is Android 11's, looked up: this library loads from 10.
+static void set_rate(ASurfaceTransaction* t) {
+  static void (*set)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t);
+  static int looked;
+  if (!looked) {
+    looked = 1;
+    set = (void (*)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t))dlsym(RTLD_DEFAULT,
+                                                                                 "ASurfaceTransaction_setFrameRate");
+  }
+  if (!set || !g_layer || g_rate == g_rate_set) return;
+  set(t, g_layer->control, g_rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
+  g_rate_set = g_rate;
+}
 
 static void send_released(int fd, uint32_t seq) {
   struct DisplayPacket p = {kDisplayReleased, seq, 0, 0, 0};
@@ -123,6 +141,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
                                     g_shown && g_on_screen ? ASURFACE_TRANSACTION_VISIBILITY_SHOW
                                                            : ASURFACE_TRANSACTION_VISIBILITY_HIDE);
   ASurfaceTransaction_setZOrder(t, g_layer->control, 1);
+  set_rate(t);
   ASurfaceTransaction_apply(t);
   ASurfaceTransaction_delete(t);
 }
@@ -246,6 +265,7 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
     g_layer->control = control;
     g_layer->holds = 1;
   }
+  g_rate_set = 0;  // a new layer has no rate yet
   // The frame that was on the old layer went with it.
   if (g_on_screen && g_client >= 0) send_released(g_client, g_on_screen_seq);
   g_on_screen = 0;
@@ -258,6 +278,21 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_create(&t, &attr, listen_main, NULL);
     pthread_attr_destroy(&attr);
+  }
+  pthread_mutex_unlock(&g_lock);
+}
+
+// How many pictures a second the host sends at most.
+JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setFrameRate(JNIEnv* env, jclass cls, jfloat hz) {
+  (void)env;
+  (void)cls;
+  pthread_mutex_lock(&g_lock);
+  g_rate = hz;
+  if (g_layer && g_rate != g_rate_set) {
+    ASurfaceTransaction* t = ASurfaceTransaction_create();
+    set_rate(t);
+    ASurfaceTransaction_apply(t);
+    ASurfaceTransaction_delete(t);
   }
   pthread_mutex_unlock(&g_lock);
 }

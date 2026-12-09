@@ -1,5 +1,6 @@
 package dev.idroid.panel;
 
+import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -8,9 +9,12 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.os.SystemClock;
 import android.view.Choreographer;
+import android.view.Display;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.Window;
+import android.view.WindowManager;
 
 import java.nio.ByteBuffer;
 
@@ -221,6 +225,36 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         panelOn = on;
         placeLayer();
         draw();
+    }
+
+    /**
+     * iOS draws `hz` times a second at most: this window asks for the mode of the screen that
+     * refreshes so (the slowest that is fast enough, of those as large as the one it is in),
+     * and the layer of the GPU's pictures for that rate. What the system gives is its to say.
+     */
+    @Override
+    public void onRefreshRate(int hz) {
+        DisplayLink.frameRate(hz);
+        post(() -> {
+            Display display = getDisplay();
+            if (display == null || !(getContext() instanceof Activity)) return;
+            Display.Mode now = display.getMode(), best = null;
+            for (Display.Mode m : display.getSupportedModes()) {
+                if (m.getPhysicalWidth() != now.getPhysicalWidth() || m.getPhysicalHeight() != now.getPhysicalHeight())
+                    continue;
+                boolean enough = m.getRefreshRate() > hz - 1, bestEnough = best != null && best.getRefreshRate() > hz - 1;
+                if (best == null || (enough && !bestEnough)
+                        || (enough == bestEnough && (enough ? m.getRefreshRate() < best.getRefreshRate()
+                                                            : m.getRefreshRate() > best.getRefreshRate())))
+                    best = m;
+            }
+            if (best == null) return;
+            Window window = ((Activity) getContext()).getWindow();
+            WindowManager.LayoutParams attrs = window.getAttributes();
+            if (attrs.preferredDisplayModeId == best.getModeId()) return;
+            attrs.preferredDisplayModeId = best.getModeId();
+            window.setAttributes(attrs);
+        });
     }
 
     @Override

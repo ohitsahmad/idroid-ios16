@@ -525,6 +525,16 @@ void kill_port(uint32_t id) {
   p.used = false;
 }
 
+// This process's timer ports, by id: the timer thread looks at these and not at the whole
+// port table, which it would walk with the lock held at every arming (a run loop arms
+// its timer at every turn; the table is megabytes). Under g->lock. A port that ended, or
+// that is another's by now, leaves the list when the thread next meets it. Past the
+// array's end the thread walks the table as before.
+constexpr uint32_t kTimerList = 256;
+uint32_t g_timers[kTimerList];
+uint32_t g_ntimers = 0;
+bool g_timers_all = false;
+
 // Inserts a right to port `id` into task t; returns the name.
 uint32_t insert_in(int t, uint32_t id, uint8_t right) {
   if (!id) return 0;
@@ -549,6 +559,10 @@ uint32_t insert_in(int t, uint32_t id, uint8_t right) {
   else if (right == R_RECEIVE) {
     e->recv = true;
     p.recv_task = t;
+    if (p.kind == Kind::kTimer && t == g_task) {
+      if (g_ntimers < kTimerList) g_timers[g_ntimers++] = id;
+      else g_timers_all = true;
+    }
     ILOG(kLoad, "ipc: receive right of port %u arrives in task %d (pid %d) as %#x (queued %u)", id, t,
          g->tasks[t].pid, n, p.count);
   }
@@ -924,6 +938,24 @@ void futex_private_wake(std::atomic<uint32_t>* w) { futex_call(w, FUTEX_WAKE_PRI
 
 bool g_timer_started = false;
 std::atomic<uint32_t> g_timer_seq{0};
+// Whether port `id` is still a timer of this task; fires it, or lowers `next` to its
+// deadline, if it is armed.
+bool timer_look(uint32_t id, uint64_t now, uint64_t* next) {
+  Port& p = g->ports[id];
+  if (!p.used || p.kind != Kind::kTimer || p.recv_task != g_task) return false;
+  if (!p.armed) return true;
+  if (p.deadline <= now) {
+    p.armed = false;
+    Msg* m = shm::make<Msg>();
+    m->body_len = 24;  // mk_timer_expire_msg_t: header + 3 x uint64
+    m->body = static_cast<uint8_t*>(shm::alloc(24));
+    m->dest_right = R_SEND;
+    enqueue(id, m);
+  } else if (p.deadline < *next) {
+    *next = p.deadline;
+  }
+  return true;
+}
 bool g_watch_started = false;
 ReadyHook g_hook = nullptr;
 
@@ -942,19 +974,13 @@ void* timer_main(void*) {
     {
       shm::Hold h(g->lock);
       uint64_t now = now_abs();
-      for (uint32_t id = 1; id < kMaxPorts; ++id) {
-        Port& p = g->ports[id];
-        if (!p.used || p.kind != Kind::kTimer || !p.armed || p.recv_task != g_task) continue;
-        if (p.deadline <= now) {
-          p.armed = false;
-          Msg* m = shm::make<Msg>();
-          m->body_len = 24;  // mk_timer_expire_msg_t: header + 3 x uint64
-          m->body = static_cast<uint8_t*>(shm::alloc(24));
-          m->dest_right = R_SEND;
-          enqueue(id, m);
-        } else if (p.deadline < next) {
-          next = p.deadline;
-        }
+      if (g_timers_all) {
+        for (uint32_t id = 1; id < kMaxPorts; ++id) timer_look(id, now, &next);
+      } else {
+        uint32_t kept = 0;
+        for (uint32_t k = 0; k < g_ntimers; ++k)
+          if (timer_look(g_timers[k], now, &next)) g_timers[kept++] = g_timers[k];
+        g_ntimers = kept;
       }
     }
     struct timespec ts, *tp = nullptr;
@@ -1111,6 +1137,8 @@ void become_task(int t) {
   g_task = t;
   g_timer_started = false;
   g_watch_started = false;
+  g_ntimers = 0;
+  g_timers_all = false;
 }
 
 void task_destroy(int t) {

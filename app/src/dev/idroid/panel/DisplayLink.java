@@ -31,7 +31,14 @@ final class DisplayLink {
         if (LOADED) setPanel(left, top, width, height, on);
     }
 
+    /** How many pictures a second the layer gets at most: what it asks the screen to refresh at. */
+    static void frameRate(float hz) {
+        if (LOADED) setFrameRate(hz);
+    }
+
     private static native void setSurface(Surface surface);
+
+    private static native void setFrameRate(float hz);
 
     private static native void setPanel(int left, int top, int width, int height, boolean on);
 

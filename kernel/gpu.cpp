@@ -562,7 +562,32 @@ int32_t method(uint32_t type, uint32_t selector, const std::vector<uint64_t>& in
       std::lock_guard<std::mutex> hold(g_lock);
       if (g_opens == 0) return kIOReturnNotOpen;
     }
-    return host_method(selector, in, struct_in, struct_out_max, out, struct_out);
+    if (!log_on(Log::kFrames)) return host_method(selector, in, struct_in, struct_out_max, out, struct_out);
+    // --log frames: once a second while this process calls, how many calls of the bundle's
+    // went to the host and how long they took from here (the wait for completions apart: it
+    // is a thread's sleep), with the object creates and destroys (selector 0x105) named.
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    const int32_t r = host_method(selector, in, struct_in, struct_out_max, out, struct_out);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    const uint64_t us = static_cast<uint64_t>((t1.tv_sec - t0.tv_sec) * 1000000ll + (t1.tv_nsec - t0.tv_nsec) / 1000);
+    static std::mutex note_lock;
+    static uint64_t since_us = 0, calls = 0, calls_us = 0, submits = 0, submits_us = 0, longest_us = 0;
+    std::lock_guard<std::mutex> hold(note_lock);
+    const uint64_t now_us = static_cast<uint64_t>(t1.tv_sec) * 1000000ull + static_cast<uint64_t>(t1.tv_nsec) / 1000;
+    if (selector != 0x107) {
+      if (!since_us) since_us = now_us;
+      ++calls, calls_us += us;
+      if (selector == 0x105) ++submits, submits_us += us;
+      if (us > longest_us) longest_us = us;
+      if (now_us - since_us >= 1000000) {
+        logf("gpu calls: %llu in %llu ms took %.1f ms (longest %.1f); of them %llu creates and destroys, %.1f ms",
+             (unsigned long long)calls, (unsigned long long)((now_us - since_us) / 1000), calls_us / 1e3,
+             longest_us / 1e3, (unsigned long long)submits, submits_us / 1e3);
+        since_us = now_us, calls = calls_us = submits = submits_us = longest_us = 0;
+      }
+    }
+    return r;
   }
 
   switch (selector) {
@@ -677,7 +702,7 @@ namespace {
 int g_display_fd = -1;
 int g_display_pid = 0;
 
-int32_t display_call(gpulink::Op op, std::initializer_list<uint64_t> in) {
+int32_t display_call(gpulink::Op op, std::initializer_list<uint64_t> in, uint64_t* out0 = nullptr) {
   if (g_host.empty()) return kIOReturnUnsupported;
   if (g_display_pid != getpid()) {  // a fork's child: the parent's connection is not its own
     if (g_display_fd >= 0) ::close(g_display_fd);
@@ -686,7 +711,7 @@ int32_t display_call(gpulink::Op op, std::initializer_list<uint64_t> in) {
   }
   if (g_display_fd < 0) g_display_fd = dial();
   if (g_display_fd < 0) return kIOReturnNotReady;
-  const int32_t r = plain_call(g_display_fd, op, in);
+  const int32_t r = plain_call(g_display_fd, op, in, out0);
   if (r == kIOReturnNotReady) {  // no answer, or the port names no event
     ::close(g_display_fd);
     g_display_fd = -1;
@@ -701,7 +726,12 @@ bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms) {
 
 void event_signal(uint64_t name, uint64_t value) { display_call(gpulink::kEventSignal, {name, value}); }
 
-bool present_surface(uint32_t surface) { return display_call(gpulink::kPresent, {surface}) == 0; }
+bool present_surface(uint32_t surface, bool* copied) {
+  uint64_t out = 0;
+  const bool shown = display_call(gpulink::kPresent, {surface}, &out) == 0;
+  if (copied) *copied = shown && out == 1;
+  return shown;
+}
 
 namespace {
 int32_t any_call(gpulink::Op op, std::initializer_list<uint64_t> in) {

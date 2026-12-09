@@ -20,6 +20,7 @@
 
 namespace idroid::hostlink {
 int g_port = kDefaultPort;
+int g_refresh_hz = 60;
 namespace {
 
 constexpr uint32_t kFrameMagic = 0x42464449;  // 'IDFB'
@@ -159,6 +160,7 @@ void* serve_client(void* arg) {
       sent_power = g_power;
       hdr[0] = kPowerMagic;
       hdr[1] = g_power;
+      hdr[2] = static_cast<uint32_t>(g_refresh_hz);
     }
     pthread_mutex_unlock(&g_lock);
     if (gone) break;

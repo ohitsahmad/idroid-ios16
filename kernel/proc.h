@@ -58,6 +58,9 @@ Cred& cred();
 // (debugging: OS_ACTIVITY_DT_MODE=1 sends os_log to stderr, which the trap log shows).
 extern const char* g_guest_env[16];
 extern int g_nguest_env;
+// --refresh HZ, as the variable Core Animation reads its display's beat from (null: none):
+// added to the environment of every program.
+extern const char* g_panel_env;
 // The persona a process runs in (kNoPersona: none, or no such process).
 inline constexpr uint32_t kNoPersona = 0xffffffffu;
 uint32_t persona_of_pid(int32_t pid);

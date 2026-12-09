@@ -55,7 +55,10 @@ enum Op : uint32_t {
   // Shows the surface in[0] names (an IOSurface's id, as the textures made of it name it) on
   // the display, from the GPU's own picture of it, with no copy (kernel/display_link.h).
   // kIOReturnUnsupported where nothing takes the host's pictures now: the caller shows the
-  // surface's pages itself.
+  // surface's pages itself. out[0] is 1 where the picture is in the display's own buffer as
+  // the call returns (the host's window drew it, a copy on the GPU, ordered before any work
+  // on the surface that comes after): the display reads the surface no more, so it may be
+  // drawn into again at once, while this picture is still on the screen.
   kPresent = 11,
 
   // Surfaces in place: the GPU works on an IOSurface's own pages (reims-vgpu's surface blocks,

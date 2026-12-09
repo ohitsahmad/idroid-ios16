@@ -35,6 +35,7 @@ extern char g_exe_path[1024];
 namespace idroid::proc {
 const char* g_guest_env[16];
 int g_nguest_env = 0;
+const char* g_panel_env = nullptr;
 namespace {
 
 namespace d = idroid::darwin;
@@ -117,9 +118,16 @@ bool only_matches(const char* gpath) {
   return false;
 }
 
-// How many --guest-env strings a program gets: all, or none when --only names other
-// programs (some daemons do not survive a changed environment).
-int guest_env_count(const char* gpath) { return only_matches(gpath) ? g_nguest_env : 0; }
+// The strings added to a program's environment, into `out` (room for 17): the --guest-env
+// ones, or none of them when --only names other programs (some daemons do not survive a
+// changed environment), and the panel's, which every program gets. Returns how many.
+int guest_env(const char* gpath, const char** out) {
+  int n = 0;
+  if (only_matches(gpath))
+    for (int i = 0; i < g_nguest_env; ++i) out[n++] = g_guest_env[i];
+  if (g_panel_env) out[n++] = g_panel_env;
+  return n;
+}
 
 // `extra`: strings appended to the copy (--guest-env, for every program's environment).
 char** copy_strings(uint64_t arr, const char* const* extra = nullptr, int nextra = 0) {
@@ -380,7 +388,9 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   (void)sigmask;
   bool setexec = flags & 0x40;
   char** argv = copy_strings(a[3]);
-  char** envp = copy_strings(a[4], g_guest_env, guest_env_count(gpath));
+  const char* added[17];
+  const int nadded = guest_env(gpath, added);
+  char** envp = copy_strings(a[4], added, nadded);
 
   int32_t pid;
   int slot;   // the child's task
@@ -582,7 +592,9 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   char path_copy[1024];
   snprintf(path_copy, sizeof path_copy, "%s", gpath);
   char** argv = copy_strings(a[1]);
-  char** envp = copy_strings(a[2], g_guest_env, guest_env_count(gpath));
+  const char* added[17];
+  const int nadded = guest_env(gpath, added);
+  char** envp = copy_strings(a[2], added, nadded);
   // Other threads of the old image end with it (exec keeps only the calling thread).
   threads::kill_others();
   threads::reset_after_fork();

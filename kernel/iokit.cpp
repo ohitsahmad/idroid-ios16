@@ -734,30 +734,46 @@ void ool_reply(ReplySpec& out, const std::vector<uint8_t>& bytes) {
 // something to send, as a panel scans out the buffer it is given: not once per swap
 // (backboardd swaps sixty times a second, mostly the same picture).
 struct FrontBuffer {
-  std::mutex lock;  // held while the link reads the pixels
+  std::mutex lock;  // its fields
   uint32_t id = 0;
   hostlink::Picture picture{};
 };
 FrontBuffer g_front;
+// The surface a thread of the link reads: held for the read, so its pages stay.
+thread_local uint32_t t_front_read = 0;
 
+// The link's read of the front buffer. It holds the surface, not the front buffer's lock:
+// making the pixels current may wait for the GPU, whose work on the surface may wait for a
+// swap to be shown, and showing one takes the lock. (So a swap may come meanwhile, and what
+// is read is then a later picture of that surface: one that was or will be on the screen.)
 bool front_lock(hostlink::Picture* out) {
-  g_front.lock.lock();
-  if (!g_front.id) {
-    g_front.lock.unlock();
-    return false;
+  uint32_t id;
+  {
+    std::lock_guard<std::mutex> hold(g_front.lock);
+    id = g_front.id;
+    iosurface::Props lay;
+    void* base = nullptr;
+    if (!id || !iosurface::hold(id, &lay, &base)) return false;
+    *out = g_front.picture;
   }
+  t_front_read = id;
   // (Where the GPU works on the surface in place, its pixels are made current first.)
-  iosurface::cpu_reads(g_front.id);
-  *out = g_front.picture;
+  iosurface::cpu_reads(id);
   return true;
 }
-void front_unlock() { g_front.lock.unlock(); }
+void front_unlock() {
+  if (t_front_read) iosurface::unhold(t_front_read);
+  t_front_read = 0;
+}
 
 // Whether the last swap went to the screen as the GPU's own picture (the host's display link),
 // so the panel link has nothing to read of it.
 std::atomic<bool> g_front_on_host{false};
 
-void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false) {
+// `*copied` (with by_host): the host's display holds the picture in a buffer of its own, and
+// reads the surface no more.
+void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* copied = nullptr) {
+  if (copied) *copied = false;
   if (surface_id != g_front.id) {
     iosurface::Props lay;
     void* base = nullptr;
@@ -783,7 +799,7 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false) {
   }
   hostlink::set_scanout(front_lock, front_unlock);
   // The GPU's picture, where the host shows those: the surface's pages are not read at all.
-  const bool on_host = by_host && gpu::present_surface(surface_id);
+  const bool on_host = by_host && gpu::present_surface(surface_id, copied);
   g_front_on_host.store(on_host);
   if (!on_host) hostlink::changed();
 }
@@ -825,17 +841,28 @@ uint64_t frames_now_ms() {
 // --log frames: once a second while swaps come, how many were shown, and how long they stood
 // behind the swaps before them and then waited for their pictures (mean and longest).
 void frames_note(uint64_t taken_ms, uint64_t queued_ms) {
-  static uint64_t since = 0, shown = 0, queued = 0, waited = 0, longest = 0;
+  static uint64_t since = 0, shown = 0, queued = 0, waited = 0, longest = 0, last_queued = 0, last_shown = 0;
+  // Each swap of the second as "a+b": the milliseconds from the swap before's SwapEnd to its
+  // own, and from its own SwapEnd until it was shown; '<' before one given before the swap
+  // before it was shown (the compositor a frame ahead of the display).
+  static char each[900];
+  static int each_len = 0;
   const uint64_t now = frames_now_ms();
   if (!since) since = now;
   ++shown;
   queued += taken_ms - queued_ms;
   waited += now - taken_ms;
   if (now - taken_ms > longest) longest = now - taken_ms;
+  if (each_len < 880)
+    each_len += snprintf(each + each_len, sizeof each - each_len, " %s%llu+%llu", queued_ms < last_shown ? "<" : "",
+                         (unsigned long long)(last_queued ? queued_ms - last_queued : 0),
+                         (unsigned long long)(now - queued_ms));
+  last_queued = queued_ms, last_shown = now;
   if (now - since < 1000) return;
-  logf("frames: %llu swaps in %llu ms; behind others %llu ms, for the picture %llu ms each (longest %llu)",
+  logf("frames: %llu swaps in %llu ms; behind others %llu ms, for the picture %llu ms each (longest %llu);%s",
        (unsigned long long)shown, (unsigned long long)(now - since), (unsigned long long)(queued / shown),
-       (unsigned long long)(waited / shown), (unsigned long long)longest);
+       (unsigned long long)(waited / shown), (unsigned long long)longest, each);
+  each_len = 0, each[0] = 0;
   since = now, shown = queued = waited = longest = 0;
 }
 
@@ -872,11 +899,22 @@ void* show_swaps(void*) {
       if (!gpu::event_wait(e.name, e.value, kSwapWaitMs))
         ILOG(kMissing, "framebuffer: swap %u is shown before its event %llu reached %llu", swap.id,
              (unsigned long long)e.name, (unsigned long long)e.value);
-    if (swap.surface) present(swap.id, swap.surface, true);
+    bool copied = false;
+    if (swap.surface) present(swap.id, swap.surface, true, &copied);
     if (log_on(Log::kFrames)) frames_note(taken_ms, swap.queued_ms);
     // The surfaces of the swap before are off the glass.
     for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
     shown = std::move(swap.signals);
+    // And this swap's own, where the screen shows a copy of it the host's display made: a
+    // phone's panel scans the surface out until the next swap, this one does not. The
+    // compositor has two surfaces, and draws its next frame into the one the swap before
+    // showed; freed only as this swap is shown, that frame could not start on the GPU until
+    // this one's picture was whole, and the GPU stood idle between frames. Freed here, the
+    // next frame is on the GPU's queue behind this one's.
+    if (copied) {
+      for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
+      shown.clear();
+    }
     settle = true;
   }
   return nullptr;

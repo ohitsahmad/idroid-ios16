@@ -54,6 +54,18 @@ namespace {
 constexpr uint32_t kWaiters = FUTEX_WAITERS, kTid = FUTEX_TID_MASK;
 // How long a locker sleeps before it looks whether the owner still exists.
 constexpr long kOwnerCheckNs = 100 * 1000 * 1000;
+constexpr uint64_t kLookUs = 40;  // how long a locker looks again before it sleeps
+
+inline uint64_t ticks() {
+  uint64_t t;
+  asm volatile("mrs %0, cntvct_el0" : "=r"(t));
+  return t;
+}
+inline uint64_t tick_rate() {
+  uint64_t f;
+  asm volatile("mrs %0, cntfrq_el0" : "=r"(f));
+  return f;
+}
 
 // Does thread `tid` (of any process) still run? /proc/<tid>/stat: "pid (comm) state ...";
 // a zombie (a main thread that ended, a process nobody has reaped yet) holds nothing.
@@ -74,13 +86,25 @@ bool thread_alive(uint32_t tid) {
 
 void Lock::lock() {
   uint32_t tid = static_cast<uint32_t>(gettid());
-  bool waited = false;
+  bool waited = false, looked = false;
   while (true) {
     uint32_t v = s_.load(std::memory_order_relaxed);
     if ((v & kTid) == 0) {
       // Free: take it. After a wait keep the waiters bit, others may still sleep on it.
       uint32_t nv = tid | (waited || (v & kWaiters) ? kWaiters : 0);
       if (s_.compare_exchange_weak(v, nv, std::memory_order_acquire)) return;
+      continue;
+    }
+    if (!looked) {
+      // Held for microseconds as a rule, and a sleep with its wake-up costs a hundred of
+      // them or more: look again for a short while first.
+      looked = true;
+      uint64_t t0 = ticks();
+      const uint64_t limit = tick_rate() * kLookUs / 1000000;
+      do {
+        asm volatile("isb");
+        v = s_.load(std::memory_order_relaxed);
+      } while ((v & kTid) != 0 && ticks() - t0 < limit);
       continue;
     }
     if (!(v & kWaiters)) {
@@ -135,34 +159,38 @@ void init() {
 
 void* alloc(size_t n) {
   int c = class_of(n + sizeof(Block));
-  Hold h(g_hdr->lock);
   Block* b;
   bool fresh = false;  // fresh arena memory is already zero (memfd pages)
-  if (c >= 0) {
-    uint64_t size = 32ull << c;
-    if ((b = g_hdr->free_class[c])) {
-      g_hdr->free_class[c] = b->next;
+  {
+    Hold h(g_hdr->lock);
+    if (c >= 0) {
+      uint64_t size = 32ull << c;
+      if ((b = g_hdr->free_class[c])) {
+        g_hdr->free_class[c] = b->next;
+      } else {
+        fresh = true;
+        if (g_hdr->bump + size > kArenaSize) fatal("shared arena exhausted");
+        b = reinterpret_cast<Block*>(g_base + g_hdr->bump);
+        g_hdr->bump += size;
+      }
+      b->size = size;
     } else {
-      fresh = true;
-      if (g_hdr->bump + size > kArenaSize) fatal("shared arena exhausted");
-      b = reinterpret_cast<Block*>(g_base + g_hdr->bump);
-      g_hdr->bump += size;
+      uint64_t size = (n + sizeof(Block) + 4095) & ~4095ull;
+      Block** prev = &g_hdr->free_large;
+      for (b = g_hdr->free_large; b; prev = &b->next, b = b->next)
+        if (b->size == size) { *prev = b->next; break; }
+      if (!b) {
+        fresh = true;
+        g_hdr->bump = (g_hdr->bump + 4095) & ~4095ull;
+        if (g_hdr->bump + size > kArenaSize) fatal("shared arena exhausted");
+        b = reinterpret_cast<Block*>(g_base + g_hdr->bump);
+        g_hdr->bump += size;
+      }
+      b->size = size;
     }
-    b->size = size;
-  } else {
-    uint64_t size = (n + sizeof(Block) + 4095) & ~4095ull;
-    Block** prev = &g_hdr->free_large;
-    for (b = g_hdr->free_large; b; prev = &b->next, b = b->next)
-      if (b->size == size) { *prev = b->next; break; }
-    if (!b) {
-      fresh = true;
-      g_hdr->bump = (g_hdr->bump + 4095) & ~4095ull;
-      if (g_hdr->bump + size > kArenaSize) fatal("shared arena exhausted");
-      b = reinterpret_cast<Block*>(g_base + g_hdr->bump);
-      g_hdr->bump += size;
-    }
-    b->size = size;
   }
+  // The block is the caller's alone by now: cleared without the arena's lock, which every
+  // message of every process takes.
   b->next = nullptr;
   void* r = b + 1;
   if (!fresh) memset(r, 0, b->size - sizeof(Block));
@@ -182,14 +210,16 @@ void zero(void* p, size_t len) {
 void free(void* p) {
   if (!p) return;
   Block* b = static_cast<Block*>(p) - 1;
-  Hold h(g_hdr->lock);
   int c = class_of(b->size);
-  if (c >= 0 && (32ull << c) == b->size) {
+  const bool small = c >= 0 && (32ull << c) == b->size;
+  // Give a large block's pages back to the memfd (before the lock: it is still the
+  // caller's alone); the block stays reusable.
+  if (!small) madvise(reinterpret_cast<uint8_t*>(b) + 4096, b->size > 4096 ? b->size - 4096 : 0, MADV_REMOVE);
+  Hold h(g_hdr->lock);
+  if (small) {
     b->next = g_hdr->free_class[c];
     g_hdr->free_class[c] = b;
   } else {
-    // Give the pages back to the memfd; the block stays reusable.
-    madvise(reinterpret_cast<uint8_t*>(b) + 4096, b->size > 4096 ? b->size - 4096 : 0, MADV_REMOVE);
     b->next = g_hdr->free_large;
     g_hdr->free_large = b;
   }

@@ -6,8 +6,9 @@
 // Server to client, 16-byte headers:
 //   a frame: u32 'IDFB', u32 width, u32 height, u32 sequence, then width * height * 4
 //     bytes of RGBA (sent when the picture is not the one sent last);
-//   the panel's power: u32 'IDPW', u32 on, u32 0, u32 0 (off: the screen is dark whatever
-//     the last frame was).
+//   the panel's power: u32 'IDPW', u32 on, u32 refresh rate, u32 0 (off: the screen is dark
+//     whatever the last frame was; the rate, in Hz, is how often iOS draws at most, which
+//     is what the client's screen should refresh at: 0 from a server that does not say).
 // Client to server, 20 bytes each:
 //   a touch change: u32 'IDTC', u32 finger, u32 phase (0 down, 1 move, 2 up), f32 x,
 //     f32 y (0..1 across the panel, origin top left);
@@ -31,7 +32,8 @@
 namespace idroid::hostlink {
 
 inline constexpr int kDefaultPort = 27042;
-extern int g_port;  // --panel-port; 0: no socket
+extern int g_port;        // --panel-port; 0: no socket
+extern int g_refresh_hz;  // --refresh: the panel's refresh rate
 
 struct Input {
   enum Kind : uint32_t { kTouch, kKey } kind;
