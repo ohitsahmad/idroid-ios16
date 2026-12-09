@@ -270,6 +270,9 @@ func disableDaemons(dir string) error {
 	for _, label := range launchdDisabledLabels {
 		disabled[label] = true
 	}
+	for _, label := range launchdReenabledLabels {
+		delete(disabled, label)
+	}
 	b, err := plist.MarshalIndent(disabled, plist.XMLFormat, "\t")
 	if err != nil {
 		return err

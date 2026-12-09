@@ -13,7 +13,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v2\n"
+const launchdPruneVersion = "p1-2-v3\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -231,7 +231,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.liveactivitiesd",
 	"com.apple.mediaanalysisd",
 	"com.apple.photoanalysisd",
-	"com.apple.videocodecd",
 
 	// Widgets / Spotlight / Accessibility / Background indexers.
 	"com.apple.chronod",
@@ -245,6 +244,17 @@ var launchdDisabledLabels = []string{
 	"com.apple.contacts.postersyncd",
 	"com.apple.contacts.donation-agent",
 	"com.apple.assetsd.nebulad",
+}
+
+// Daemons an earlier prune disabled that apps turned out to need: disableDaemons takes them
+// out of disabled.plist again on roots that have them there.
+//   com.apple.videocodecd: VideoToolbox's decompression sessions. Without it mediaplaybackd
+//   crashes at its first video (FigXPCRemoteClientCreateSecondaryConnection on the missing
+//   com.apple.coremedia.videocodecd.decompressionsession.xpc) and launchd restarts it every
+//   10 s, so an app playing a video through AVPlayer waits on it: Sneaky Sasquatch's two intro
+//   videos kept the screen black for about 25 s.
+var launchdReenabledLabels = []string{
+	"com.apple.videocodecd",
 }
 
 // Non-default system wallpaper and StandBy (Ambient) Poster extensions removed from
