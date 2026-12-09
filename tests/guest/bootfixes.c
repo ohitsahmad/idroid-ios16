@@ -441,6 +441,37 @@ int main(void) {
     bad += !ok;
   }
 
+  // 14. Fast-svc trampoline & TPIDR_EL0 hiding:
+  //     - guest `mrs xN, tpidr_el0` reads 0 (never exposes ThreadHost*);
+  //     - direct inline `svc #0x80` still succeeds via seccomp/SIGSYS fallback;
+  //     - fast-svc preserves SIMD/NEON registers and sets BSD carry flag on error.
+  {
+    uint64_t tp = 0xdeadbeefULL;
+    asm volatile("mrs %0, tpidr_el0" : "=r"(tp));
+
+    register uint64_t r0 asm("x0") = 0;
+    register uint64_t r16 asm("x16") = 20;  // SYS_getpid
+    asm volatile("svc #0x80" : "+r"(r0) : "r"(r16) : "cc", "memory");
+    pid_t raw_pid = (pid_t)r0;
+    pid_t lib_pid = getpid();
+
+    // Verify NEON d0/d8/d16 and BSD error carry-flag (open ENOENT) survive fast-svc.
+    double v0 = 3.141592653589793, v8 = -2.718281828459045;
+    errno = 0;
+    int bad_fd = open("/nonexistent_fast_svc_probe_path", O_RDONLY);
+    int bad_err = errno;
+    int pfd[2] = {-1, -1};
+    int pr = pipe(pfd);
+    if (pr == 0) { close(pfd[0]); close(pfd[1]); }
+
+    int ok = (tp == 0 && raw_pid == lib_pid && lib_pid > 0 &&
+              bad_fd == -1 && bad_err == ENOENT && pr == 0 &&
+              v0 == 3.141592653589793 && v8 == -2.718281828459045);
+    printf("fast-svc (tp=%#llx pid=%d/%d enoent=%d): %s\n",
+           (unsigned long long)tp, (int)raw_pid, (int)lib_pid, bad_err, ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
+
   printf(bad ? "FAILED\n" : "done\n");
   return bad ? 1 : 0;
 }

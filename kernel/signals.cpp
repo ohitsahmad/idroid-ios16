@@ -31,6 +31,12 @@ extern "C" void idroid_signal_entry(int, siginfo_t*, void*);
 
 namespace idroid {
 
+namespace {
+// Host-TLS mirror of this thread's ThreadHost so idroid_enter_guest_regs can load
+// ThreadHost* into TPIDR_EL0 even when called from a regular host pthread stack.
+thread_local ThreadHost* g_tls_th = nullptr;
+}  // namespace
+
 int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg) {
   sigset_t set, old;
   sigemptyset(&set);
@@ -126,7 +132,8 @@ ThreadHost* thread_prepare() {
     if (end > base + kSize) munmap(reinterpret_cast<void*>(base + kSize), end - base - kSize);
   }
   auto* th = reinterpret_cast<ThreadHost*>(base);
-  memset(th, 0, sizeof *th);
+  memset(th, 0, offsetof(ThreadHost, fast_q));
+  th->fast_uc.uc_mcontext.fault_address = 0;
   th->magic = ThreadHost::kMagic;
   uint64_t x18;
   asm volatile("mov %0, x18" : "=r"(x18));
@@ -135,9 +142,10 @@ ThreadHost* thread_prepare() {
   asm volatile("mrs %0, tpidr_el0" : "=r"(tpidr));
   th->host_tpidr = tpidr;
   th->host_tid = static_cast<int32_t>(gettid());
+  g_tls_th = th;
   stack_t ss{};
-  ss.ss_sp = reinterpret_cast<void*>(base + 4096);
-  ss.ss_size = kSize - 4096;
+  ss.ss_sp = reinterpret_cast<void*>(base + ThreadHost::kAltStackOffset);
+  ss.ss_size = kSize - ThreadHost::kAltStackOffset;
   if (sigaltstack(&ss, nullptr) != 0) fatal("sigaltstack");
   dump_signal_mask(SIG_UNBLOCK);
   // Apple's code signs pointers; with the address keys off every PAC* leaves the
@@ -385,6 +393,19 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
 }
 
 }  // namespace
+
+extern "C" ThreadHost* idroid_thread_host_for_enter() {
+  // Always prefer host TLS (set in thread_prepare): calling current_thread() from a
+  // regular bionic pthread stack could probe its guard page at (sp & ~(256KiB - 1)).
+  if (g_tls_th) return g_tls_th;
+  return current_thread();
+}
+
+extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {
+  th->in_call = uc;
+  trap::dispatch(uc);
+  th->in_call = nullptr;
+}
 
 extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
   auto* uc = static_cast<ucontext_t*>(ctx);

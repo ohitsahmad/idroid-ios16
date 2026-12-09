@@ -11,11 +11,14 @@
 #include <alloca.h>
 #include <cstdio>
 #include <cstring>
+#include <utility>
+#include <vector>
 
 #include "darwin.h"
 #include "gpu.h"
 #include "log.h"
 #include "path.h"
+#include "signals.h"
 #include "trap.h"
 #include "vm.h"
 
@@ -196,6 +199,209 @@ void restore_metal_compositor() {
       fatal("cache code at %#llx: %s", (unsigned long long)w.addr, strerror(errno));
 }
 
+constexpr uint32_t kSvcInsn = 0xD4001001u;           // svc #0x80
+constexpr uint32_t kMrsTpidrMask = 0xFFFFFFE0u;
+constexpr uint32_t kMrsTpidrEl0 = 0xD53BD040u;       // mrs xN, tpidr_el0
+constexpr uint32_t kMovFromXzr = 0xAA1F03E0u;        // mov xN, xzr
+
+bool encode_b(uint64_t from, uint64_t to, uint32_t* out) {
+  int64_t delta = static_cast<int64_t>(to - from);
+  if ((delta & 3) != 0) return false;
+  int64_t rel = delta >> 2;
+  if (rel < -(1LL << 25) || rel >= (1LL << 25)) return false;
+  *out = 0x14000000u | (static_cast<uint32_t>(rel) & 0x03FFFFFFu);
+  return true;
+}
+
+bool is_safe_svc_next(uint32_t next) {
+  return next == 0xD65F03C0u ||                      // ret
+         next == 0xD65F0FFFu ||                      // retab
+         next == 0xD65F0BFFu ||                      // retaa
+         (next & 0xFF00001Fu) == 0x54000003u ||      // b.lo
+         (next & 0xFF00001Fu) == 0x54000002u;        // b.hs
+}
+
+// Finds a free guest range of `len` bytes in the shared region within ARM64 `b` range
+// (±120 MiB) of every address in [lo, hi).
+uint64_t alloc_trampoline_near(uint64_t lo, uint64_t hi, uint64_t len) {
+  constexpr uint64_t kMaxSpan = 0x07800000ull;  // 120 MiB (< 128 MiB B limit)
+  uint64_t up_start = vm::round_up(hi);
+  uint64_t up_end = lo + kMaxSpan;
+  if (up_start < vm::kSharedRegionBase) up_start = vm::kSharedRegionBase;
+  for (uint64_t a = up_start; a + len <= up_end && a + len <= vm::kNestingStart; a += vm::kPage) {
+    if (vm::is_free(a, len)) return a;
+  }
+  uint64_t dn_end = hi > kMaxSpan ? hi - kMaxSpan : vm::kSharedRegionBase;
+  if (dn_end < vm::kSharedRegionBase) dn_end = vm::kSharedRegionBase;
+  uint64_t dn_start = vm::round_down(lo);
+  if (dn_start >= len + dn_end) {
+    for (uint64_t a = dn_start - len; a >= dn_end; a -= vm::kPage) {
+      if (vm::is_free(a, len)) return a;
+      if (a < dn_end + vm::kPage) break;
+    }
+  }
+  return 0;
+}
+
+// Builds a userspace fast-svc trampoline page at `tramp` (size `tramp_len`) for `sites`.
+// Layout:
+//   +0x00..+0x17: shared 6-insn dispatcher (saves x15, loads pc_table[i] into fast_uc.pc, br host)
+//   +0x18..+0x1F: .quad &idroid_fast_svc_entry
+//   +0x20..      : N * 16-byte per-site thunks (mrs x17,tpidr_el0; str x16,[x17,#72]; movz x16,#i; b +0)
+//   +pc_table_off: N * 8-byte return PCs (sites[i] + 4)
+bool emit_svc_trampoline(uint64_t tramp, uint64_t tramp_len, const std::vector<uint64_t>& sites) {
+  if (sites.empty() || sites.size() > 65535) return false;
+  uint64_t pc_table_off = 0x20 + sites.size() * 16;
+  uint64_t need = pc_table_off + sites.size() * 8;
+  if (need > tramp_len || pc_table_off - 4 >= (1ull << 20)) return false;
+
+  void* mem = mmap(reinterpret_cast<void*>(tramp), tramp_len, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+  if (mem == MAP_FAILED) return false;
+
+  auto* w = reinterpret_cast<uint32_t*>(tramp);
+  constexpr uint32_t kOffTmp15 = static_cast<uint32_t>(__builtin_offsetof(ThreadHost, tmp_x15));
+  constexpr uint32_t kOffTmp16 = static_cast<uint32_t>(__builtin_offsetof(ThreadHost, tmp_x16));
+  constexpr uint32_t kOffFastPc = static_cast<uint32_t>(__builtin_offsetof(ThreadHost, fast_uc) +
+                                                        __builtin_offsetof(ucontext_t, uc_mcontext) +
+                                                        __builtin_offsetof(mcontext_t, pc));
+  uint32_t imm_adr = static_cast<uint32_t>(pc_table_off - 4);
+  w[0] = 0xF9000000u | ((kOffTmp15 / 8) << 10) | (17u << 5) | 15u;  // str x15, [x17, #TH_TMP15]
+  w[1] = 0x10000000u | ((imm_adr & 3u) << 29) | (((imm_adr >> 2) & 0x7FFFFu) << 5) | 15u;  // adr x15, pc_table
+  w[2] = 0xF87079F0u;  // ldr x16, [x15, x16, lsl #3]
+  w[3] = 0xF9000000u | ((kOffFastPc / 8) << 10) | (17u << 5) | 16u;  // str x16, [x17, #TH_FAST_PC]
+  w[4] = 0x58000000u | (2u << 5) | 16u;  // ldr x16, [pc, #8] (+0x18)
+  w[5] = 0xD61F0200u;  // br x16
+  uint64_t host_entry = reinterpret_cast<uint64_t>(&idroid_fast_svc_entry);
+  memcpy(reinterpret_cast<void*>(tramp + 0x18), &host_entry, 8);
+
+  for (size_t i = 0; i < sites.size(); ++i) {
+    uint64_t t_addr = tramp + 0x20 + i * 16;
+    uint32_t* tw = reinterpret_cast<uint32_t*>(t_addr);
+    tw[0] = kMrsTpidrEl0 | 17u;  // mrs x17, tpidr_el0
+    tw[1] = 0xF9000000u | ((kOffTmp16 / 8) << 10) | (17u << 5) | 16u;  // str x16, [x17, #TH_TMP16]
+    tw[2] = 0xD2800000u | (static_cast<uint32_t>(i) << 5) | 16u;  // movz x16, #i
+    if (!encode_b(t_addr + 12, tramp, &tw[3])) {
+      munmap(mem, tramp_len);
+      return false;
+    }
+    uint64_t ret_pc = sites[i] + 4;
+    memcpy(reinterpret_cast<void*>(tramp + pc_table_off + i * 8), &ret_pc, 8);
+  }
+
+  __builtin___clear_cache(reinterpret_cast<char*>(tramp), reinterpret_cast<char*>(tramp + tramp_len));
+  if (mprotect(mem, tramp_len, PROT_READ | PROT_EXEC) != 0) {
+    munmap(mem, tramp_len);
+    return false;
+  }
+  vm::mark(tramp, tramp_len, true);
+  return true;
+}
+
+void patch_pages_words(std::vector<std::pair<uint64_t, uint32_t>>& patches) {
+  if (patches.empty()) return;
+  std::sort(patches.begin(), patches.end());
+  uint8_t page_buf[vm::kPage];
+  for (size_t i = 0; i < patches.size();) {
+    uint64_t page = vm::round_down(patches[i].first);
+    memcpy(page_buf, reinterpret_cast<const void*>(page), vm::kPage);
+    size_t j = i;
+    while (j < patches.size() && vm::round_down(patches[j].first) == page) {
+      uint64_t off = patches[j].first - page;
+      memcpy(page_buf + off, &patches[j].second, 4);
+      ++j;
+    }
+    if (!vm::write_code(page, page_buf, vm::kPage))
+      fatal("fast-svc patch page %#llx: %s", (unsigned long long)page, strerror(errno));
+    i = j;
+  }
+}
+
+// Rewrites `mrs xN, tpidr_el0` -> `mov xN, xzr` (so TPIDR_EL0 can hold ThreadHost* in
+// guest mode) and redirects `svc #0x80` in libsystem_kernel.dylib and in-cache dyld to
+// userspace trampolines, bypassing seccomp/SIGSYS on >99% of guest traps.
+void patch_shared_cache_fast_svc() {
+  const uint64_t base = g_cache.base;
+  if (!base) return;
+  uint32_t images[2];  // imagesOffset, imagesCount
+  memcpy(images, reinterpret_cast<const void*>(base + 0x1c0), sizeof images);
+  if (images[1] > 20000) return;
+
+  std::vector<std::pair<uint64_t, uint32_t>> word_patches;
+  size_t total_svc = 0, total_tpidr = 0;
+
+  for (uint32_t idx = 0; idx < images[1]; ++idx) {
+    struct { uint64_t address, mod_time, inode; uint32_t path_offset, pad; } info;
+    memcpy(&info, reinterpret_cast<const void*>(base + images[0] + idx * sizeof info), sizeof info);
+    const char* name = reinterpret_cast<const char*>(base + info.path_offset);
+    bool do_svc = (strcmp(name, "/usr/lib/system/libsystem_kernel.dylib") == 0 ||
+                   strcmp(name, "/usr/lib/dyld") == 0);
+    bool do_tpidr = do_svc ||
+                    strcmp(name, "/usr/lib/system/libsystem_malloc.dylib") == 0 ||
+                    strcmp(name, "/usr/lib/system/libdispatch.dylib") == 0 ||
+                    strcmp(name, "/usr/lib/system/libsystem_pthread.dylib") == 0;
+    if (!do_svc && !do_tpidr) continue;
+
+    uint32_t mh[8];
+    memcpy(mh, reinterpret_cast<const void*>(info.address), sizeof mh);
+    if (mh[0] != 0xFEEDFACF || mh[5] > (1u << 20)) continue;
+    const uint8_t* cmds = reinterpret_cast<const uint8_t*>(info.address + 32);
+
+    std::vector<uint64_t> svc_sites;
+    for (uint32_t at = 0, k = 0; k < mh[4] && at + 8 <= mh[5]; ++k) {
+      uint32_t cmd = rd<uint32_t>(cmds + at), len = rd<uint32_t>(cmds + at + 4);
+      if (len < 8 || len > mh[5] - at) break;
+      if (cmd == 0x19 && len >= 72) {  // LC_SEGMENT_64
+        uint32_t initprot = rd<uint32_t>(cmds + at + 60);
+        uint32_t nsects = rd<uint32_t>(cmds + at + 64);
+        if (initprot & 4) {
+          for (uint32_t s = 0; s < nsects && 72 + (s + 1) * 80ull <= len; ++s) {
+            const uint8_t* sect = cmds + at + 72 + s * 80;
+            uint64_t saddr = rd<uint64_t>(sect + 32);
+            uint64_t ssize = rd<uint64_t>(sect + 40);
+            uint32_t sflags = rd<uint32_t>(sect + 64);
+            if (!(sflags & 0x80000400u) || ssize < 4) continue;
+            const auto* w = reinterpret_cast<const uint32_t*>(saddr);
+            uint64_t nw = ssize / 4;
+            for (uint64_t i = 0; i < nw; ++i) {
+              uint32_t insn = w[i];
+              if (do_tpidr && (insn & kMrsTpidrMask) == kMrsTpidrEl0) {
+                word_patches.emplace_back(saddr + i * 4, kMovFromXzr | (insn & 31u));
+                ++total_tpidr;
+              } else if (do_svc && insn == kSvcInsn && i + 1 < nw && is_safe_svc_next(w[i + 1])) {
+                svc_sites.push_back(saddr + i * 4);
+              }
+            }
+          }
+        }
+      }
+      at += len;
+    }
+
+    if (!svc_sites.empty()) {
+      uint64_t tramp_len = vm::round_up(0x20 + svc_sites.size() * 24);
+      uint64_t tramp = alloc_trampoline_near(svc_sites.front(), svc_sites.back() + 4, tramp_len);
+      if (tramp && emit_svc_trampoline(tramp, tramp_len, svc_sites)) {
+        if (g_nro_ranges < kMaxRoRanges) {
+          g_ro_ranges[g_nro_ranges++] = {tramp, tramp + tramp_len};
+        } else {
+          g_cache_overflow = true;
+        }
+        for (size_t i = 0; i < svc_sites.size(); ++i) {
+          uint32_t b_insn = 0;
+          if (encode_b(svc_sites[i], tramp + 0x20 + i * 16, &b_insn)) {
+            word_patches.emplace_back(svc_sites[i], b_insn);
+            ++total_svc;
+          }
+        }
+      }
+    }
+  }
+
+  patch_pages_words(word_patches);
+  ILOG(kLoad, "fast-svc: patched %zu svc + %zu tpidr_el0 sites in shared cache", total_svc, total_tpidr);
+}
+
 }  // namespace
 
 namespace {
@@ -244,6 +450,7 @@ void map_shared_cache(const char* guest_dir) {
   }
   closedir(d);
   if (gpu::present()) restore_metal_compositor();
+  patch_shared_cache_fast_svc();
   make_dynamic_region(guest_dir);
   if (g_cache.dynamic_offset && g_cache.dynamic_size) {
     uint64_t daddr = g_cache.base + g_cache.dynamic_offset;
@@ -315,18 +522,22 @@ void reset_and_map_shared_cache(const char* guest_dir) {
 }
 
 void rewrite_tpidrro(uint64_t addr, uint64_t len) {
-  // mrs xN, tpidrro_el0 -> mov xN, x18 (the guest's thread pointer lives in x18).
+  // mrs xN, tpidrro_el0 -> mov xN, x18 (guest thread pointer lives in x18);
+  // mrs xN, tpidr_el0   -> mov xN, xzr (guest CPU 0; TPIDR_EL0 holds ThreadHost*).
   auto* w = reinterpret_cast<uint32_t*>(addr);
   uint64_t n = len / 4, hits = 0;
   for (uint64_t i = 0; i < n; ++i) {
     if ((w[i] & 0xFFFFFFE0u) == 0xD53BD060u) {
       w[i] = 0xAA1203E0u | (w[i] & 31);
       ++hits;
+    } else if ((w[i] & kMrsTpidrMask) == kMrsTpidrEl0) {
+      w[i] = kMovFromXzr | (w[i] & 31);
+      ++hits;
     }
   }
   if (hits) {
     __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + len));
-    ILOG(kLoad, "rewrote %llu tpidrro reads at %#llx", (unsigned long long)hits, (unsigned long long)addr);
+    ILOG(kLoad, "rewrote %llu tpidr reads at %#llx", (unsigned long long)hits, (unsigned long long)addr);
   }
 }
 
@@ -349,7 +560,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
   uint64_t mh = 0, entry = 0;
   const long host_page = sysconf(_SC_PAGESIZE);
   // dyld is linked at 0: slide it to a free range above the executable, as XNU does.
-  uint64_t slide = 0;
+  uint64_t slide = 0, dyld_tramp = 0;
   if (filetype == 7) {
     uint64_t total = 0;
     for (uint32_t i = 0, off = 0; i < ncmds; ++i) {
@@ -359,8 +570,10 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
       }
       off += rd<uint32_t>(cmds + off + 4);
     }
-    slide = vm::allocate(total, 0x104000000ull);
+    uint64_t aligned_total = vm::round_up(total);
+    slide = vm::allocate(aligned_total + vm::kPage, 0x104000000ull);
     if (!slide) { close(fd); return 12; }
+    dyld_tramp = slide + aligned_total;
   }
   for (uint32_t i = 0, off = 0; i < ncmds; ++i) {
     uint32_t cmd = rd<uint32_t>(cmds + off), size = rd<uint32_t>(cmds + off + 4);
@@ -384,7 +597,33 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
                          MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(fileoff));
           if (r == MAP_FAILED) { close(fd); return darwin::err(errno); }
           if (mapped > filesize) memset(reinterpret_cast<void*>(vmaddr + filesize), 0, mapped - filesize);
-          if (initprot & 4) rewrite_tpidrro(vmaddr, filesize);
+          if (initprot & 4) {
+            rewrite_tpidrro(vmaddr, filesize);
+            if (filetype == 7 && dyld_tramp) {
+              // Rewrite standalone /usr/lib/dyld's svc #0x80 sites to the adjacent trampoline page.
+              auto* w = reinterpret_cast<uint32_t*>(vmaddr);
+              uint64_t nw = filesize / 4;
+              std::vector<uint64_t> sites;
+              for (uint64_t k = 0; k + 1 < nw; ++k) {
+                if (w[k] == kSvcInsn && is_safe_svc_next(w[k + 1])) sites.push_back(vmaddr + k * 4);
+              }
+              constexpr size_t kMaxOnePage = (vm::kPage - 0x20) / 24;
+              if (!sites.empty() && sites.size() <= kMaxOnePage &&
+                  emit_svc_trampoline(dyld_tramp, vm::kPage, sites)) {
+                for (size_t k = 0; k < sites.size(); ++k) {
+                  uint32_t b_insn = 0;
+                  if (encode_b(sites[k], dyld_tramp + 0x20 + k * 16, &b_insn)) {
+                    *reinterpret_cast<uint32_t*>(sites[k]) = b_insn;
+                  }
+                }
+                __builtin___clear_cache(reinterpret_cast<char*>(vmaddr),
+                                        reinterpret_cast<char*>(vmaddr + filesize));
+                ILOG(kLoad, "fast-svc: patched %zu svc sites in dyld @%#llx", sites.size(),
+                     (unsigned long long)dyld_tramp);
+                dyld_tramp = 0;  // consumed
+              }
+            }
+          }
           mprotect(r, mapped, prot);
           if (fileoff == 0) mh = vmaddr;
         }

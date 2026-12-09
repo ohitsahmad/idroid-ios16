@@ -6,21 +6,39 @@
 namespace idroid {
 
 // At the base of every guest thread's 256 KiB-aligned alternate signal stack.
+// [base, base + kAltStackOffset) sits below sigaltstack so signals can never overwrite
+// the fast-svc scratch/context area even during the stack switch back to guest code.
 struct ThreadHost {
   static constexpr uint64_t kMagic = 0x524f4944;  // "DIOR"
   static constexpr uint64_t kStackSize = 0x40000;
-  uint64_t magic;
-  uint64_t host_x18;
-  uint64_t tsd;        // guest thread pointer (TPIDRRO_EL0 as the guest sees it)
-  uint32_t thread_port;
-  uint32_t reply_port;
-  uint64_t guest_tid;
-  int32_t host_tid;
-  int32_t in_handler;
-  uint64_t host_tpidr;  // offset 48: bionic's TLS (entry.S)
-  ucontext_t* in_call;  // the guest's registers while the thread is in a system call, else null
+  static constexpr uint64_t kAltStackOffset = 0x2000;
+  uint64_t magic;       // +0
+  uint64_t host_x18;    // +8
+  uint64_t tsd;         // +16: guest thread pointer (TPIDRRO_EL0 as the guest sees it)
+  uint32_t thread_port; // +24
+  uint32_t reply_port;  // +28
+  uint64_t guest_tid;   // +32
+  int32_t host_tid;     // +40
+  int32_t in_handler;   // +44
+  uint64_t host_tpidr;  // +48: bionic's TLS (entry.S)
+  ucontext_t* in_call;  // +56: the guest's registers while the thread is in a system call, else null
+  uint64_t tmp_x15;     // +64: fast-svc scratch for guest x15 (entry.S / trampoline)
+  uint64_t tmp_x16;     // +72: fast-svc scratch for guest x16 (entry.S / trampoline)
+  alignas(16) uint64_t fast_q[64];  // +80: saved guest q0..q31 (512 bytes)
+  alignas(16) ucontext_t fast_uc;   // +592: guest register frame for userspace fast svc
 };
+static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
+static_assert(__builtin_offsetof(ThreadHost, tmp_x15) == 64);
+static_assert(__builtin_offsetof(ThreadHost, tmp_x16) == 72);
+static_assert(__builtin_offsetof(ThreadHost, fast_q) == 80);
+static_assert(__builtin_offsetof(ThreadHost, fast_uc) == 592);
+static_assert(__builtin_offsetof(ucontext_t, uc_mcontext) == 176);
+static_assert(__builtin_offsetof(mcontext_t, regs) == 8);
+static_assert(__builtin_offsetof(mcontext_t, sp) == 256);
+static_assert(__builtin_offsetof(mcontext_t, pc) == 264);
+static_assert(__builtin_offsetof(mcontext_t, pstate) == 272);
+static_assert(sizeof(ThreadHost) <= ThreadHost::kAltStackOffset);
 
 // Sets up the calling host thread to run guest code: alternate stack with its
 // ThreadHost, pointer-authentication keys off. Returns the block.
@@ -61,3 +79,5 @@ void install_seccomp();
 
 // regs: x0..x7, sp, pc, x18
 extern "C" void idroid_enter_guest_regs(const uint64_t* regs) __attribute__((noreturn));
+// Userspace fast-svc entry jumped to from rewritten svc #0x80 trampolines (entry.S).
+extern "C" void idroid_fast_svc_entry();
