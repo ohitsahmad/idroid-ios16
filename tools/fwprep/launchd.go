@@ -1,9 +1,11 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 
 	"github.com/blacktop/go-plist"
 )
@@ -370,4 +372,69 @@ func pruneLaunchdDoc(doc map[string]any) {
 		delete(job, "KeepAlive")
 		delete(job, "LaunchEvents")
 	}
+}
+
+// iDroid's own daemons, which launchd takes from the job cache like the firmware's: the app
+// installer (guest/installer; the app puts its program into the root at every boot).
+const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist"
+
+func installerJob() map[string]any {
+	return map[string]any{
+		"Label":            "dev.idroid.installd",
+		"ProgramArguments": []any{"/usr/libexec/idroid-installd"},
+		"UserName":         "root",
+		"RunAtLoad":        true,
+		"KeepAlive":        true,
+		"ProcessType":      "Background",
+	}
+}
+
+// ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
+// missing or differ (`fwprep data`, and `fwprep job`, which the app runs before a boot when
+// the cache lacks them: pruneLaunchdCache makes the cache again from the firmware's).
+func ensureOwnJobs(root string) error {
+	cachePath := filepath.Join(root, "System/Library/xpc/launchd.plist")
+	raw, err := os.ReadFile(cachePath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read launchd.plist: %w", err)
+	}
+	var doc map[string]any
+	if _, err := plist.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("unmarshal launchd.plist: %w", err)
+	}
+	lds, ok := doc["LaunchDaemons"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("launchd.plist has no LaunchDaemons")
+	}
+	want := installerJob()
+	if reflect.DeepEqual(lds[installerJobKey], want) {
+		return nil
+	}
+	lds[installerJobKey] = want
+	out, err := plist.Marshal(doc, plist.BinaryFormat)
+	if err != nil {
+		return fmt.Errorf("marshal launchd.plist: %w", err)
+	}
+	tmp := cachePath + ".tmp"
+	if err := os.WriteFile(tmp, out, 0o644); err != nil {
+		return fmt.Errorf("write launchd.plist: %w", err)
+	}
+	if err := os.Rename(tmp, cachePath); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("replace launchd.plist: %w", err)
+	}
+	return nil
+}
+
+func jobCmd(args []string) error {
+	fl := flag.NewFlagSet("job", flag.ExitOnError)
+	root := fl.String("root", "", "the root")
+	fl.Parse(args)
+	if *root == "" || fl.NArg() != 0 {
+		usage()
+	}
+	return ensureOwnJobs(*root)
 }

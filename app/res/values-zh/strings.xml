@@ -105,4 +105,12 @@
 
     <string name="notification_channel">固件下载</string>
     <string name="notification_title">正在下载 iOS 固件</string>
+    <!-- 安装分享给 iDroid 或用它打开的 IPA 文件（InstallActivity、Installer）。 -->
+    <string name="ipa_target">安装到 iOS</string>
+    <string name="ipa_not_ipa">不是 IPA 文件：%1$s</string>
+    <string name="ipa_not_zip">%1$s 不是 IPA 文件（不是 ZIP 压缩包）。</string>
+    <string name="ipa_no_payload">%1$s 里没有 App（缺少 Payload 文件夹）。</string>
+    <string name="ipa_no_ios">请先在 iDroid 中完成 iOS 的设置。</string>
+    <string name="ipa_no_space">存储空间不足：需要 %1$s，可用 %2$s。</string>
+    <string name="ipa_read_failed">无法读取 %1$s。</string>
 </resources>

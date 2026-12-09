@@ -42,6 +42,13 @@ public final class MainActivity extends Activity {
         setContentView(panel);
         if (android.os.Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (android.os.Build.VERSION.SDK_INT >= 33) takeBack();
+        if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        Installer.handle(this, intent);
     }
 
     /** A back with no gesture to follow: nothing on iOS; with no iOS on the panel, out of the app. */

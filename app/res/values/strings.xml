@@ -107,4 +107,12 @@
 
     <string name="notification_channel">Firmware download</string>
     <string name="notification_title">Downloading the iOS firmware</string>
+    <!-- Installing an IPA file shared to iDroid or opened with it (InstallActivity, Installer). -->
+    <string name="ipa_target">Install in iOS</string>
+    <string name="ipa_not_ipa">Not an IPA file: %1$s</string>
+    <string name="ipa_not_zip">%1$s is not an IPA file (not a ZIP archive).</string>
+    <string name="ipa_no_payload">%1$s has no app in it (no Payload folder).</string>
+    <string name="ipa_no_ios">Set up iOS in iDroid first.</string>
+    <string name="ipa_no_space">Not enough storage: %1$s needed, %2$s free.</string>
+    <string name="ipa_read_failed">Could not read %1$s.</string>
 </resources>

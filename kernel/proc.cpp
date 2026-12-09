@@ -606,7 +606,30 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   exec_image(path_copy, argv, envp);
 }
 
-Cred& cred() { return self().cred; }
+// The identity the calling thread has assumed (settid), if any: that of the process whose
+// pid is t_assumed_by. A fork's child (another pid) acts as its process again: XNU takes
+// the child's credentials from the process, not from the forking thread.
+static thread_local int32_t t_assumed_by;  // 0: none
+static thread_local Cred t_cred;
+
+static bool assumed() { return t_assumed_by && t_assumed_by == self().pid; }
+
+Cred& cred() { return assumed() ? t_cred : self().cred; }
+
+int assume_identity(uint32_t uid, uint32_t gid) {
+  constexpr uint32_t kNone = 0xffffffffu;
+  if (uid == kNone && gid == kNone) {  // back to the process's (XNU: only when assuming one)
+    if (!assumed()) return d::EPERM_;
+    t_assumed_by = 0;
+    return 0;
+  }
+  if (assumed() || self().cred.euid != 0) return d::EPERM_;  // no nesting; superuser only
+  t_cred = self().cred;
+  if (uid != kNone) t_cred.ruid = t_cred.euid = t_cred.svuid = uid;
+  if (gid != kNone) t_cred.rgid = t_cred.egid = t_cred.svgid = gid;
+  t_assumed_by = self().pid;
+  return 0;
+}
 
 // The Sandbox policy. Profiles are not evaluated here, so nothing is ever denied; what is
 // kept is whether a process has had one applied, which programs ask about themselves

@@ -41,5 +41,40 @@
             android:name=".DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- IPA files shared to iDroid or opened with it: installed in iOS (Installer).
+             File managers give IPA files whatever type they like; these are the ones seen,
+             and the activity looks at the name (Installer at the contents). -->
+        <activity
+            android:name=".InstallActivity"
+            android:exported="true"
+            android:label="@string/ipa_target"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-ios-app" />
+                <data android:mimeType="application/x-itunes-ipa" />
+                <data android:mimeType="application/vnd.iphone" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-ios-app" />
+                <data android:mimeType="application/x-itunes-ipa" />
+                <data android:mimeType="application/vnd.iphone" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

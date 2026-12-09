@@ -20,6 +20,7 @@ build/host/fwprep registry work/fw/dt/d27ap.dtree build/registry.bin
 adb push -q build/registry.bin $D/root/System/Library/Caches/idroid/registry.bin >/dev/null
 scripts/prepare-data.sh >/dev/null
 scripts/install-audio.sh
+scripts/install-installer.sh
 adb forward tcp:27042 tcp:27042 >/dev/null
 adb forward tcp:27043 tcp:27043 >/dev/null
 adb shell "cd $D && (setsid ./ikernel --root root $* /sbin/launchd > boot.log 2>&1 < /dev/null &)"

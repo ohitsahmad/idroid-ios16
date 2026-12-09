@@ -94,6 +94,9 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 	if err := pruneLaunchdCache(root); err != nil {
 		return err
 	}
+	if err := ensureOwnJobs(root); err != nil {
+		return err
+	}
 	return disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"))
 }
 

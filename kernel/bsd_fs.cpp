@@ -1044,6 +1044,21 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = Sys::ok();
       return true;
     }
+    case B_settid: case B_settid_with_pid: {
+      // pthread_setugid_np: the calling thread acts as another user until it goes back
+      // (installd works as _installd this way). settid_with_pid takes the ids of a process.
+      uint32_t uid = static_cast<uint32_t>(a[0]), gid = static_cast<uint32_t>(a[1]);
+      if (n == B_settid_with_pid) {
+        proc::Cred other;
+        if (!a[1]) uid = gid = 0xffffffffu;
+        else if (!proc::cred_of_pid(static_cast<int32_t>(a[0]), &other)) { *out = Sys::fail(d::ESRCH_); return true; }
+        else uid = other.euid, gid = other.egid;
+      }
+      int e = proc::assume_identity(uid, gid);
+      ILOG(kTrap, "  thread cred uid %u gid %u: %d", proc::cred().euid, proc::cred().egid, e);
+      *out = e ? Sys::fail(e) : Sys::ok();
+      return true;
+    }
     case B_setgroups: case B_initgroups: case B_setlogin:
       *out = Sys::ok();
       return true;
