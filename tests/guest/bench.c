@@ -44,9 +44,11 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 50000; ++i) {
     mach_port_t p = MACH_PORT_NULL;
     must(mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &p) == KERN_SUCCESS, "mach_port_allocate", i);
-    must(mach_port_destroy(mach_task_self(), p) == KERN_SUCCESS, "mach_port_destroy", i);
+    // Not mach_port_destroy: ikernel does not answer that call (MIG 3205) yet, so it timed
+    // an error and left every port behind.
+    must(mach_port_destruct(mach_task_self(), p, 0, 0) == KERN_SUCCESS, "mach_port_destruct", i);
   }
-  printf("%-26s %10.2f ms\n", "port alloc+destroy x50000", now_ms() - t);
+  printf("%-26s %10.2f ms\n", "port alloc+destruct x50000", now_ms() - t);
 
   t = now_ms();
   for (int i = 0; i < 20000; ++i) {
