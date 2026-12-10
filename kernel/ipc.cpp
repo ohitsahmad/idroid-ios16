@@ -1353,6 +1353,13 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
     if (got) {
       finish_copyout_msg(got, meta, buf, options);
       proc::note_recv_done();
+      if (log_on(Log::kEnter)) {
+        // --log enter with --only SpringBoard: every message SpringBoard takes, and from whom,
+        // so the point where senders stop says what it is waiting for.
+        proc::Info who;
+        if (proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "SpringBoard") == 0)
+          logf("sb recv from %d id %u port %u", got->sender_pid, got->id, name);
+      }
       if (meta.io_interest) {
         IpcHold h;
         activate_io_interest(meta.io_interest);
