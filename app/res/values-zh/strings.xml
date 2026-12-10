@@ -114,6 +114,12 @@
     <string name="ipa_no_space">存储空间不足：需要 %1$s，可用 %2$s。</string>
     <string name="ipa_read_failed">无法读取 %1$s。</string>
 
+    <string name="local_open">打开本地 IPSW</string>
+    <string name="local_install">正在从本地 IPSW 准备系统</string>
+    <string name="local_cancel">取消准备</string>
+    <string name="local_hint">请选择手机本地的原始 iPhone 14 IPSW。首次安装可能仍需联网获取少量 Apple 密钥数据。</string>
+
+
     <!-- 设置（SettingsActivity），长按 App 图标进入。 -->
     <string name="settings_title">设置</string>
     <string name="settings_version">版本 %1$s</string>
@@ -150,4 +156,5 @@
     <string name="update_latest">%1$s 已是最新版本</string>
     <string name="update_available">有新版本 %1$s</string>
     <string name="update_failed">检查失败：%1$s</string>
+
 </resources>
