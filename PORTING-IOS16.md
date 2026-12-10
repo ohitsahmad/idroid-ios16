@@ -83,7 +83,9 @@ block table says those sectors belong to a stored run, not an empty one.
   not an error. iOS 27's cache is version 5 instead, which the fork already handled, so the
   pass now takes whichever version a mapping carries. A whole cache of 45 files prepares in
   about 4 seconds.
-- **The code patch table is iOS 27's addresses.** `codePatches` in `cache.go` patches
+- **Code patches are per version now (`codePatch.major`, from the main file's osVersion at 0x16c).** CAMetalContextCreate on 16.6.1 is 0x18865C6F8 (found by name in `.symbols`, whose local-symbols info starts at 0x4000 with the fields nlistOffset, nlistCount, stringsOffset, stringsSize, entriesOffset, entriesCount, then 16-byte entries); it is patched to return NULL and a full cache prepares with it. **Still open:** iOS 16 has no `AccelServer` symbol and `Server::renderer()` (0x1887e42ec) is already `mov x0,#0; ret`, so the software-renderer redirect has no known site until a boot shows which renderer() the window server asks. `kernel/loader.cpp` `restore_metal_compositor` still holds 27's addresses (it leaves the CPU path alone on a mismatch). `kernel/bsd_sysctl.cpp` reports 16.6.1/20G81; its kern.version string (xnu-8796.141.3~6, 22.6.0) is from memory, not checked against a device.
+
+  Older note, for the 27 table: `codePatches` in `cache.go` patches
   QuartzCore at 0x184301BB4 (`CA::WindowServer::AccelServer::renderer()`, to the software
   renderer) and 0x1846BA540 (`CAMetalContextCreate`, to return NULL); on iOS 16 those
   addresses hold other code (0x2c4e2c52 at the first, and the `expect` check correctly refuses

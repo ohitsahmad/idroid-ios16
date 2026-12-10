@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// sysctl: the values an iPhone 14 (iPhone14,7, D27AP, A15) on iOS 27.2.1 (24B156) reports,
+// sysctl: the values an iPhone 14 (iPhone14,7, D27AP, A15) on iOS 16.6.1 (20G81) reports,
 // with host counts for CPUs and memory.
 #include <sys/sysinfo.h>
 #include <sys/uio.h>
@@ -59,7 +59,7 @@ const Entry kEntries[] = {
     {"kern.ostype", {1, 1}, [] { return str("Darwin"); }},
     {"kern.osrelease", {1, 2}, [] { return str("27.2.0"); }},
     {"kern.osrevision", {1, 3}, [] { return i32(199506); }},
-    {"kern.version", {1, 4}, [] { return str("Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8110"); }},
+    {"kern.version", {1, 4}, [] { return str("Darwin Kernel Version 22.6.0: Wed Jul  5 22:22:05 PDT 2023; root:xnu-8796.141.3~6/RELEASE_ARM64_T8110"); }},
     {"kern.maxvnodes", {1, 5}, [] { return i32(150000); }},
     {"kern.maxproc", {1, 6}, [] { return i32(2000); }},
     {"kern.maxfiles", {1, 7}, [] { return i32(150000); }},
@@ -71,9 +71,9 @@ const Entry kEntries[] = {
     {"kern.maxfilesperproc", {1, 29}, [] { return i32(10240); }},
     {"kern.maxprocperuid", {1, 30}, [] { return i32(1000); }},
     {"kern.usrstack64", {1, 59}, [] { return i64(0x170000000); }},
-    {"kern.osversion", {1, 65}, [] { return str("24B156"); }},
-    {"kern.osproductversion", {0}, [] { return str("27.2.1"); }},
-    {"kern.osproductversioncompat", {0}, [] { return str("27.2.1"); }},
+    {"kern.osversion", {1, 65}, [] { return str("20G81"); }},
+    {"kern.osproductversion", {0}, [] { return str("16.6.1"); }},
+    {"kern.osproductversioncompat", {0}, [] { return str("16.6.1"); }},
     {"kern.osreleasetype", {0}, [] { return str("User"); }},
     {"kern.secure_kernel", {0}, [] { return i32(1); }},
     {"kern.hv_vmm_present", {0}, [] { return i32(0); }},

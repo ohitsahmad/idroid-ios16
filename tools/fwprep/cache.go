@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +45,7 @@ const (
 )
 
 type codePatch struct {
+	major  uint32 // the iOS version the address belongs to (a cache's osVersion, header 0x16c, >> 16)
 	addr   uint64
 	expect []uint32
 	words  []uint32
@@ -60,9 +62,15 @@ var codePatches = []codePatch{
 	// (the CPU renderer every server carries); render_update/render_surface take whatever
 	// renderer() returns. (Where the GPU's host runs, ikernel undoes this at load:
 	// kernel/loader.cpp.)
-	{0x184301BB4, []uint32{0xD503237F}, []uint32{branch(0x184301BB4, 0x1846713D8)}},
+	{27, 0x184301BB4, []uint32{0xD503237F}, []uint32{branch(0x184301BB4, 0x1846713D8)}},
 	// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
-	{0x1846BA540, nil, []uint32{0xD2800000, 0xD65F03C0}},
+	{27, 0x1846BA540, nil, []uint32{0xD2800000, 0xD65F03C0}},
+	// iOS 16.6.1 (20G81), found by name in the cache's .symbols file. CAMetalContextCreate:
+	// the same return-NULL patch. The renderer() patch has no counterpart yet: 16 has no
+	// AccelServer symbol, and CA::WindowServer::Server::renderer() (0x1887e42ec) is already
+	// `mov x0, #0; ret`. Which class's renderer() the window server asks on 16 is to be found
+	// at boot, not here.
+	{16, 0x18865C6F8, []uint32{0xD503237F}, []uint32{0xD2800000, 0xD65F03C0}},
 }
 
 var le = binary.LittleEndian
@@ -162,7 +170,7 @@ func applySlideV3(b []byte, m mapping) (int, error) {
 			if raw>>63 != 0 {
 				value = valueAdd + raw&0xFFFFFFFF
 			} else {
-				value = ((raw >> 43) & 0xFF)<<56 | raw&0x7FFFFFFFFFFF
+				value = ((raw>>43)&0xFF)<<56 | raw&0x7FFFFFFFFFFF
 			}
 			le.PutUint64(b[loc:], value)
 			fixed++
@@ -379,9 +387,12 @@ func installName(b []byte, cmds [][3]uint64) string {
 	return ""
 }
 
-func applyCodePatches(b []byte) (int, error) {
+func applyCodePatches(b []byte, major uint32) (int, error) {
 	done := 0
 	for _, p := range codePatches {
+		if p.major != 0 && major != 0 && p.major != major {
+			continue
+		}
 		for _, m := range plainMappings(b) {
 			if p.addr < m.addr || p.addr >= m.addr+m.size {
 				continue
@@ -410,9 +421,10 @@ func applyCodePatches(b []byte) (int, error) {
 
 // Options are the host-dependent parts of the preparation.
 type Options struct {
-	Ldar    bool // LDAPR to LDAR: for a host without RCpc
-	NoPauth bool // XPACI to NOP, the stubs' BRAA to BR: for a host without PAuth
-	NoPatch bool // no code patches: for a firmware whose patches are not found yet
+	Ldar    bool   // LDAPR to LDAR: for a host without RCpc
+	NoPauth bool   // XPACI to NOP, the stubs' BRAA to BR: for a host without PAuth
+	Major   uint32 // the cache's iOS major version (its main file's osVersion), set by prepareCache
+	NoPatch bool   // no code patches: for a firmware whose patches are not found yet
 }
 
 // HostOptions are the options for the machine fwprep runs on (the phone, when the app
@@ -456,6 +468,7 @@ func prepareCache(dir string, o Options, progress func(done, total int)) error {
 		return err
 	}
 	sort.Strings(all)
+	o.Major = cacheMajor(dir)
 	var files []string
 	for _, p := range all {
 		switch filepath.Ext(p) {
@@ -525,7 +538,7 @@ func prepareCacheFile(path string, o Options) error {
 		if o.NoPatch {
 			return nil
 		}
-		_, err := applyCodePatches(b)
+		_, err := applyCodePatches(b, o.Major)
 		return err
 	})
 }
@@ -550,6 +563,21 @@ func mapFile(path string, fn func(b []byte) error) error {
 }
 
 // patchCache makes the code patches alone, in a prepared cache: for a patch added since.
+// cacheMajor is the iOS major version of the cache in dir: the main file's osVersion (the
+// subcaches' headers leave it zero). 0 where it cannot be read.
+func cacheMajor(dir string) uint32 {
+	h := make([]byte, 0x170)
+	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	if _, err := io.ReadFull(f, h); err != nil {
+		return 0
+	}
+	return le.Uint32(h[0x16c:]) >> 16
+}
+
 func patchCache(dir string) error {
 	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
 	if err != nil {
@@ -563,7 +591,7 @@ func patchCache(dir string) error {
 			if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
 				return nil
 			}
-			_, err := applyCodePatches(b)
+			_, err := applyCodePatches(b, cacheMajor(dir))
 			return err
 		}); err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(p), err)
