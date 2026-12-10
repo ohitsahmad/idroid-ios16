@@ -87,7 +87,10 @@ block table says those sectors belong to a stored run, not an empty one.
   QuartzCore at 0x184301BB4 (`CA::WindowServer::AccelServer::renderer()`, to the software
   renderer) and 0x1846BA540 (`CAMetalContextCreate`, to return NULL); on iOS 16 those
   addresses hold other code (0x2c4e2c52 at the first, and the `expect` check correctly refuses
-  to patch it), so `fwprep cache` stops there. Both sites have to be re-derived for iOS 16 by
+  to patch it), so `fwprep cache` stops there. `-nopatch` runs the rest of the pass without
+  them (45 files, 4 seconds), and a spot check of a prepared cache shows the rebases are now
+  plain: libobjc's `__objc_selrefs` read 0x80001825a59d4 before and 0x1825a59d4 after, and
+  `__AUTH`'s 0x80156ae15e707ca0 becomes 0x1de707ca0. Both sites have to be re-derived for iOS 16 by
   symbol rather than by address: the image's exports trie or LC_SYMTAB names the function, and
   the patch's `expect` word confirms the spot.
 - **Mach numbering moved.** Diffing XNU's `.defs` between iOS 16 (`xnu-8792.61.2`) and the

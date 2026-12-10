@@ -412,6 +412,7 @@ func applyCodePatches(b []byte) (int, error) {
 type Options struct {
 	Ldar    bool // LDAPR to LDAR: for a host without RCpc
 	NoPauth bool // XPACI to NOP, the stubs' BRAA to BR: for a host without PAuth
+	NoPatch bool // no code patches: for a firmware whose patches are not found yet
 }
 
 // HostOptions are the options for the machine fwprep runs on (the phone, when the app
@@ -521,6 +522,9 @@ func prepareCacheFile(path string, o Options) error {
 				rewriteCode(b, m, o)
 			}
 		}
+		if o.NoPatch {
+			return nil
+		}
 		_, err := applyCodePatches(b)
 		return err
 	})
@@ -608,6 +612,7 @@ func cacheCmd(args []string) error {
 	o := HostOptions()
 	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
 	fl.BoolVar(&o.NoPauth, "nopauth", o.NoPauth, "rewrite XPACI and the stubs' BRAA, for a device without PAuth (the default on such a device)")
+	fl.BoolVar(&o.NoPatch, "nopatch", o.NoPatch, "no code patches (a firmware whose patch sites are not known yet)")
 	fl.Parse(args)
 	if fl.NArg() != 1 || (*from != "" && *patchOnly) {
 		usage()
