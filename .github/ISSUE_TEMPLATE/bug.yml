@@ -1,38 +1,35 @@
 # The one form for an issue. The logs are what make a report something we can act on: an
 # issue without them is labelled needs-logs and closed after a week (workflows/issues.yml).
-name: 问题报告 / Bug report
-description: iDroid 出错、卡住或崩溃，并附上日志。 / iDroid fails, hangs or crashes, with its logs.
+name: Bug report
+description: iDroid fails, hangs or crashes. With its logs.
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        **提交前 / Before you report**
+        **Before you report**
 
-        - 大多数"卡在首次启动"已经有答案：先看 [已知问题](https://github.com/tiann/iDroid/blob/main/KNOWN-ISSUES.md)。
-          Most stuck first boots are answered already: read the [known issues](https://github.com/tiann/iDroid/blob/main/KNOWN-ISSUES.md) first.
-        - 搜索 [所有 issue（包括已关闭的）](https://github.com/tiann/iDroid/issues?q=is%3Aissue)。同一个问题请在已有 issue 里补充日志，不要新开。
-          Search [every issue, closed ones too](https://github.com/tiann/iDroid/issues?q=is%3Aissue). For the same problem, add your logs to the issue that is there.
-        - 提问、希望支持某个机型、功能建议，请去 [Discussions](https://github.com/tiann/iDroid/discussions)。
-          Questions, requests for a device and ideas go to [Discussions](https://github.com/tiann/iDroid/discussions).
+        - Most stuck first boots are answered already: read the [known issues](https://github.com/tiann/iDroid/blob/main/KNOWN-ISSUES.md) first.
+        - Search [every issue, closed ones too](https://github.com/tiann/iDroid/issues?q=is%3Aissue). For the same problem, add your logs to the issue that is there.
+        - Questions, requests for a device and ideas go to [Discussions](https://github.com/tiann/iDroid/discussions).
 
   - type: checkboxes
     id: checks
     attributes:
-      label: 确认 / Checks
+      label: Checks
       options:
-        - label: 我用的是 [最新版本](https://github.com/tiann/iDroid/releases/latest)；用过 v0.1 的，已经卸载 v0.1、重新准备过固件。 / I use the [latest release](https://github.com/tiann/iDroid/releases/latest); coming from v0.1, I uninstalled it and prepared the firmware again.
+        - label: I use the [latest release](https://github.com/tiann/iDroid/releases/latest). Coming from v0.1, I uninstalled it and prepared the firmware again.
           required: true
-        - label: 我读过已知问题，也搜索过已有的 issue（包括已关闭的）。 / I read the known issues and searched the issues, closed ones too.
+        - label: I read the known issues and searched the issues, closed ones too.
           required: true
-        - label: 首次运行向导的检查项全部通过（没有红色项）。 / Every check of the first-run guide passed (none is red).
+        - label: Every check of the first-run guide passed (none is red).
           required: true
 
   - type: input
     id: version
     attributes:
-      label: App 版本 / App version
-      description: 设置里显示的版本。 / The version the settings show.
+      label: App version
+      description: The version the settings show.
       placeholder: "0.2"
     validations:
       required: true
@@ -40,7 +37,7 @@ body:
   - type: input
     id: device
     attributes:
-      label: 机型、处理器、Android 版本 / Phone, processor, Android version
+      label: Phone, processor, Android version
       placeholder: "Xiaomi 15 Pro, Snapdragon 8 Elite (Adreno 830), Android 16"
     validations:
       required: true
@@ -48,32 +45,31 @@ body:
   - type: dropdown
     id: stage
     attributes:
-      label: 在哪一步出问题 / Where it goes wrong
+      label: Where it goes wrong
       options:
-        - 下载固件 / Downloading the firmware
-        - 准备固件 / Preparing the firmware
-        - 首次启动（苹果 logo 或"正在首次启动 iOS"）/ First boot (the Apple logo or "Starting iOS")
-        - 进入主屏幕之后 / After the Home Screen shows
-        - 安装 IPA / Installing an IPA
-        - 其它 / Something else
+        - Downloading the firmware
+        - Preparing the firmware
+        - First boot (the Apple logo, or "Starting iOS for the first time")
+        - After the Home Screen shows
+        - Installing an IPA
+        - Something else
     validations:
       required: true
 
   - type: textarea
     id: what
     attributes:
-      label: 发生了什么 / What happens
-      description: 你做了什么，看到了什么，期望看到什么。有截图或录屏更好。 / What you did, what you saw, what you expected. A screenshot or a recording helps.
+      label: What happens
+      description: What you did, what you saw, what you expected. A screenshot or a recording helps.
     validations:
       required: true
 
   - type: textarea
     id: logs
     attributes:
-      label: 日志 / Logs
+      label: Logs
       description: |
-        长按 iDroid 图标 → **设置** → **分享日志**，把生成的 ZIP 文件拖到这里上传。请在问题发生后、重新打开 App 之前导出：每次启动都会覆盖日志。
         Long-press iDroid's icon → **Settings** → **Share logs**, and drop the ZIP file here. Share them after the problem and before opening the app again: each boot overwrites the log.
-      placeholder: 把 idroid-logs-*.zip 拖到这里 / Drop idroid-logs-*.zip here
+      placeholder: Drop idroid-logs-*.zip here
     validations:
       required: true

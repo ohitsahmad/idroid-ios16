@@ -63,12 +63,6 @@ jobs:
             --description "A bug report waiting for its logs" 2>/dev/null || true
           gh issue edit "$NUMBER" --add-label "$LABEL"
           gh issue comment "$NUMBER" --body-file - <<'EOF'
-          这个报告还没有日志，没有日志我们很难定位问题。请在问题发生后、重新打开 App 之前：长按 iDroid 图标 → **设置** → **分享日志**，把生成的 ZIP 文件拖到这里的评论框上传（或编辑 issue 加进去）。
-
-          另外请先看看 [已知问题](https://github.com/tiann/iDroid/blob/main/KNOWN-ISSUES.md)：大多数"卡在首次启动"已经有答案。一周内没有日志的报告会被自动关闭，补上日志后可以重新打开。
-
-          ---
-
           This report has no logs yet, and without them we can hardly tell what went wrong. After the problem, before opening the app again: long-press iDroid's icon → **Settings** → **Share logs**, and drop the ZIP file into a comment here (or edit it into the issue).
 
           Please also read the [known issues](https://github.com/tiann/iDroid/blob/main/KNOWN-ISSUES.md): most stuck first boots are answered there. A report still without logs after a week is closed automatically; it can be reopened with them.
@@ -85,5 +79,5 @@ jobs:
             --jq ".[] | select(.updatedAt < \"$cutoff\") | .number" |
           while read -r n; do
             gh issue close "$n" --reason "not planned" --comment \
-              "一周内没有收到日志，先关闭。补上日志（设置 → 分享日志）后可以重新打开。 / Closed after a week without logs. It can be reopened with them (Settings → Share logs)."
+              "Closed after a week without logs. It can be reopened with them (Settings → Share logs)."
           done
