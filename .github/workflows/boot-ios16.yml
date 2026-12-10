@@ -108,7 +108,7 @@ jobs:
           test ! -e "$ready"
           setsid build/android/ikernel --root "$root" --panel-port 27042 \
             --guest-env OS_ACTIVITY_DT_MODE=1 --guest-env _OS_ACTIVITY_DT_MODE=1 --guest-env IDROID_GUEST_STDERR=SpringBoard,mediaserverd \
-            --log load,missing,frames --only SpringBoard /sbin/launchd > "$log" 2>&1 &
+            --log trap,caller,missing,load,frames --only SpringBoard /sbin/launchd > "$log" 2>&1 &
           pid=$!
           capture() {
             timeout 8s python3 tools/panel.py shot "$RUNNER_TEMP/ios16-screen.png" || true
@@ -122,7 +122,7 @@ jobs:
             tail -160 "$log"
           }
           trap cleanup EXIT
-          for ((i=0; i<300; i++)); do
+          for ((i=0; i<60; i++)); do
             if [[ -s "$ready" ]]; then
               echo 'SpringBoard finished startup (guest home-ready marker)'
               exit 0
@@ -133,7 +133,7 @@ jobs:
             fi
             sleep 5
           done
-          echo 'Timed out after 25 minutes waiting for the guest to report Home Screen readiness'
+          echo 'Timed out waiting for the guest to report Home Screen readiness'
           exit 1
       - name: Keep launch logs (no firmware)
         if: always()
