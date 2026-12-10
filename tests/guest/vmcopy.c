@@ -130,6 +130,97 @@ static int check_shared_alias(int fd, size_t size) {
   return bad;
 }
 
+static int all_bytes(const unsigned char* p, size_t n, unsigned char v) {
+  for (size_t i = 0; i < n; ++i)
+    if (p[i] != v) return 0;
+  return 1;
+}
+
+// A destination that is no longer allocated, or one read-only mapping, takes nothing.
+static int check_whole_destination(int fd, const void* src, size_t size) {
+  unsigned char* dst = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (dst == MAP_FAILED || munmap(dst, size) != 0) return 1;
+  int bad = mach_vm_copy(mach_task_self(), (mach_vm_address_t)src, size,
+                         (mach_vm_address_t)dst) != KERN_INVALID_ADDRESS;
+
+  dst = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (dst == MAP_FAILED) return 1;
+  memset(dst, 0x11, size);
+  bad |= mprotect(dst, size, PROT_READ) != 0;
+  bad |= mach_vm_copy(mach_task_self(), (mach_vm_address_t)src, size,
+                      (mach_vm_address_t)dst) != KERN_PROTECTION_FAILURE;
+  bad |= !all_bytes(dst, size, 0x11);
+  munmap(dst, size);
+
+  if (ftruncate(fd, size) != 0) return 1;
+  unsigned char* shared = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+  if (shared == MAP_FAILED) return 1;
+  bad |= mach_vm_copy(mach_task_self(), (mach_vm_address_t)src, size,
+                      (mach_vm_address_t)shared) != KERN_PROTECTION_FAILURE;
+  munmap(shared, size);
+  return bad;
+}
+
+// A snapshot destination stays writable, and refuses a copy once it is made read-only.
+static int check_snapshot_protection(const unsigned char* src, size_t size) {
+  unsigned char* dst = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  unsigned char* ro = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (dst == MAP_FAILED || ro == MAP_FAILED) return 1;
+  int bad = mach_vm_copy(mach_task_self(), (mach_vm_address_t)src, size,
+                         (mach_vm_address_t)dst) != KERN_SUCCESS || memcmp(dst, src, size);
+  if (!bad) {
+    dst[size - 1] ^= 0xff;
+    bad = dst[size - 1] == src[size - 1];
+  }
+  // Read-only while still an unwritten snapshot.
+  bad |= mach_vm_copy(mach_task_self(), (mach_vm_address_t)src, size,
+                      (mach_vm_address_t)ro) != KERN_SUCCESS;
+  bad |= mprotect(ro, size, PROT_READ) != 0;
+  bad |= mach_vm_copy(mach_task_self(), (mach_vm_address_t)dst, size,
+                      (mach_vm_address_t)ro) != KERN_PROTECTION_FAILURE;
+  bad |= memcmp(ro, src, size) != 0;
+  bad |= mprotect(ro, size, PROT_READ | PROT_WRITE) != 0;
+  if (!bad) {
+    ro[0] ^= 0xff;
+    bad = ro[0] == src[0];
+  }
+  munmap(dst, size);
+  munmap(ro, size);
+  return bad;
+}
+
+// Small copies: faults on either side return an error and leave the destination as it was;
+// an overlapping copy moves the bytes as memmove does.
+static int check_small(void) {
+  const size_t page = getpagesize();
+  unsigned char* m = mmap(NULL, 4 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (m == MAP_FAILED) return 1;
+  for (size_t i = 0; i < 4 * page; ++i) m[i] = (unsigned char)(i * 7);
+  unsigned char* expect = malloc(2 * page);
+  memmove(expect, m + 100, 2 * page);
+  int bad = mach_vm_copy(mach_task_self(), (mach_vm_address_t)(m + 100), 2 * page,
+                         (mach_vm_address_t)m) != KERN_SUCCESS || memcmp(m, expect, 2 * page);
+  free(expect);
+
+  // [writable page][read-only page]: a copy across both writes neither.
+  memset(m, 0x22, 2 * page);
+  bad |= mprotect(m + page, page, PROT_READ) != 0;
+  bad |= mach_vm_copy(mach_task_self(), (mach_vm_address_t)(m + 2 * page), 2 * page - 64,
+                      (mach_vm_address_t)(m + 32)) != KERN_PROTECTION_FAILURE;
+  bad |= !all_bytes(m, 2 * page, 0x22);
+  bad |= mprotect(m + page, page, PROT_READ | PROT_WRITE) != 0;
+
+  // An unmapped source, and an unmapped destination.
+  bad |= munmap(m + 3 * page, page) != 0;
+  bad |= mach_vm_copy(mach_task_self(), (mach_vm_address_t)(m + 3 * page), 64,
+                      (mach_vm_address_t)m) != KERN_INVALID_ADDRESS;
+  bad |= mach_vm_copy(mach_task_self(), (mach_vm_address_t)m, 64,
+                      (mach_vm_address_t)(m + 3 * page)) != KERN_INVALID_ADDRESS;
+  bad |= !all_bytes(m, 2 * page, 0x22);
+  munmap(m, 3 * page);
+  return bad;
+}
+
 int main(void) {
   const size_t size = 256 * 1024;
   const int private_flags = MAP_PRIVATE | MAP_ANON;
@@ -156,16 +247,22 @@ int main(void) {
   int protected_source = check_unreadable_source(fd, size, 0);
   int unmapped_source = check_unreadable_source(fd, size, 1);
   int eof = check_source_eof(fd, size);
+  int whole = check_whole_destination(fd, snapshot, size);
+  int snapshot_prot = check_snapshot_protection(snapshot, size);
+  int small = check_small();
   close(fd);
   munmap(snapshot, size);
   munmap(src, size);
   printf("shared file: %s\nsplit destination: %s\nprivate snapshot isolated: %s\n"
          "read-only destination: %s\nshared alias: %s\nprotected source: %s\n"
-         "unmapped source: %s\nsource past EOF: %s\n",
+         "unmapped source: %s\nsource past EOF: %s\nwhole destination: %s\n"
+         "snapshot protection: %s\nsmall copies: %s\n",
          shared ? "FAIL" : "ok", split ? "FAIL" : "ok", isolated ? "ok" : "FAIL",
          read_only ? "FAIL" : "ok", alias ? "FAIL" : "ok", protected_source ? "FAIL" : "ok",
-         unmapped_source ? "FAIL" : "ok", eof ? "FAIL" : "ok");
-  int bad = shared || split || !isolated || read_only || alias || protected_source || unmapped_source || eof;
+         unmapped_source ? "FAIL" : "ok", eof ? "FAIL" : "ok", whole ? "FAIL" : "ok",
+         snapshot_prot ? "FAIL" : "ok", small ? "FAIL" : "ok");
+  int bad = shared || split || !isolated || read_only || alias || protected_source ||
+            unmapped_source || eof || whole || snapshot_prot || small;
   puts(bad ? "FAILED" : "done");
   return bad;
 }

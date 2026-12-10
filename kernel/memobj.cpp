@@ -401,89 +401,152 @@ bool writable_cow_range(uint64_t addr, uint64_t end) {
   return true;
 }
 
-enum class CopyTarget { kBytes, kSplit, kSnapshot };
+// What mach_vm_copy returns (kern_return_t).
+constexpr int kKernInvalidAddress = 1;
+constexpr int kKernProtectionFailure = 2;
+constexpr int kKernResourceShortage = 6;
+
+// kSnapshot: one private mapping, readable and writable, covers the destination, which a
+// CoW snapshot may replace. kBytes: the bytes are copied into the mappings that are there.
+enum class CopyTarget { kBytes, kSnapshot };
 
 int mapping_access_failure(uint64_t addr, int prot) {
   // Free guest pages appear in the host's reserved range as PROT_NONE.
-  if (prot == PROT_NONE && vm::is_free(vm::round_down(addr), vm::kPage)) return 1;
-  return 2;  // KERN_PROTECTION_FAILURE
+  if (prot == PROT_NONE && vm::is_free(vm::round_down(addr), vm::kPage)) return kKernInvalidAddress;
+  return kKernProtectionFailure;
 }
 
-// Only one private mapping can be replaced by a snapshot. If the destination spans
-// mappings, check their write permissions before falling back to an in-place copy.
-int classify_copy_target(uint64_t dst, uint64_t size, CopyTarget* target) {
+// A snapshot is a read-only private mapping of a memory entry's file until it is written:
+// not for memory that cannot be read, nor code (a file in the app's data cannot be mapped
+// executable there).
+bool snapshot_prot(int prot) { return (prot & PROT_READ) && !(prot & PROT_EXEC); }
+
+// Large aligned copies: checks that every byte of the destination is mapped and writable
+// (as XNU does before it overwrites any of it), and picks how it takes the bytes. *prot is
+// the guest's protection of a kSnapshot destination.
+int classify_copy_target(uint64_t dst, uint64_t size, CopyTarget* target, int* prot) {
   LocalMap local;
   if (find_local_covering(dst, size, &local)) {
-    *target = local.shared ? CopyTarget::kBytes : CopyTarget::kSnapshot;
+    if (!(local.orig_prot & PROT_WRITE)) return kKernProtectionFailure;
+    *target = local.shared || !snapshot_prot(local.orig_prot) ? CopyTarget::kBytes : CopyTarget::kSnapshot;
+    *prot = local.orig_prot;
     return 0;
   }
 
-  uint64_t addr = dst, end = dst + size;
-  int kr = 1;  // KERN_INVALID_ADDRESS if no mapping covers the next byte
-  visit_maps(dst, [&](uint64_t lo, uint64_t hi, uint64_t, int prot, bool shared, const char*) {
-    if (lo > addr) return false;
-    if (addr == dst && end <= hi) {
-      *target = shared ? CopyTarget::kBytes : CopyTarget::kSnapshot;
+  const uint64_t end = dst + size;
+  for (int attempt = 0;; ++attempt) {
+    uint64_t addr = dst, denied = 0;
+    int kr = kKernInvalidAddress;  // if no mapping covers the next byte
+    visit_maps(dst, [&](uint64_t lo, uint64_t hi, uint64_t, int host_prot, bool shared, const char*) {
+      if (lo > addr) return false;
+      const uint64_t next = std::min(hi, end);
+      // A CoW snapshot keeps its pages read-only until they are written.
+      const bool writable = (host_prot & PROT_WRITE) || writable_cow_range(addr, next);
+      if (!writable) {
+        denied = addr;
+        kr = mapping_access_failure(addr, host_prot);
+        return false;
+      }
+      if (next < end) {
+        addr = next;
+        return true;
+      }
+      // Only a whole private mapping, with its protection on the host, takes a snapshot.
+      const bool whole = addr == dst && !shared && (host_prot & PROT_WRITE) && snapshot_prot(host_prot);
+      *target = whole ? CopyTarget::kSnapshot : CopyTarget::kBytes;
+      *prot = host_prot;
       kr = 0;
       return false;
-    }
-    uint64_t next = std::min(hi, end);
-    if (!(prot & PROT_WRITE) && !writable_cow_range(addr, next)) {
-      kr = mapping_access_failure(addr, prot);
-      return false;
-    }
-    if (next == end) {
-      *target = CopyTarget::kSplit;
-      kr = 0;
-      return false;
-    }
-    addr = next;
-    return true;
-  });
-  return kr;
+    });
+    // make_shareable holds its range read-only while it moves the bytes: wait, then look again.
+    if (kr == kKernProtectionFailure && attempt < 2 && vm::write_held(denied)) continue;
+    return kr;
+  }
 }
 
-int stage_split_source(void* bytes, uint64_t src, uint64_t size) {
+// Reads the guest's [src, src + size) into bytes. Pages of a readable file mapping that lie
+// past the file's end read as zeros; any other fault fails the copy.
+int stage_source(void* bytes, uint64_t src, uint64_t size) {
   // Reuse the mapping lookup for repeated page faults in the same file-backed VMA.
   uint64_t file_end = 0;
   return read_guest_bytes(bytes, src, size, [&](uint64_t addr, int error) {
-    if (error != EFAULT) return error == ENOMEM ? 6 : 1;
+    if (error != EFAULT) return error == ENOMEM ? kKernResourceShortage : kKernInvalidAddress;
     if (addr < file_end) return 0;
 
     MapInfo mi;
-    if (!map_info(addr, &mi)) return 1;
+    if (!map_info(addr, &mi)) return kKernInvalidAddress;
     if (!(mi.prot & PROT_READ)) return mapping_access_failure(addr, mi.prot);
     // Retain the existing zero-fill for faults within readable file mappings, including EOF.
-    if (mi.path[0] != '/') return 1;
+    if (mi.path[0] != '/') return kKernInvalidAddress;
     file_end = mi.hi;
     return 0;
   });
 }
 
-int copy_split_destination(uint64_t src, uint64_t size, uint64_t dst) {
-  auto* bytes = static_cast<uint8_t*>(mmap(nullptr, size, PROT_READ | PROT_WRITE,
-                                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-  if (bytes == MAP_FAILED) return 6;  // KERN_RESOURCE_SHORTAGE
+// Why a write at addr faulted, as mach_vm_copy reports it.
+int write_fault_reason(uint64_t addr) {
+  MapInfo mi;
+  if (!map_info(addr, &mi) || mi.lo > addr) return kKernInvalidAddress;
+  // A writable mapping faults where its file no longer covers it.
+  if (logical_prot(addr, mi.prot) & PROT_WRITE) return kKernInvalidAddress;
+  return mapping_access_failure(addr, mi.prot);
+}
 
-  // The source may extend past EOF or alias one of the destination's shared mappings.
-  // Read it all before writing any destination byte.
-  if (int kr = stage_split_source(bytes, src, size); kr) {
-    munmap(bytes, size);
-    return kr;
-  }
-  prepare_write(dst, size);
-  // A writable VMA can still fault if its backing file no longer covers the range.
+// Writes [from, from + size) of ikernel's memory at the guest's dst, without faulting the
+// host: a page that cannot be written ends it with the reason. from may be dst itself.
+int write_guest_bytes(uint64_t dst, const void* from, uint64_t size) {
   const pid_t self = getpid();
   uint64_t off = 0;
+  int retries = 0;
   while (off < size) {
     struct iovec target{reinterpret_cast<void*>(dst + off), size - off};
-    struct iovec snapshot{bytes + off, size - off};
-    ssize_t got = process_vm_readv(self, &target, 1, &snapshot, 1, 0);
-    if (got <= 0) break;
-    off += static_cast<uint64_t>(got);
+    struct iovec source{const_cast<uint8_t*>(static_cast<const uint8_t*>(from) + off), size - off};
+    ssize_t got = process_vm_readv(self, &target, 1, &source, 1, 0);
+    if (got > 0) {
+      off += static_cast<uint64_t>(got);
+      continue;
+    }
+    if (got < 0 && errno == ENOMEM) return kKernResourceShortage;
+    // Where a guest store would have faulted into on_write_fault or make_shareable's wait:
+    // a CoW guard taken since prepare_write, or a range make_shareable holds read-only.
+    if (retries++ < 3 && (prepare_write(dst + off, size - off) || vm::write_held(dst + off))) continue;
+    return write_fault_reason(dst + off);
   }
-  munmap(bytes, size);
-  return off == size ? 0 : 1;  // KERN_INVALID_ADDRESS if the destination faults
+  return 0;
+}
+
+// Copies through a staging buffer: the whole source is read before any destination byte is
+// written, since it may overlap or alias the destination, or fault. A destination the caller
+// has not checked is first written with its own bytes, so that a copy that cannot finish
+// leaves it as it was.
+int copy_bytes(uint64_t src, uint64_t size, uint64_t dst, bool dst_checked) {
+  // A small copy stages on the stack: a mapping made and unmade per call costs more than it.
+  constexpr uint64_t kStackStage = 16 << 10;
+  alignas(16) uint8_t on_stack[kStackStage];
+  uint8_t* bytes = on_stack;
+  if (size > kStackStage) {
+    void* m = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) return kKernResourceShortage;
+    bytes = static_cast<uint8_t*>(m);
+  }
+  int kr = -1;
+  if (!dst_checked) {
+    // Usually nothing faults: the source's read and the destination's check in one call.
+    prepare_write(dst, size);
+    struct iovec local[2] = {{bytes, size}, {reinterpret_cast<void*>(dst), size}};
+    struct iovec remote[2] = {{reinterpret_cast<void*>(src), size}, {reinterpret_cast<void*>(dst), size}};
+    if (process_vm_readv(getpid(), local, 2, remote, 2, 0) == static_cast<ssize_t>(2 * size)) kr = 0;
+  }
+  if (kr) {  // Each step on its own, to tell which side faulted and why.
+    kr = stage_source(bytes, src, size);
+    if (!kr) {
+      prepare_write(dst, size);
+      if (!dst_checked) kr = write_guest_bytes(dst, reinterpret_cast<const void*>(dst), size);
+    }
+  }
+  if (!kr) kr = write_guest_bytes(dst, bytes, size);
+  if (bytes != on_stack) munmap(bytes, size);
+  return kr;
 }
 
 // Atomically registers a transient write-guard for [addr, addr + len) so any concurrent
@@ -672,18 +735,17 @@ int vm_copy(uint64_t src, uint64_t size, uint64_t dst) {
   if (!size) return 0;
   if (!vm::range_in_guest(src, size) || !vm::range_in_guest(dst, size)) return 1;
 
-  CopyTarget target = CopyTarget::kBytes;
-  if (size >= kCowMinSize && !((src | dst | size) & (vm::kPage - 1)) &&
-      (src + size <= dst || dst + size <= src)) {
-    if (int kr = classify_copy_target(dst, size, &target); kr) return kr;
-  }
+  // Small, unaligned, or overlapping copies take the bytes, the destination checked as they go.
+  if (size < kCowMinSize || ((src | dst | size) & (vm::kPage - 1)) ||
+      (src < dst + size && dst < src + size))
+    return copy_bytes(src, size, dst, /*dst_checked=*/false);
 
-  if (target == CopyTarget::kSplit) return copy_split_destination(src, size, dst);
-  if (target == CopyTarget::kBytes) {
-    prepare_write(dst, size);
-    memmove(reinterpret_cast<void*>(dst), reinterpret_cast<void*>(src), size);
-    return 0;
-  }
+  CopyTarget target;
+  int dst_prot;
+  if (int kr = classify_copy_target(dst, size, &target, &dst_prot); kr) return kr;
+  if (target == CopyTarget::kBytes) return copy_bytes(src, size, dst, /*dst_checked=*/true);
+  // The snapshot keeps the destination's protection, write-protected until it is written.
+  const int snap_prot = dst_prot & ~PROT_WRITE;
 
   ensure_table();
 
@@ -699,10 +761,10 @@ int vm_copy(uint64_t src, uint64_t size, uint64_t dst) {
         {
           LocalGuard lg;
           remove_overlap_locked(dst, dst + size);
-          LocalMap dm{dst, dst + size, sm.entry_id, foff, PROT_READ | PROT_WRITE, true, false, true};
+          LocalMap dm{dst, dst + size, sm.entry_id, foff, dst_prot, true, false, true};
           if (insert_slot_locked(dm)) {
             vm::note_ro_cache_write(dst, size);
-            void* r = mmap(reinterpret_cast<void*>(dst), size, PROT_READ, MAP_PRIVATE | MAP_FIXED,
+            void* r = mmap(reinterpret_cast<void*>(dst), size, snap_prot, MAP_PRIVATE | MAP_FIXED,
                            fd, static_cast<off_t>(foff));
             if (r != MAP_FAILED) {
               mapped_ok = true;
@@ -743,10 +805,10 @@ int vm_copy(uint64_t src, uint64_t size, uint64_t dst) {
         {
           LocalGuard lg;
           remove_overlap_locked(dst, dst + size);
-          LocalMap dm{dst, dst + size, idx, 0, PROT_READ | PROT_WRITE, true, false, true};
+          LocalMap dm{dst, dst + size, idx, 0, dst_prot, true, false, true};
           if (insert_slot_locked(dm)) {
             vm::note_ro_cache_write(dst, size);
-            void* r = mmap(reinterpret_cast<void*>(dst), size, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, 0);
+            void* r = mmap(reinterpret_cast<void*>(dst), size, snap_prot, MAP_PRIVATE | MAP_FIXED, fd, 0);
             if (r != MAP_FAILED) {
               dst_ok = true;
             } else {
@@ -769,9 +831,7 @@ int vm_copy(uint64_t src, uint64_t size, uint64_t dst) {
     }
   }
 
-  prepare_write(dst, size);
-  memmove(reinterpret_cast<void*>(dst), reinterpret_cast<void*>(src), size);
-  return 0;
+  return copy_bytes(src, size, dst, /*dst_checked=*/true);
 }
 
 int make_entry(uint64_t* size, uint64_t offset, uint32_t permission, uint32_t parent, uint32_t* name) {
