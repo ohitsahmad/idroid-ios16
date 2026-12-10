@@ -11,10 +11,22 @@ SDK="${ANDROID_HOME:-$HOME/dev/env/android-sdk}"
 BT="$SDK/build-tools/$(ls "$SDK/build-tools" | sort -V | tail -1)"
 JAR="$SDK/platforms/android-36/android.jar"
 O=build/apk
+# The version, from git: the name is the last tag's ("v0.3" makes 0.3), with what came after
+# it as git describe says it ("0.3-2-gabc1234", "-dirty" with uncommitted changes); the code
+# is the number of commits, which only grows. Without git (a source archive) VERSION_NAME and
+# VERSION_CODE give them.
+if [ -z "$VERSION_NAME" ]; then
+  VERSION_NAME="$(git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null | sed 's/^v//')"
+  [ -n "$VERSION_NAME" ] || { VERSION_NAME=0.0-unknown; echo "build-apk.sh: no git tag: version $VERSION_NAME"; }
+fi
+if [ -z "$VERSION_CODE" ]; then
+  VERSION_CODE="$(git rev-list --count HEAD 2>/dev/null)"
+  [ -n "$VERSION_CODE" ] || { VERSION_CODE=1; echo "build-apk.sh: no git history: version code 1"; }
+fi
 rm -rf "$O" && mkdir -p "$O/classes" "$O/dex" "$O/gen"
 "$BT/aapt2" compile --dir app/res -o "$O/res.zip"
 "$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" \
-  "$O/res.zip"
+  --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$O/res.zip"
 javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/classes" $(find app/src "$O/gen" -name '*.java')
 "$BT/d8" --lib "$JAR" --min-api 26 --output "$O/dex" $(find "$O/classes" -name '*.class')
 (cd "$O/dex" && zip -q -j ../base.apk classes.dex)
@@ -96,3 +108,4 @@ KS=build/debug.keystore
   -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
 "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$O/idroid.apk" "$O/aligned.apk"
 ls -l "$O/idroid.apk"
+echo "build-apk.sh: version $VERSION_NAME ($VERSION_CODE)"

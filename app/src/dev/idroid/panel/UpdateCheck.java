@@ -237,14 +237,23 @@ final class UpdateCheck {
         return false;
     }
 
-    /** Versions compared by their numbers: "0.10" after "0.9", "1.0" the same as "1". */
+    /**
+     * Versions compared by their numbers: "0.10" after "0.9", "1.0" the same as "1". What follows
+     * a "-" is not compared: a build after a tag (scripts/build-apk.sh: "0.2-3-gabc1234") is
+     * that tag's version, so the next release is offered to it and the same one is not.
+     */
     static int compare(String a, String b) {
-        String[] x = a.split("[^0-9]+"), y = b.split("[^0-9]+");
+        String[] x = release(a).split("[^0-9]+"), y = release(b).split("[^0-9]+");
         for (int i = 0; i < Math.max(x.length, y.length); i++) {
             long p = i < x.length && !x[i].isEmpty() ? Long.parseLong(x[i]) : 0;
             long q = i < y.length && !y[i].isEmpty() ? Long.parseLong(y[i]) : 0;
             if (p != q) return p < q ? -1 : 1;
         }
         return 0;
+    }
+
+    private static String release(String version) {
+        int dash = version.indexOf('-');
+        return dash < 0 ? version : version.substring(0, dash);
     }
 }
