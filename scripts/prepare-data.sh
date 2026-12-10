@@ -8,10 +8,13 @@
 # code), run here on the device as the owner of the root. It keeps what a boot has made
 # since, and runs before every boot from a computer (run.sh, boot.sh, demo.sh).
 # IDROID_LOCKSCREEN=1 leaves the phone's lock screen.
+# With IDROID_TARGET=local it is this machine's fwprep (build/host), on this machine's root.
 set -e
 cd "$(dirname "$0")/.."
 . scripts/device.sh
-scripts/build-fwprep.sh android
+FW=android
+[ "${IDROID_TARGET:-shell}" = local ] && FW=host
+scripts/build-fwprep.sh $FW
 dsh "mkdir -p $DEV"
-dput build/android/fwprep $DEV/fwprep
+dput build/$FW/fwprep $DEV/fwprep
 dsh "$DEV/fwprep data -root $D/root -ikernel $IK ${IDROID_LOCKSCREEN:+-lockscreen}"

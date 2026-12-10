@@ -76,7 +76,8 @@ emulation:
 Target selection: `ANDROID_SERIAL` selects the device (default `emulator-5554`).
 `IDROID_TARGET` selects where iOS lives (`shell` = `/data/local/tmp/idroid`, default;
 `app` = app data dir via `run-as dev.idroid.panel` — runs tests in `files/dev/` beside a
-running app without killing it or rebuilding the APK).
+running app without killing it or rebuilding the APK; `local` = no device, this arm64 Linux
+machine with the firmware in `work/local/root`, for `run.sh`/`test-guest.sh`/`test-host.sh`).
 
 ```sh
 # Build
@@ -91,6 +92,7 @@ scripts/build-guest.sh              # tests/guest -> build/guest (needs iOS SDK)
 # Test & debug
 scripts/test-guest.sh [test...]     # self-checking guest + host tests
 IDROID_TARGET=app scripts/test-guest.sh
+IDROID_TARGET=local scripts/test-guest.sh   # on arm64 Linux, no device or adb
 scripts/run.sh --log missing /usr/local/bin/foundation
 scripts/boot.sh [ikernel args]      # boot full iOS as shell user (scripts/boot.sh stop)
 scripts/demo.sh                     # install APK & open app (scripts/demo.sh stop)
