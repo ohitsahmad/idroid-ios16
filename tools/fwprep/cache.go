@@ -29,7 +29,8 @@ import (
 //   - rewrites `mrs xN, tpidrro_el0` to `mov xN, x18` in executable mappings (Linux keeps
 //     TPIDRRO_EL0 at zero; ikernel keeps the guest's thread pointer in x18, which Apple's
 //     ABI leaves to the platform);
-//   - rewrites the address-authentication instructions to their plain forms (rewritePauth);
+//   - rewrites the address-authentication instructions to their plain forms, and LDAPR to
+//     LDAR for a host without RCpc (rewriteCode);
 //   - and makes the code patches below.
 //
 // The rebases are not idempotent: a file is prepared once, from the firmware's own.
@@ -150,6 +151,9 @@ func rewriteTpidrro(b []byte, m mapping) int {
 // step of its loader lists (AuthenticatedValue). PACGA (a keyed hash: there is no plain
 // form), XPACI, LDRAA whose offset no LDR takes and FJCVTZS are left; so is code outside
 // the cache (dyld itself, the programs).
+// LDAPR (RCpc, Armv8.3) becomes LDAR, whose ordering is stronger, only for a host without
+// RCpc (Options.Ldar): on one that has it LDAR would be the slower. The cache has some
+// 166,000 of them.
 // Only instruction sections are looked at: the cache's executable mappings also hold
 // strings and constants, which a pattern of 19 fixed bits would match now and then.
 const (
@@ -177,7 +181,18 @@ const (
 	ldrUnsignedOff = 0xF9400000 // LDR Xt, [Xn, #imm12*8]
 	ldurUnscaled   = 0xF8400000 // LDUR Xt, [Xn, #imm9]
 	ldrPreIndex    = 0xF8400C00 // LDR Xt, [Xn, #imm9]!
+	ldaprMask      = 0x3FFFFC00
+	ldapr          = 0x38BFC000 // LDAPR{B,H} Wt/Xt, [Xn] (size in bits 31:30)
+	ldar           = 0x08DFFC00 // LDAR{B,H} Wt/Xt, [Xn]
 )
+
+// plainLdapr is LDAPR's LDAR, or 0 where w is no LDAPR.
+func plainLdapr(w uint32) uint32 {
+	if w&ldaprMask != ldapr {
+		return 0
+	}
+	return ldar | w&0xC00003FF
+}
 
 // plainPauth is w's plain form, or 0 where w is none of the rewritten ones.
 func plainPauth(w uint32) uint32 {
@@ -211,11 +226,11 @@ func plainPauth(w uint32) uint32 {
 
 // Images whose code checks itself: corecrypto's FIPS self-test at start-up hashes its own
 // __TEXT and fails on any change to it (launchd then stops the boot).
-var pauthKeep = map[string]bool{"/usr/lib/system/libcorecrypto.dylib": true}
+var codeKeep = map[string]bool{"/usr/lib/system/libcorecrypto.dylib": true}
 
-// rewritePauth rewrites the instruction sections of the images whose Mach-O header lies in
+// rewriteCode rewrites the instruction sections of the images whose Mach-O header lies in
 // the executable mapping m (an image's __TEXT, header first, is in one mapping).
-func rewritePauth(b []byte, m mapping) int {
+func rewriteCode(b []byte, m mapping, o Options) int {
 	n := 0
 	end := m.foff + m.size
 	for h := m.foff; h+32 <= end; h += 0x1000 {
@@ -236,7 +251,7 @@ func rewritePauth(b []byte, m mapping) int {
 			cmds = append(cmds, [3]uint64{lc, uint64(cmd), size})
 			lc += size
 		}
-		if pauthKeep[installName(b, cmds)] {
+		if codeKeep[installName(b, cmds)] {
 			continue
 		}
 		for _, c := range cmds {
@@ -252,8 +267,13 @@ func rewritePauth(b []byte, m mapping) int {
 				}
 				from := m.foff + addr - m.addr
 				for off := from; off+4 <= from+ssize; off += 4 {
-					if w := plainPauth(le.Uint32(b[off:])); w != 0 {
-						le.PutUint32(b[off:], w)
+					w := le.Uint32(b[off:])
+					p := plainPauth(w)
+					if p == 0 && o.Ldar {
+						p = plainLdapr(w)
+					}
+					if p != 0 {
+						le.PutUint32(b[off:], p)
 						n++
 					}
 				}
@@ -312,9 +332,40 @@ func applyCodePatches(b []byte) (int, error) {
 	return done, nil
 }
 
+// Options are the host-dependent parts of the preparation.
+type Options struct {
+	Ldar bool // LDAPR to LDAR: for a host without RCpc
+}
+
+// HostOptions are the options for the machine fwprep runs on (the phone, when the app
+// installs the firmware). Elsewhere (a Mac preparing a cache for a device) they are the
+// defaults, which suit a host with every feature.
+func HostOptions() Options {
+	return Options{Ldar: runtime.GOOS == "linux" && runtime.GOARCH == "arm64" && !hostHWCap(hwcapLRCPC)}
+}
+
+const (
+	atHWCap    = 16
+	hwcapLRCPC = 1 << 15
+)
+
+// hostHWCap reports whether AT_HWCAP has bit; true where the auxiliary vector cannot be read.
+func hostHWCap(bit uint64) bool {
+	aux, err := os.ReadFile("/proc/self/auxv")
+	if err != nil {
+		return true
+	}
+	for i := 0; i+16 <= len(aux); i += 16 {
+		if le.Uint64(aux[i:]) == atHWCap {
+			return le.Uint64(aux[i+8:])&bit != 0
+		}
+	}
+	return true
+}
+
 // prepareCache prepares the cache files in dir in place and deletes what the device has no
 // use for (the symbols, the atlas).
-func prepareCache(dir string, progress func(done, total int)) error {
+func prepareCache(dir string, o Options, progress func(done, total int)) error {
 	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
 	if err != nil {
 		return err
@@ -342,7 +393,7 @@ func prepareCache(dir string, progress func(done, total int)) error {
 		go func() {
 			defer wg.Done()
 			for p := range next {
-				err := prepareCacheFile(p)
+				err := prepareCacheFile(p, o)
 				mu.Lock()
 				if err != nil && failure == nil {
 					failure = fmt.Errorf("%s: %w", filepath.Base(p), err)
@@ -363,7 +414,7 @@ func prepareCache(dir string, progress func(done, total int)) error {
 	return failure
 }
 
-func prepareCacheFile(path string) error {
+func prepareCacheFile(path string, o Options) error {
 	return mapFile(path, func(b []byte) error {
 		if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
 			return nil
@@ -379,7 +430,7 @@ func prepareCacheFile(path string) error {
 		for _, m := range plainMappings(b) {
 			if m.initp&4 != 0 {
 				rewriteTpidrro(b, m)
-				rewritePauth(b, m)
+				rewriteCode(b, m, o)
 			}
 		}
 		_, err := applyCodePatches(b)
@@ -466,6 +517,8 @@ func cacheCmd(args []string) error {
 	fl := flag.NewFlagSet("cache", flag.ExitOnError)
 	from := fl.String("from", "", "the firmware's cache directory, copied into DIR first (DIR is otherwise prepared in place)")
 	patchOnly := fl.Bool("patch-only", false, "only the code patches, in a prepared DIR")
+	o := HostOptions()
+	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
 	fl.Parse(args)
 	if fl.NArg() != 1 || (*from != "" && *patchOnly) {
 		usage()
@@ -479,5 +532,5 @@ func cacheCmd(args []string) error {
 			return err
 		}
 	}
-	return prepareCache(dir, func(done, total int) { fmt.Printf("progress %d %d\n", done, total) })
+	return prepareCache(dir, o, func(done, total int) { fmt.Printf("progress %d %d\n", done, total) })
 }

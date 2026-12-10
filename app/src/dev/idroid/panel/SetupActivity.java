@@ -186,11 +186,12 @@ public final class SetupActivity extends Activity {
             item(R.string.device_cpu, getString(R.string.device_cpu_ok), GREEN);
         }
 
-        boolean kernel = Setup.kernelOk();
+        boolean kernel = Setup.kernelOk(cpu.pauth);
         ok &= kernel;
         String release = Setup.kernelRelease();
         String shortRelease = release.split("-")[0];
-        item(R.string.device_kernel, getString(kernel ? R.string.device_kernel_ok : R.string.device_kernel_bad, shortRelease),
+        item(R.string.device_kernel, kernel ? getString(R.string.device_kernel_ok, shortRelease)
+                : getString(R.string.device_kernel_bad, shortRelease, "5." + Setup.kernelMinor(cpu.pauth)),
                 kernel ? GREEN : RED);
 
         long mem = Setup.totalMemory(this);

@@ -9,6 +9,7 @@
 #include <time.h>
 #include <cstdlib>
 #include <signal.h>
+#include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
@@ -309,8 +310,11 @@ ThreadHost* thread_prepare() {
   dump_signal_mask(SIG_UNBLOCK);
   // Apple's code signs pointers; with the address keys off every PAC* leaves the
   // pointer as it is and every AUT* passes, as the preprocessed cache expects.
-  if (prctl(60 /* PR_PAC_SET_ENABLED_KEYS */, 0xf, 0, 0, 0) != 0)
-    ILOG(kLoad, "PR_PAC_SET_ENABLED_KEYS failed (no PAuth or kernel < 5.13)");
+  // A processor without PAuth has no keys (its PAC instructions trap: isa_compat.cpp); one
+  // with them cannot run the cache with its keys on, which needs Linux 5.13 to turn off.
+  if (prctl(60 /* PR_PAC_SET_ENABLED_KEYS */, 0xf, 0, 0, 0) != 0 && (getauxval(AT_HWCAP) & HWCAP_PACA))
+    fatal("the processor has pointer authentication, and its keys cannot be turned off "
+          "(PR_PAC_SET_ENABLED_KEYS needs Linux 5.13 or later)");
   return th;
 }
 

@@ -20,12 +20,12 @@
     <string name="device_body">iOS runs directly on this device\'s processor. It needs:</string>
     <string name="device_cpu">Processor</string>
     <string name="device_cpu_ok">64-bit ARM with the instructions iOS uses</string>
-    <string name="device_cpu_emulated">Software support for %1$s. iOS can take much longer to start.</string>
+    <string name="device_cpu_emulated">Without %1$s: done in software. iOS may start more slowly.</string>
     <string name="device_cpu_bad">Missing: %1$s. iOS cannot run on this processor.</string>
     <string name="device_cpu_not64">Not a 64-bit ARM processor. iOS cannot run on it.</string>
     <string name="device_kernel">Linux kernel</string>
     <string name="device_kernel_ok">%1$s</string>
-    <string name="device_kernel_bad">%1$s: 5.13 or later is needed. A system update may bring one.</string>
+    <string name="device_kernel_bad">%1$s: %2$s or later is needed. A system update may bring one.</string>
     <string name="device_memory">Memory</string>
     <string name="device_memory_ok">%1$s</string>
     <string name="device_memory_low">%1$s: 8 GB is recommended. iOS may be slow, or Android may stop it.</string>

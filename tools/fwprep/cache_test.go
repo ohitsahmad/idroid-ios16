@@ -97,21 +97,56 @@ func words(b []byte, offs ...uint64) []uint32 {
 
 func TestRewritePauthSections(t *testing.T) {
 	b, m := pauthImage("/usr/lib/libobjc.A.dylib")
-	if n := rewritePauth(b, m); n != 2 {
+	if n := rewriteCode(b, m, Options{}); n != 2 {
 		t.Fatalf("rewrote %d, want 2", n)
 	}
 	got := words(b, m.foff+0x1000, m.foff+0x1004, m.foff+0x2000)
 	if want := []uint32{insnRet, insnNop, 0xDAC101A9}; !slices.Equal(got, want) {
 		t.Errorf("got %#08x, want %#08x", got, want)
 	}
-	if n := rewritePauth(b, m); n != 0 {
+	if n := rewriteCode(b, m, Options{}); n != 0 {
 		t.Errorf("second pass rewrote %d", n)
+	}
+}
+
+func TestPlainLdapr(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		in, want uint32
+	}{
+		{"ldapr x0, [x1]", 0xF8BFC020, 0xC8DFFC20},
+		{"ldapr w5, [x6]", 0xB8BFC0C5, 0x88DFFCC5},
+		{"ldaprb w2, [x3]", 0x38BFC062, 0x08DFFC62},
+		{"ldaprh w4, [sp]", 0x78BFC3E4, 0x48DFFFE4},
+		{"ldapr xzr, [x7]", 0xF8BFC0FF, 0xC8DFFCFF},
+		{"ldar x0, [x1]: left", 0xC8DFFC20, 0},
+		{"retab: not this one's", 0xD65F0FFF, 0},
+	} {
+		if got := plainLdapr(c.in); got != c.want {
+			t.Errorf("%s: %#08x -> %#08x, want %#08x", c.name, c.in, got, c.want)
+		}
+	}
+}
+
+// LDAPR becomes LDAR only with Options.Ldar.
+func TestRewriteCodeLdar(t *testing.T) {
+	for _, o := range []Options{{}, {Ldar: true}} {
+		b, m := pauthImage("/usr/lib/libobjc.A.dylib")
+		binary.LittleEndian.PutUint32(b[m.foff+0x1004:], 0xF8BFC020) // ldapr x0, [x1]
+		rewriteCode(b, m, o)
+		want := uint32(0xF8BFC020)
+		if o.Ldar {
+			want = 0xC8DFFC20
+		}
+		if got := words(b, m.foff+0x1004)[0]; got != want {
+			t.Errorf("%+v: %#08x, want %#08x", o, got, want)
+		}
 	}
 }
 
 func TestRewritePauthKeepsCorecrypto(t *testing.T) {
 	b, m := pauthImage("/usr/lib/system/libcorecrypto.dylib")
-	if n := rewritePauth(b, m); n != 0 {
+	if n := rewriteCode(b, m, Options{Ldar: true}); n != 0 {
 		t.Errorf("rewrote %d in corecrypto, whose FIPS self-test hashes its code", n)
 	}
 }

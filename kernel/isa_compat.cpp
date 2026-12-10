@@ -20,7 +20,7 @@
 namespace idroid::isa_compat {
 namespace {
 
-bool g_jscvt, g_address_pac, g_generic_pac;
+bool g_jscvt, g_address_pac, g_generic_pac, g_rcpc;
 std::array<uint64_t, 2> g_generic_key;
 
 fpsimd_context* fp_context(mcontext_t& m) {
@@ -166,6 +166,36 @@ bool address_pac(mcontext_t& m, uint32_t insn) {
   return true;
 }
 
+// LDAPR{B,H}: a load-acquire, done as LDAR's stronger one. The shared cache's are LDAR
+// already where fwprep ran on a host without RCpc (tools/fwprep/cache.go); this is for the
+// rest (corecrypto, dyld, the programs).
+bool ldapr(mcontext_t& m, uint32_t insn) {
+  const unsigned size = 1u << (insn >> 30);
+  const unsigned rn = (insn >> 5) & 31;
+  const unsigned rt = insn & 31;
+  const uint64_t addr = rn == 31 ? m.sp : m.regs[rn];
+  // What the hardware would fault on faults here too: unaligned, or not readable (looked at
+  // without touching it, so as not to fault in the signal handler).
+  if ((addr & (size - 1)) || !vm::range_in_guest(addr, size)) return false;
+  uint64_t probe;
+  iovec local{&probe, size};
+  iovec remote{reinterpret_cast<void*>(addr), size};
+  const int saved_errno = errno;
+  const auto bytes = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+  errno = saved_errno;
+  if (bytes != static_cast<ssize_t>(size)) return false;
+  uint64_t value;
+  switch (size) {
+    case 1: value = __atomic_load_n(reinterpret_cast<uint8_t*>(addr), __ATOMIC_ACQUIRE); break;
+    case 2: value = __atomic_load_n(reinterpret_cast<uint16_t*>(addr), __ATOMIC_ACQUIRE); break;
+    case 4: value = __atomic_load_n(reinterpret_cast<uint32_t*>(addr), __ATOMIC_ACQUIRE); break;
+    default: value = __atomic_load_n(reinterpret_cast<uint64_t*>(addr), __ATOMIC_ACQUIRE); break;
+  }
+  if (rt != 31) m.regs[rt] = value;
+  m.pc += 4;
+  return true;
+}
+
 }  // namespace
 
 void init() {
@@ -173,15 +203,16 @@ void init() {
   g_jscvt = !(hwcap & HWCAP_JSCVT);
   g_address_pac = !(hwcap & HWCAP_PACA);
   g_generic_pac = !(hwcap & HWCAP_PACG);
+  g_rcpc = !(hwcap & HWCAP_LRCPC);
   if (g_generic_pac && getrandom(g_generic_key.data(), sizeof g_generic_key, 0) != sizeof g_generic_key)
     fatal("cannot initialize software PACGA key");
-  if (g_jscvt || g_address_pac || g_generic_pac)
-    ILOG(kLoad, "software ARM64 instructions:%s%s%s", g_jscvt ? " JSCVT" : "",
-         g_address_pac ? " address PAuth" : "", g_generic_pac ? " PACGA" : "");
+  if (g_jscvt || g_address_pac || g_generic_pac || g_rcpc)
+    ILOG(kLoad, "software ARM64 instructions:%s%s%s%s", g_jscvt ? " JSCVT" : "",
+         g_address_pac ? " address PAuth" : "", g_generic_pac ? " PACGA" : "", g_rcpc ? " RCpc" : "");
 }
 
 bool emulate(ucontext_t* uc) {
-  if (!g_jscvt && !g_address_pac && !g_generic_pac) return false;
+  if (!g_jscvt && !g_address_pac && !g_generic_pac && !g_rcpc) return false;
   auto& m = uc->uc_mcontext;
   uint32_t insn;
   memcpy(&insn, reinterpret_cast<void*>(m.pc), sizeof insn);
@@ -195,6 +226,8 @@ bool emulate(ucontext_t* uc) {
     m.pc += 4;
     return true;
   }
+  if (g_rcpc && (insn & 0x3ffffc00u) == 0x38bfc000u)
+    return ldapr(m, insn);
   return g_address_pac && address_pac(m, insn);
 }
 

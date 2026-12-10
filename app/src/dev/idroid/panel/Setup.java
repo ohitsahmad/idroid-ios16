@@ -36,8 +36,10 @@ final class Setup {
     static final long STORAGE_NEEDED = 50_000_000_000L;
     /** Less memory than an 8 GB device reports (part of it is the kernel's and the GPU's). */
     static final long MEMORY_RECOMMENDED = 7L << 30;
-    private static final String[] CPU_REQUIRED = {"atomics", "lrcpc"};
-    private static final String[] CPU_EMULATED = {"jscvt", "paca", "pacg"};
+    /** The processor's features ikernel needs (README): LSE atomics. */
+    private static final String[] CPU_REQUIRED = {"atomics"};
+    /** Those it can do without: rewritten in the shared cache, the rest done in software. */
+    private static final String[] CPU_EMULATED = {"lrcpc", "jscvt", "paca", "pacg"};
 
     private Setup() { }
 
@@ -71,19 +73,24 @@ final class Setup {
     // ---- the device ----
 
     static final class CpuCheck {
+        /** null where every required feature is there; else the missing ones, or "" for a processor not 64-bit ARM. */
         final String missingRequired;
+        /** The features done without, or null. */
         final String emulated;
+        /** Pointer authentication (assumed where the features cannot be read): its keys need Linux 5.13. */
+        final boolean pauth;
 
-        CpuCheck(String missingRequired, String emulated) {
+        CpuCheck(String missingRequired, String emulated, boolean pauth) {
             this.missingRequired = missingRequired;
             this.emulated = emulated;
+            this.pauth = pauth;
         }
     }
 
     static CpuCheck checkCpu() {
         boolean arm64 = false;
         for (String abi : Build.SUPPORTED_64_BIT_ABIS) arm64 |= abi.equals("arm64-v8a");
-        if (!arm64) return new CpuCheck("", null);
+        if (!arm64) return new CpuCheck("", null, true);
         List<String> have = new ArrayList<>();
         try (BufferedReader r = new BufferedReader(new FileReader("/proc/cpuinfo"))) {
             for (String line; (line = r.readLine()) != null; ) {
@@ -92,10 +99,11 @@ final class Setup {
                 break;
             }
         } catch (IOException e) {
-            return new CpuCheck(null, null);
+            return new CpuCheck(null, null, true);  // not to be told: do not stand in the way
         }
-        if (have.isEmpty()) return new CpuCheck(null, null);
-        return new CpuCheck(missingFeatures(have, CPU_REQUIRED), missingFeatures(have, CPU_EMULATED));
+        if (have.isEmpty()) return new CpuCheck(null, null, true);
+        return new CpuCheck(missingFeatures(have, CPU_REQUIRED), missingFeatures(have, CPU_EMULATED),
+                have.contains("paca"));
     }
 
     private static String missingFeatures(List<String> have, String[] features) {
@@ -109,12 +117,20 @@ final class Setup {
         return Os.uname().release;
     }
 
-    /** Linux 5.13 or later. */
-    static boolean kernelOk() {
+    /**
+     * The Linux release ikernel needs, as 5.x: 5.13 where the processor has pointer
+     * authentication (PR_PAC_SET_ENABLED_KEYS turns its keys off), 5.10 otherwise: what else
+     * ikernel uses is older (pidfd_getfd, 5.6, with a fallback). Not tried below 6.1.
+     */
+    static int kernelMinor(boolean pauth) {
+        return pauth ? 13 : 10;
+    }
+
+    static boolean kernelOk(boolean pauth) {
         String[] v = kernelRelease().split("[.-]");
         try {
             int major = Integer.parseInt(v[0]), minor = Integer.parseInt(v[1]);
-            return major > 5 || (major == 5 && minor >= 13);
+            return major > 5 || (major == 5 && minor >= kernelMinor(pauth));
         } catch (RuntimeException e) {
             return true;
         }
