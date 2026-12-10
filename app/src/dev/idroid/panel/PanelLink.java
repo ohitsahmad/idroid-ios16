@@ -24,7 +24,7 @@ final class PanelLink {
     private static final int TIME = 0x4D544449;   // 'IDTM'
     private static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
 
-    static final int DOWN = 0, MOVE = 1, UP = 2;
+    static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3;
     /** HID consumer page usages of the phone's buttons. */
     static final int USAGE_POWER = 0x30, USAGE_VOLUME_UP = 0xE9, USAGE_VOLUME_DOWN = 0xEA;
 

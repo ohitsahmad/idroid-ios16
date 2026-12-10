@@ -540,7 +540,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 for (int i = 0; i < e.getPointerCount(); ++i) {
                     int f = fingerOf(e.getPointerId(i), false);
                     if (f >= 0) {
-                        send(timeOf(e), f, PanelLink.UP, e.getX(i), e.getY(i));
+                        send(timeOf(e), f, PanelLink.CANCEL, e.getX(i), e.getY(i));
                         pointerOfFinger[f] = -1;
                     }
                 }
