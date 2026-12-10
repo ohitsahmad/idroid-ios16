@@ -98,8 +98,8 @@ jobs:
       - name: GPU library, Metal bundle, host
         env:
           BUNDLE: ${{ steps.bundle.outputs.cache-hit != 'true' && 'bundle' || '' }}
-          # cargo says why it builds a crate again (one line each).
-          CARGO_LOG: cargo::core::compiler::fingerprint=info
+          # cargo says why it builds a crate again ("Dirty").
+          CARGO_TERM_VERBOSE: true
         run: JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh lib $BUNDLE host
 
       - name: Signing key
