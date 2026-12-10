@@ -73,7 +73,13 @@ class Reply {
     header(true);
     uint32_t one = 1;
     put(&one, 4);
-    uint64_t addr = reinterpret_cast<uint64_t>(names);
+    // kernel_send copies the OOL payload after serve returns. Keep it in the
+    // caller's reply buffer, beyond the wire message and its trailer.
+    const uint32_t bytes = count * sizeof(uint32_t);
+    if (cap_ < 64 || bytes > cap_ - 64) return 0;
+    uint8_t* payload = out_ + cap_ - bytes;
+    memcpy(payload, names, bytes);
+    uint64_t addr = reinterpret_cast<uint64_t>(payload);
     uint8_t d[16] = {};
     memcpy(d, &addr, 8);
     d[8] = 0;            // deallocate
