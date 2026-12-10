@@ -225,8 +225,6 @@ uint32_t task_info(int task, int32_t flavor, int32_t* out, uint32_t cap) {
       memcpy(out, v, 32);
       return 8;
     }
-    case 17:  // TASK_DYLD_INFO: all_image_info_addr, size, format (none registered)
-      return cap < 5 ? cap : 5;
     case 20: {  // MACH_TASK_BASIC_INFO
       uint64_t v[5] = {memsize(), 64ull << 20, 64ull << 20, 0, 0};
       memcpy(out, v, 40);
@@ -329,6 +327,12 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     case gen::MIG_task_info_from_user: {
       int32_t flavor = arg<int32_t>(rq, 0);
       uint32_t cnt = arg<uint32_t>(rq, 4);
+      // No image-info address is registered. A successful reply would require a
+      // usable address: dyld 1042 dereferences it while switching to cached dyld.
+      if (flavor == 17 /* TASK_DYLD_INFO */) {
+        n = r.simple(KERN_NOT_SUPPORTED);
+        return 0;
+      }
       if (cnt > 128) cnt = 128;
       uint32_t got = task_info(static_cast<int>(rq.kobj_data), flavor, buf, cnt);
       if (!got) {  // the task is gone
