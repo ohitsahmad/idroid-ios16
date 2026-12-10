@@ -3,7 +3,7 @@
 # The guest pieces, built for iOS 16: the version this fork runs.
 #
 # Not with the iOS 16 SDK: no image GitHub hosts has it any more (the available macOS images
-# carry Xcode 27's, 26's and 15's, and Apple ships an SDK only inside Xcode), so the build uses
+# carry recent Xcodes, and Apple ships an SDK only inside Xcode), so the build uses
 # the image's own SDK and sets the deployment target to 16.0, which is what the binaries have
 # to declare to run there. The check is that each one's LC_BUILD_VERSION says minos 16.0, and
 # the compiler's availability warnings say if a piece reaches past 16.0.
@@ -21,10 +21,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: macos-15
     timeout-minutes: 30
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
 
