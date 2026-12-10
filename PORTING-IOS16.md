@@ -57,20 +57,34 @@ block table says those sectors belong to a stored run, not an empty one.
 ## Found, not yet done
 
 - **The shared cache is split, and has no slide info.** `System/Library/Caches/com.apple.dyld/`
-  holds `dyld_shared_cache_arm64e` (376 KB: a header, one mapping, and the subcache table) plus
-  19 subcache files `.01` to `.19`, 3.3 GB together. Every one of them, main file and subcache
+  holds `dyld_shared_cache_arm64e` (393,216 bytes: a header, one mapping, and the subcache
+  table) plus 44 numbered subcaches `.01` to `.44`, three named ones (`.27.dylddata`,
+  `.28.dyldlinkedit`, `.44.dyldlinkedit`) and `.symbols`, 3.3 GB together. Every one of them, main file and subcache
   alike, puts its mapping table at file offset 0x200 (offset 512, count 1) and maps the whole
   file at offset 0. The subcache table is at 175,024 in the main file, 56 bytes an entry:
   uuid[16], cache VM offset[8], suffix[4] (".01"), 28 bytes reserved. The main file covers
   0x180000000 + 0x5c000, and the subcaches follow it in address order (`.01` at 0x18005c000,
   `.07` at 0x19385c000, `.19` at 0x1bbc60000).
-- **The rebases are chained fixups, not slide info.** The main file's mapping-with-slide record
-  has slide offset and size zero, and no v5 table appears in a subcache's first megabyte. Every
-  image instead carries LC_DYLD_CHAINED_FIXUPS (0x80000033) pointing at its own
-  `dyld_chained_starts_in_image` (the first image of `.01` keeps an 8,368-byte blob at file
-  offset 0x7c472c8). So `cache.go`'s `applySlideV5` has nothing to apply here: the port needs a
-  chained-fixup walker that turns each ARM64e chain link into a plain pointer, as dyld does at
-  fixup time, and it replaces the slide-info pass rather than adding to it.
+- **The rebases are chained fixups, and their start table is not in the image.** The mapping-
+  with-slide record has slide offset and size zero in every file, so there is no slide table to
+  apply. The chain words are already in the data: a `__AUTH` slot such as 0x800d6ae15e707ca0 is
+  an ARM64e auth rebase whose target is cache-base relative (0x5e707ca0 + 0x180000000), and a
+  `__DATA_DIRTY` slot such as 0x80001e5493200 is a plain rebase holding an absolute cache
+  address. What no cache image has is LC_DYLD_CHAINED_FIXUPS (0x80000034): I checked the first
+  60 images and found zero, and the command the first image does carry, 0x80000033, is
+  LC_DYLD_EXPORTS_TRIE, not a fixups pointer. An image's fixups command offset is therefore not
+  a file offset into anything (the 0x7c472c8 figure from the first image is an exports-trie
+  dataoff, which is why no `dyld_chained_fixups_header` exists at it in any of the 46 files).
+  Where the starts really live is dyld4's prebuilt loader set: header field at 0x148
+  (`dylibsPBLSetAddr`) reads 0x224f79de0, and the record there has magic `d4ps`, then a version
+  hash, `loadersArrayOffset` 0xca8e8, `loadersArrayCount` 2,725 (exactly the image count) and
+  80-byte `PrebuiltLoader` records. Each record carries the per-image fixup blob dyld walks
+  (`dyld_chained_starts_in_image`, with the bind table and the ARM64e pointer format). So the
+  work item is a `PrebuiltLoaderSet` reader in `tools/fwprep`: resolve 0x148 through the region
+  table, walk the 2,725 records, pull each fixup blob, and decode the chains (formats 1, 9, 10
+  and 12 for arm64e) into plain pointers. It replaces `applySlideV5` rather than adding to it.
+  A first pass at this exists in git history only as the deleted `chained.go`: it assumed the
+  per-image LC and is not usable.
 - **Mach numbering moved.** Diffing XNU's `.defs` between iOS 16 (`xnu-8792.61.2`) and the
   version the kernel's tables are generated from (`xnu-12377.1.9`): the `task` subsystem
   moved 55 of 58 routine IDs, `mach_vm` 14 of 28; `thread_act`, `host_priv`, `semaphore`,
