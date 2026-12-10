@@ -72,6 +72,7 @@ jobs:
       - name: Prepare firmware locally without archiving it
         run: |
           chmod 755 build/android/ikernel build/guest/hello
+          ulimit -c 0
           scripts/build-fwprep.sh host
           mkdir -p "$IDROID_LOCAL_DIR"
           df -h "$IDROID_LOCAL_DIR"
