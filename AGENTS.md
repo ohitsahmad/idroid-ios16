@@ -22,18 +22,21 @@ emulation:
 
 ## Non-negotiable rules
 
-- **Nothing of Apple's ([CONTRIBUTING.md](CONTRIBUTING.md)).** Never commit firmware
-  binaries, libraries, shared cache, plists, images, device trees, anything
-  extracted/decrypted/disassembled from firmware, keys/certificates, protection bypasses, or
-  code copied from Apple's APSL open sources (XNU, dyld, libdispatch, CF, etc.). Read
-  Apple's open sources (e.g. under `work/src/`) only to understand behavior, then write
-  clean-room code. Interface names, syscall/MIG numbers, and struct layouts are allowed when
-  the file documents their origin (e.g. `kernel/gen/` from `tools/gen_*_names.py`).
+- **Nothing of Apple's & license compatibility ([CONTRIBUTING.md](CONTRIBUTING.md)).**
+  Never commit firmware binaries, libraries, shared cache, plists, images, device trees,
+  anything extracted/decrypted/disassembled from firmware, keys/certificates, protection
+  bypasses, code under a GPL-3.0-incompatible license, or code copied from Apple's APSL
+  open sources (XNU, dyld, libdispatch, CF, etc.). Read Apple's open sources (e.g. under
+  `work/src/`) only to understand behavior, then write clean-room code. Interface names,
+  syscall/MIG numbers, and struct layouts are allowed when the file documents their origin
+  (e.g. `kernel/gen/` from `tools/gen_*_names.py`).
 - **License header on every new source file.** Put `SPDX-License-Identifier:` on line 1 (or
   line 2 after `#!`):
   - `GPL-3.0-or-later` everywhere by default.
   - `GPL-2.0-or-later OR LGPL-3.0-or-later` under `gpu/patches/` and `gpu/bundle/compat/`.
   - `MIT` under `tools/fwprep/aea/`.
+  - Code from another project (under a GPL-3.0-compatible license) keeps its copyright and
+    license notice, and the commit states where it came from.
 - **DCO sign-off.** Every commit must include a `Signed-off-by:` trailer (`git commit -s`).
 - **Match XNU and firmware behavior.** Judge changes by what the firmware actually does.
   Behavior that differs from XNU needs a clear reason. Vendor- or device-specific switches

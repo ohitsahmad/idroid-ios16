@@ -17,49 +17,25 @@ comments or reviews yourself. This is an advisory review, not a merge approval.
 - The checkout contains **base code**, not the PR implementation. Inspect changed
   files at the fixed head with `git show`, including their surrounding context.
 
-## Project context
+## Project context and review rules
 
-iDroid runs the user space of an unmodified iOS firmware on Android, natively on
-the device's arm64 CPU inside an ordinary app, without root: `ikernel` stands in
-for the XNU kernel and answers the guest's system calls, Mach traps and IPC.
+The checked-out base `AGENTS.md` supplies the project overview, repository map,
+non-negotiable rules, and documentation index. Start with the PR's changed files,
+and read only the relevant docs from the base checkout (`docs/`, `gpu/README.md`,
+`KNOWN-ISSUES.md`, `CONTRIBUTING.md`) as needed.
 
-- `kernel/`: `ikernel` (C/C++): BSD system calls, Mach IPC, kqueue, workqueues,
-  IOKit, the shared arena; `kernel/gen/` holds generated interface tables.
-- `app/`: the Android app (Java, JNI): boot, screen, touch, sound, first-run setup.
-- `gpu/`: hardware rendering: the Metal bundle inside iOS, the host process, and
-  patches to reims-vgpu and metal2vulkan (`gpu/patches/`).
-- `guest/`: iDroid's own code that runs inside iOS (audio driver, IPA installer).
-- `tools/fwprep/` (Go): prepares the firmware on the device (AEA, APFS, shared
-  cache, IOKit registry); `tools/`: generators and host-side helpers.
-- `fw/`, `scripts/`, `tests/`: firmware analysis, build/boot/measure scripts, tests.
-- `docs/`, `site/`: documentation and the website.
-
-Start with the task's files; read only the relevant parts of `README.md`,
-`CONTRIBUTING.md`, `KNOWN-ISSUES.md`, `gpu/README.md` and `docs/`. A change is
-judged by what the firmware actually does: behaviour that differs from XNU's needs
-a reason, and a vendor- or device-specific switch on a product path needs evidence
-that the general fix is not possible. Most of this code cannot be exercised in CI
-(it needs a device and the firmware), so weigh the author's stated testing: which
-device, which SoC/GPU, what was observed.
-
-`CONTRIBUTING.md` sets rules every PR must meet; verify them against the commits
-and the diff:
-
-- **Nothing of Apple's.** No part of a firmware (binaries, plists, images, the
-  device tree, anything extracted, decrypted or disassembled from one), no code
-  copied from Apple's open sources (XNU, dyld, libdispatch, CF: APSL), no keys or
-  certificates, nothing that gets around a protection, and no code under a license
-  GPL-3.0 cannot be combined with. Interface names, numbers and record layouts are
-  allowed when the file says where they come from. A violation is an approach
-  `needs_changes`.
-- **License line.** A new source file carries `SPDX-License-Identifier:` on its
-  first line (or the line after `#!`): `GPL-3.0-or-later`, except under
-  `gpu/patches/`, `gpu/bundle/compat/` and `tools/fwprep/aea/`, which keep their
-  upstream licenses. Code from another project keeps its notice and the commit
-  says where it came from. A missing line is a `Minor` code finding on line 1.
-- **Sign-off.** Every commit carries `Signed-off-by:`. If one does not, say which
-  in `approach.suggestions` (the PR cannot be merged without it; `git rebase
-  --signoff` fixes it); this alone does not change a stage's status.
+- Most changes cannot be exercised in CI (they require a device and firmware), so
+  weigh the author's stated testing: which device, which SoC/GPU, and what was
+  observed.
+- Verify the non-negotiable rules in base `AGENTS.md` and `CONTRIBUTING.md`
+  against the PR's commits and diff, and map violations as follows:
+  - **Nothing of Apple's / incompatible license:** approach `needs_changes`.
+  - **Missing `SPDX-License-Identifier:` line** on a new source file (or missing
+    upstream notice/attribution for third-party code): `Minor` code finding on
+    line 1.
+  - **Missing `Signed-off-by:`** on any commit: list the commit(s) in
+    `approach.suggestions` (the PR cannot be merged without it; `git rebase
+    --signoff` fixes it); this alone does not change a stage's status.
 
 ## Load context
 
