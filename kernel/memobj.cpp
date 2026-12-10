@@ -277,7 +277,8 @@ int new_backing(uint64_t len, int* index, bool immutable) {
   return fd;
 }
 
-// Copy readable spans in bulk. The caller decides which faults leave zero-filled pages.
+// Copy readable spans in bulk. The caller decides which faults leave zero-filled pages: the
+// rest of the page src + off is in (src need not be page-aligned) is then zeros in dst.
 template <typename Fault>
 int read_guest_bytes(void* dst, uint64_t src, uint64_t len, Fault fault) {
   const pid_t self = getpid();
@@ -292,7 +293,9 @@ int read_guest_bytes(void* dst, uint64_t src, uint64_t len, Fault fault) {
       continue;
     }
     if (int kr = fault(src + off, got < 0 ? errno : EFAULT); kr) return kr;
-    off += std::min(len - off, kHostPage - (off & (kHostPage - 1)));
+    const uint64_t skip = std::min(len - off, kHostPage - ((src + off) & (kHostPage - 1)));
+    memset(static_cast<uint8_t*>(dst) + off, 0, skip);
+    off += skip;
   }
   return 0;
 }
@@ -421,9 +424,9 @@ int mapping_access_failure(uint64_t addr, int prot) {
 // executable there).
 bool snapshot_prot(int prot) { return (prot & PROT_READ) && !(prot & PROT_EXEC); }
 
-// Large aligned copies: checks that every byte of the destination is mapped and writable
-// (as XNU does before it overwrites any of it), and picks how it takes the bytes. *prot is
-// the guest's protection of a kSnapshot destination.
+// Checks that every byte of the destination is mapped and writable (as XNU does before it
+// overwrites any of it), and picks how a large aligned copy takes the bytes. *prot is the
+// guest's protection of a kSnapshot destination.
 int classify_copy_target(uint64_t dst, uint64_t size, CopyTarget* target, int* prot) {
   LocalMap local;
   if (find_local_covering(dst, size, &local)) {
@@ -493,7 +496,7 @@ int write_fault_reason(uint64_t addr) {
 }
 
 // Writes [from, from + size) of ikernel's memory at the guest's dst, without faulting the
-// host: a page that cannot be written ends it with the reason. from may be dst itself.
+// host: a page that cannot be written ends it with the reason.
 int write_guest_bytes(uint64_t dst, const void* from, uint64_t size) {
   const pid_t self = getpid();
   uint64_t off = 0;
@@ -504,6 +507,7 @@ int write_guest_bytes(uint64_t dst, const void* from, uint64_t size) {
     ssize_t got = process_vm_readv(self, &target, 1, &source, 1, 0);
     if (got > 0) {
       off += static_cast<uint64_t>(got);
+      retries = 0;
       continue;
     }
     if (got < 0 && errno == ENOMEM) return kKernResourceShortage;
@@ -515,10 +519,24 @@ int write_guest_bytes(uint64_t dst, const void* from, uint64_t size) {
   return 0;
 }
 
+// Whether a store to every page of [addr, addr + len) would succeed now, asked of the host
+// without storing anything: it faults the pages in for writing (Linux 5.14), which changes
+// no byte and needs no read access. False where the host cannot say (an older kernel), or a
+// page cannot be written: the mappings then tell which, and why.
+bool writable_now(uint64_t addr, uint64_t len) {
+  constexpr int kMadvPopulateWrite = 23;
+  const uint64_t lo = addr & ~(kHostPage - 1);
+  const uint64_t hi = (addr + len + kHostPage - 1) & ~(kHostPage - 1);
+  const int saved_errno = errno;
+  const bool ok = madvise(reinterpret_cast<void*>(lo), hi - lo, kMadvPopulateWrite) == 0;
+  errno = saved_errno;
+  return ok;
+}
+
 // Copies through a staging buffer: the whole source is read before any destination byte is
 // written, since it may overlap or alias the destination, or fault. A destination the caller
-// has not checked is first written with its own bytes, so that a copy that cannot finish
-// leaves it as it was.
+// has not checked is checked here once the source is known to be good, unless it lies in one
+// host page: a write there is whole or not at all. So a copy that cannot finish writes nothing.
 int copy_bytes(uint64_t src, uint64_t size, uint64_t dst, bool dst_checked) {
   // A small copy stages on the stack: a mapping made and unmade per call costs more than it.
   constexpr uint64_t kStackStage = 16 << 10;
@@ -529,20 +547,13 @@ int copy_bytes(uint64_t src, uint64_t size, uint64_t dst, bool dst_checked) {
     if (m == MAP_FAILED) return kKernResourceShortage;
     bytes = static_cast<uint8_t*>(m);
   }
-  int kr = -1;
-  if (!dst_checked) {
-    // Usually nothing faults: the source's read and the destination's check in one call.
-    prepare_write(dst, size);
-    struct iovec local[2] = {{bytes, size}, {reinterpret_cast<void*>(dst), size}};
-    struct iovec remote[2] = {{reinterpret_cast<void*>(src), size}, {reinterpret_cast<void*>(dst), size}};
-    if (process_vm_readv(getpid(), local, 2, remote, 2, 0) == static_cast<ssize_t>(2 * size)) kr = 0;
-  }
-  if (kr) {  // Each step on its own, to tell which side faulted and why.
-    kr = stage_source(bytes, src, size);
-    if (!kr) {
-      prepare_write(dst, size);
-      if (!dst_checked) kr = write_guest_bytes(dst, reinterpret_cast<const void*>(dst), size);
-    }
+  int kr = stage_source(bytes, src, size);
+  const bool one_page = !((dst ^ (dst + size - 1)) & ~(kHostPage - 1));
+  if (!kr) prepare_write(dst, size);
+  if (!kr && !dst_checked && !one_page && !writable_now(dst, size)) {
+    CopyTarget target;
+    int prot;
+    kr = classify_copy_target(dst, size, &target, &prot);
   }
   if (!kr) kr = write_guest_bytes(dst, bytes, size);
   if (bytes != on_stack) munmap(bytes, size);
@@ -733,9 +744,9 @@ int logical_prot(uint64_t addr, int host_prot) {
 
 int vm_copy(uint64_t src, uint64_t size, uint64_t dst) {
   if (!size) return 0;
-  if (!vm::range_in_guest(src, size) || !vm::range_in_guest(dst, size)) return 1;
+  if (!vm::range_in_guest(src, size) || !vm::range_in_guest(dst, size)) return kKernInvalidAddress;
 
-  // Small, unaligned, or overlapping copies take the bytes, the destination checked as they go.
+  // Small, unaligned, or overlapping copies take the bytes.
   if (size < kCowMinSize || ((src | dst | size) & (vm::kPage - 1)) ||
       (src < dst + size && dst < src + size))
     return copy_bytes(src, size, dst, /*dst_checked=*/false);
