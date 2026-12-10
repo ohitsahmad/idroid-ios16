@@ -16,6 +16,9 @@ enum class Kobj : uint8_t { kNone, kTask, kHost, kHostPriv, kThread, kClock, kSe
 // Identifies a port name as a kernel object of this process (0: not one).
 Kobj kobject(uint32_t name);
 
+// The name of a MIG routine id ("?" where the table has none).
+const char* name_of_routine(uint32_t id);
+
 struct Request {
   uint32_t bits, size, remote, local, voucher, id;
   const uint8_t* body;  // after the 24-byte header

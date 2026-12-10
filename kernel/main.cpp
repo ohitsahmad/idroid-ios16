@@ -20,6 +20,7 @@
 #include "commpage.h"
 #include "loader.h"
 #include "log.h"
+#include "mig.h"
 #include "path.h"
 #include "signals.h"
 #include "threads.h"
@@ -66,8 +67,8 @@ void* boot_status(void*) {
           strcmp(info.comm, "usermanagerd") != 0 && strcmp(info.comm, "notifyd") != 0)
         continue;
       if (!proc::activity_of_pid(pids[k], &act)) continue;
-      at2 += snprintf(waits + at2, sizeof waits - at2, " %d:%s w %u r %u", pids[k], info.comm, act.wait_port,
-                      act.recvs);
+      at2 += snprintf(waits + at2, sizeof waits - at2, " %d:%s w %u r %u m %s", pids[k], info.comm, act.wait_port,
+                      act.recvs, mig::name_of_routine(act.last_mig));
     }
     logf("%s", waits);
   }

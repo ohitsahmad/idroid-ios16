@@ -282,8 +282,15 @@ bool parse(Request& rq) {
 
 Kobj kobject(uint32_t name) { return ipc::kobject_of(name); }
 
+// The name of a MIG routine id ("?" where the table has none): for a boot sample that names
+// the last kernel call a process made.
+const char* name_of_routine(uint32_t id) { return routine_name(id); }
+
 uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_t cap,
                uint32_t* out_size, uint64_t* reply_notifier) {
+  // --log missing samples this: the last kernel call a process made, so a process that goes
+  // quiet can be named by what it was doing when it stopped.
+  proc::note_mig(rq.id);
   Reply r(rq, out, cap);
   uint32_t& n = *out_size;
   int32_t buf[128];
