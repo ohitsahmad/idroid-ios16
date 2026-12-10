@@ -63,6 +63,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <atomic>
 #include <condition_variable>
 #include <map>
 #include <memory>
@@ -2744,7 +2745,48 @@ class Host {
 
 }  // namespace
 
+// SIGTERM (Android's Process.destroy, a script's kill) ends the host after a quiesce, so the
+// library's caches are written once more (the pipeline cache keeps what this run compiled: a
+// driver whose compiles are slow, PowerVR's, otherwise compiles them again at every boot). A
+// thread of its own waits for the signal, blocked everywhere else before any thread starts:
+// the quiesce is not a call for a signal handler. SIGUSR1 and SIGUSR2 (main's dump thread's) are
+// blocked here too, before this thread starts, so that neither reaches it, nor any other thread
+// the host starts, where its default action would end the host.
+//
+// Before the host has started (its device made, `started`), a SIGTERM ends it at once, as the
+// signal's default action did: the app sends one where the host has not answered in time (Gpu's
+// start and probe), and a quiesce then could wait on a device creation that does not end.
+static std::atomic<bool> started{false};
+
+static void exit_on_sigterm() {
+  sigset_t blocked;
+  sigemptyset(&blocked);
+  sigaddset(&blocked, SIGTERM);
+  sigaddset(&blocked, SIGUSR1);
+  sigaddset(&blocked, SIGUSR2);
+  pthread_sigmask(SIG_BLOCK, &blocked, nullptr);
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, SIGTERM);
+  std::thread([set] {
+    int sig = 0;
+    while (sigwait(&set, &sig) != 0 || sig != SIGTERM) {
+    }
+    if (!started.load()) {
+      fprintf(stderr, "gpu-host: SIGTERM before the host started: exiting\n");
+      _exit(0);
+    }
+    fprintf(stderr, "gpu-host: SIGTERM: quiescing, then exiting\n");
+    // Within the app's wait before it kills the host (Kernel.HOST_EXIT_MS, 3 s), so that the
+    // runtime's last write of its pipeline cache, at the quiesce's end, is not cut off.
+    bool clean = rvg_quiesce_for_exit(2500);
+    fprintf(stderr, "gpu-host: quiesced (%s)\n", clean ? "clean" : "not clean");
+    _exit(0);
+  }).detach();
+}
+
 int main(int argc, char** argv) {
+  exit_on_sigterm();
   int arg = 1;
   const char* relay = nullptr;
   uint32_t mode_width = 1170, mode_height = 2532;
@@ -2819,7 +2861,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   // SIGUSR1 (the rings) and SIGUSR2 (the threads) are taken by one thread that waits for them
-  // (blocked in every other, from here).
+  // (blocked in every other since exit_on_sigterm; one sent before then waits for it).
   sigset_t dump_set;
   sigemptyset(&dump_set);
   sigaddset(&dump_set, SIGUSR1);
@@ -2830,6 +2872,7 @@ int main(int argc, char** argv) {
   static DisplayOut display(say);
   if (relay && !display.start(mode_width, mode_height, relay)) relay = nullptr;
   if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;
+  started.store(true);
   std::thread([dump_set] {
     for (int sig;;)
       if (sigwait(&dump_set, &sig) == 0) {
