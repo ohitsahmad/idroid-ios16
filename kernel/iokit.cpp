@@ -1982,16 +1982,49 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             }
             logf("  SwapEnd state: %s", line);
           }
-          // The state IOMobileFramebuffer.framework builds between SwapBegin and SwapEnd:
-          // the swap id at 0x98, then the IOSurface id of each of the 4 layers.
+          if (log_on(Log::kMissing)) {
+            // The first bytes as they are (to settle the layout against iOS 16's own code):
+            // the framework keeps the state in the framebuffer object from +0x18 on.
+            static int raw_dumps = 0;
+            if (raw_dumps++ < 3) {
+              char raw[1400];
+              int n = 0;
+              for (size_t o = 0; o < 0x140; o += 4) {
+                uint32_t v;
+                memcpy(&v, inband.data() + o, 4);
+                n += snprintf(raw + n, sizeof raw - n, "%zx:%08x ", o, v);
+              }
+              logf("  SwapEnd raw: %s", raw);
+            }
+          }
+          // The state IOMobileFramebuffer.framework builds between SwapBegin and SwapEnd.
+          // iOS 16's own code: kern_SwapBegin puts the swap id the kernel returns at
+          // object+0x68, and kern_SwapSetLayer puts each layer's IOSurface id (from
+          // IOSurfaceGetID) at object+0x6c + 4*layer, setting the layer in the mask at
+          // object+0x11c and clearing it in the one at +0x120. SwapEnd sends the object
+          // from +0x18, so here the id is at 0x50, the four layers' surfaces at
+          // 0x54..0x60, and the two masks at 0x104 and 0x108.
           // Where it names events (its 5 slots of them: the value to wait for at 0x50 and
           // the value to signal at 0x78, 8 bytes each; the two events' ports at 0x2a8 and
           // 0x2bc, 4 bytes each), the swap is shown once those it waits on are there.
-          uint32_t ids[5];
-          memcpy(ids, inband.data() + 0x98, sizeof ids);
           Swap swap;
-          swap.id = ids[0];
-          for (int l = 1; l <= 4 && !swap.surface; ++l) swap.surface = ids[l];
+          uint32_t id = 0;
+          memcpy(&id, inband.data() + 0x50, 4);
+          swap.id = id;
+          for (int l = 0; l < 4; ++l) {
+            uint32_t s = 0;
+            memcpy(&s, inband.data() + 0x54 + 4 * l, 4);
+            if (s && !swap.surface) swap.surface = s;
+          }
+          if (!swap.surface) {
+            uint32_t set = 0, clear = 0;
+            memcpy(&set, inband.data() + 0x104, 4);
+            memcpy(&clear, inband.data() + 0x108, 4);
+            static int nosurface = 0;
+            if (log_on(Log::kMissing) && nosurface++ < 6)
+              logf("framebuffer: swap %u names no layer surface (layers set %#x cleared %#x)", swap.id, set,
+                   clear);
+          }
           if (inband.size() >= 0x2d0) {
             for (int slot = 0; slot < 5; ++slot) {
               uint32_t ports[2];

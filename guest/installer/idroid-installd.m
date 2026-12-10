@@ -51,9 +51,26 @@ static NSString* const kInbox = @"/private/var/mobile/Media/iDroidInbox";
 // (Not in /var/run, which the boot makes anew: the app watches the directory.)
 static const char kHomeReady[] = "/private/var/idroid/home-ready";
 
+// Whether notifications arrive at all: a name of our own, registered and then posted. The
+// Home Screen marker cannot reach us if this does not, and that is a different fault from
+// SpringBoard never finishing its start. Logged, then on to the real one.
+static void notifySelfTest(void) {
+  static int token;
+  __block volatile bool got = false;
+  notify_register_dispatch("com.idroid.notifytest", &token,
+                           dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(int t) {
+    (void)t;
+    got = true;
+  });
+  notify_post("com.idroid.notifytest");
+  for (int i = 0; i < 50 && !got; ++i) usleep(100 * 1000);
+  NSLog(@"notify self-test: %s", got ? "delivered" : "NOT delivered");
+}
+
 // kHomeReady once SpringBoard says it has finished starting (written whole: the app sees it
 // appear by its name).
 static void watchHome(void) {
+  notifySelfTest();
   static int token;
   notify_register_dispatch("com.apple.springboard.finishedstartup", &token,
                            dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(int t) {

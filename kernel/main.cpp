@@ -7,6 +7,9 @@
 #include <dirent.h>
 #include <unistd.h>
 
+#include <pthread.h>
+#include <unistd.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -34,6 +37,25 @@ char g_exe_path[1024];
 }
 
 namespace {
+
+// Logged every 15 s with --log missing: the guest processes that run (pid, name, parent), so
+// a boot that does not reach the Home Screen says which daemons are up.
+void* boot_status(void*) {
+  for (;;) {
+    sleep(15);
+    int32_t pids[96];
+    const int n = proc::host_pids(pids, 96);
+    char line[1200];
+    int at = snprintf(line, sizeof line, "boot: %d guest processes:", n);
+    for (int k = 0; k < n && at < 1100; ++k) {
+      proc::Info info;
+      if (!proc::info_of_pid(pids[k], &info)) continue;
+      at += snprintf(line + at, sizeof line - at, " %d:%s/%d", pids[k], info.comm, info.ppid);
+    }
+    logf("%s", line);
+  }
+  return nullptr;
+}
 
 void usage() {
   fprintf(stderr,
@@ -163,6 +185,10 @@ int main(int argc, char** argv) {
   if (first_pid < 0) first_pid = strcmp(program, "/sbin/launchd") == 0 ? 1 : 100;
   ipc::init(first_pid);
   proc::init_first(first_pid);
+  if (log_on(Log::kMissing)) {
+    pthread_t status;
+    if (pthread_create(&status, nullptr, boot_status, nullptr) == 0) pthread_detach(status);
+  }
   memobj::init();
   iosurface::init();
   // A GPU device recorded on a host: the accelerator Metal finds answers for it.

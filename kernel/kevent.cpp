@@ -1083,8 +1083,11 @@ int find_workloop(uint64_t id, bool create) {
       owner += q.owner != 0;
       noted += q.knote_head != 0;
     }
-    logf("ikernel: pid %d out of kqueues, capacity %d (ordinary %d held %d requested %d servicing %d owner %d noted %d)",
-         proc::self_pid(), kMaxKqs, ordinary, held, requested, servicing, owner, noted);
+    proc::Info who;
+    const bool known = proc::info_of_pid(proc::self_pid(), &who);
+    logf("ikernel: pid %d (%s) out of kqueues, capacity %d (ordinary %d held %d requested %d servicing %d owner %d "
+         "noted %d)",
+         proc::self_pid(), known ? who.comm : "?", kMaxKqs, ordinary, held, requested, servicing, owner, noted);
   }
   return -1;
 }
