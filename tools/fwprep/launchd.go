@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v4\n"
+const launchdPruneVersion = "p1-2-v5\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -108,7 +108,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.ap.adprivacyd",
 
 	// Background Duet / proactive / AI / Fitness+ schedulers that trigger boot storms.
-	"com.apple.dasd",
 	"com.apple.biomed",
 	"com.apple.contextstored",
 	"com.apple.coreduetd",
@@ -132,7 +131,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.ThreadCommissionerService",
 
 	// Siri / Speech / AI / MicroLocation / AppIntents.
-	"com.apple.assistantd",
 	"com.apple.sirittsd",
 	"com.apple.corespeechd",
 	"com.apple.generativeexperiencesd",
@@ -257,10 +255,18 @@ var launchdDisabledLabels = []string{
 //   a Data volume profiled sets TCC overrides while SpringBoard waits for its migration, and
 //   tccd asks NanoRegistry for the paired devices: with the daemon gone tccd never answers,
 //   and the boot stays on the Apple logo (issue #43).
+//   com.apple.dasd: the Duet activity scheduler. PosterBoard makes its poster store (and with it
+//   the Home Screen's wallpaper) in a task dasd runs: without it a new Data volume has no
+//   wallpaper, ever.
+//   com.apple.assistantd: Siri's daemon. Without it the Spotlight app is told again and again
+//   that dictation's availability changed, and asks again each time: a processor kept busy
+//   for as long as iOS runs.
 var launchdReenabledLabels = []string{
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
 	"com.apple.nanoregistrylaunchd",
+	"com.apple.dasd",
+	"com.apple.assistantd",
 }
 
 // Non-default system wallpaper and StandBy (Ambient) Poster extensions removed from
