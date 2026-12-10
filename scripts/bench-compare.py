@@ -26,14 +26,32 @@ import tempfile
 LINE = re.compile(r"^(\S.*?)\s+([0-9]+(?:\.[0-9]+)?) ms$")
 
 
-def run(ikernel, root, scratch):
-    out = subprocess.run(
+def run(ikernel, root, scratch, expect=None):
+    """One run's timings by operation. A run that did not end well, or without exactly one
+    timing for each operation of `expect` (and for no other), ends the comparison: what is
+    missing from one side would be left out of it."""
+    p = subprocess.run(
         [ikernel, "--root", root, "--scratch", scratch, "--panel-port", "0", "/usr/local/bin/bench"],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=300).stdout
-    lines = out.splitlines()
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=300)
+    lines = p.stdout.splitlines()
+
+    def stop(why):
+        sys.exit(f"bench-compare.py: {ikernel}: {why}:\n{p.stdout[-2000:]}")
+
+    if p.returncode != 0:
+        stop(f"exit status {p.returncode}")
     if "done" not in lines:
-        sys.exit(f"bench-compare.py: {ikernel} did not finish the run:\n{out[-2000:]}")
-    return {m.group(1): float(m.group(2)) for m in map(LINE.match, lines) if m}
+        stop("the run did not finish")
+    times = {}
+    for m in filter(None, map(LINE.match, lines)):
+        if m.group(1) in times:
+            stop(f"two timings of {m.group(1)!r}")
+        times[m.group(1)] = float(m.group(2))
+    if not times:
+        stop("no timings")
+    if expect is not None and set(times) != set(expect):
+        stop(f"timings of {sorted(times)}, not of {sorted(expect)}")
+    return times
 
 
 def main():
@@ -45,21 +63,26 @@ def main():
     ap.add_argument("base")
     ap.add_argument("head")
     a = ap.parse_args()
+    if a.rounds < 1:
+        ap.error("--rounds: at least 1")
+    if a.limit < 0:
+        ap.error("--limit: not negative")
     root = os.path.realpath(a.root)
     builds = {"base": os.path.realpath(a.base), "head": os.path.realpath(a.head)}
-    times = {"base": {}, "head": {}}
     with tempfile.TemporaryDirectory(prefix="idroid-bench-") as scratch:
-        run(builds["base"], root, scratch)  # the files read once, for both
+        # The first run is not counted: the files are read once, for both, and it says which
+        # operations every run has to time.
+        names = list(run(builds["base"], root, scratch))
+        times = {which: {n: [] for n in names} for which in builds}
         for i in range(a.rounds):
             for which in (("base", "head") if i % 2 == 0 else ("head", "base")):
-                for name, ms in run(builds[which], root, scratch).items():
-                    times[which].setdefault(name, []).append(ms)
+                for name, ms in run(builds[which], root, scratch, names).items():
+                    times[which][name].append(ms)
 
     rows, slower = [], []
-    for name, base in times["base"].items():
-        head = times["head"].get(name)
-        if not head:
-            continue
+    for name in names:
+        base, head = times["base"][name], times["head"][name]
+        assert len(base) == len(head) == a.rounds
         bm, hm, bl, hl = statistics.median(base), statistics.median(head), min(base), min(head)
         dm = (hm / bm - 1) * 100 if bm else 0.0
         dl = (hl / bl - 1) * 100 if bl else 0.0

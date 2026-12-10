@@ -12,9 +12,14 @@
 set -e
 cd "$(dirname "$0")/.."
 . scripts/device.sh
-FW=android
-[ "${IDROID_TARGET:-shell}" = local ] && FW=host
-scripts/build-fwprep.sh $FW
+if [ "${IDROID_TARGET:-shell}" = local ]; then
+  # Run directly, not through dsh: the directory's path may have spaces.
+  scripts/build-fwprep.sh host
+  mkdir -p "$DEV"
+  dput build/host/fwprep "$DEV/fwprep"
+  exec "$DEV/fwprep" data -root "$D/root" -ikernel "$IK" ${IDROID_LOCKSCREEN:+-lockscreen}
+fi
+scripts/build-fwprep.sh android
 dsh "mkdir -p $DEV"
-dput build/$FW/fwprep $DEV/fwprep
+dput build/android/fwprep $DEV/fwprep
 dsh "$DEV/fwprep data -root $D/root -ikernel $IK ${IDROID_LOCKSCREEN:+-lockscreen}"

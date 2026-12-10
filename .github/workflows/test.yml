@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # Runs what needs neither a device nor the firmware, on every pull request: fwprep's own
 # tests, and ikernel's host-side tests on an arm64 Linux runner (IDROID_TARGET=local,
 # scripts/device.sh: ikernel needs nothing of Android's but the kernel).
