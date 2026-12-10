@@ -11,6 +11,7 @@
 #include "log.h"
 #include "trap.h"
 #include "proc.h"
+#include "vm.h"
 
 namespace idroid {
 extern char g_exe_path[1024];
@@ -159,9 +160,12 @@ Sys proc_info(Ctx&, const uint64_t* a) {
       memset(reinterpret_cast<void*>(buf), 0, kSizes[flavor]);
       return Sys::ok();
     }
+    case 0xf:  // SET_DYLD_IMAGES
+      if (pid != self || !cap || !vm::range_in_guest(buf, cap)) return Sys::fail(d::EINVAL_);
+      proc::set_dyld_info(buf, cap);
+      return Sys::ok();
     case 5:   // SETCONTROL
     case 8:   // DIRTYCONTROL
-    case 0xf: // SET_DYLD_IMAGES
     case 0xe: // UDATA_INFO
       return Sys::ok();
     default:

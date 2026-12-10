@@ -63,6 +63,7 @@ struct Proc {
   int32_t ppid;
   int32_t host_pid;
   int32_t task;
+  uint64_t dyld_info_addr, dyld_info_size;
   int32_t status;
   int32_t suspend_count;          // > 0: held before entering guest code
   std::atomic<uint32_t> suspend_seq;
@@ -243,6 +244,21 @@ bool event_state(int32_t pid, uint32_t* execs, uint32_t* forks, bool* exited, in
   return true;
 }
 
+void set_dyld_info(uint64_t addr, uint64_t len) {
+  shm::Hold h(g->lock);
+  self().dyld_info_addr = addr;
+  self().dyld_info_size = len;
+}
+
+bool get_dyld_info(int32_t pid, uint64_t* addr, uint64_t* len) {
+  shm::Hold h(g->lock);
+  Proc* p = by_pid(pid);
+  if (!p || p->exited || !p->dyld_info_addr) return false;
+  *addr = p->dyld_info_addr;
+  *len = p->dyld_info_size;
+  return true;
+}
+
 int task_of_pid(int32_t pid) {
   Proc* p = by_pid(pid);
   return p && !p->exited ? p->task : -1;
@@ -309,6 +325,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   uint64_t sp = loader::build_stack(exe, path_buf, argc, argv, envp, &lo, &hi, th->thread_port);
   loader::Image dyld;
   if (int e = loader::map_dylinker("/usr/lib/dyld", &dyld)) fatal("cannot load dyld: errno %d", e);
+  set_dyld_info(dyld.all_image_info, dyld.all_image_info_size);
 
   // posix_spawn with START_SUSPENDED: hold until task_resume/pid_resume.
   while (true) {
@@ -637,6 +654,8 @@ trap::Sys fork() {
     p.sandboxed = self().sandboxed;
     memcpy(p.container, self().container, sizeof p.container);
     p.task = slot;
+    p.dyld_info_addr = self().dyld_info_addr;
+    p.dyld_info_size = self().dyld_info_size;
     snprintf(p.path, sizeof p.path, "%s", self().path);
     memcpy(p.comm, self().comm, sizeof p.comm);
     self().forks++;

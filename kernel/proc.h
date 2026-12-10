@@ -45,6 +45,8 @@ int32_t ppid_of(int32_t pid);
 // iDroid currently runs all guest processes in launchd's process group.
 inline constexpr int32_t kProcessGroup = 1;
 // The task index of a live process (-1: none or exited).
+void set_dyld_info(uint64_t addr, uint64_t len);
+bool get_dyld_info(int32_t pid, uint64_t* addr, uint64_t* len);
 int task_of_pid(int32_t pid);  // -1: no such process
 int32_t host_pid_of(int32_t pid);  // -1: no such process
 // Finds children of this process that died without saying so (see proc.cpp). Returns

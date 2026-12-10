@@ -327,10 +327,16 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     case gen::MIG_task_info_from_user: {
       int32_t flavor = arg<int32_t>(rq, 0);
       uint32_t cnt = arg<uint32_t>(rq, 4);
-      // No image-info address is registered. A successful reply would require a
-      // usable address: dyld 1042 dereferences it while switching to cached dyld.
       if (flavor == 17 /* TASK_DYLD_INFO */) {
-        n = r.simple(KERN_NOT_SUPPORTED);
+        uint64_t addr, len;
+        if (cnt < 4 || !proc::get_dyld_info(ipc::pid_of_task(static_cast<int>(rq.kobj_data)), &addr, &len)) {
+          n = r.simple(KERN_INVALID_ARGUMENT);
+          return 0;
+        }
+        uint32_t payload[6] = {cnt >= 5 ? 5u : 4u,
+                               static_cast<uint32_t>(addr), static_cast<uint32_t>(addr >> 32),
+                               static_cast<uint32_t>(len), static_cast<uint32_t>(len >> 32), 1};
+        n = r.simple(KERN_SUCCESS, payload, (payload[0] + 1) * sizeof(uint32_t));
         return 0;
       }
       if (cnt > 128) cnt = 128;
