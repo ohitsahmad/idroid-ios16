@@ -26,6 +26,7 @@
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
 #include <notify.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -54,7 +55,7 @@ static const char kHomeReady[] = "/private/var/idroid/home-ready";
 // Whether notifications arrive at all: a name of our own, registered and then posted. The
 // Home Screen marker cannot reach us if this does not, and that is a different fault from
 // SpringBoard never finishing its start. Logged, then on to the real one.
-static void notifySelfTest(void) {
+static void notifySelfTest(const char* when) {
   static int token;
   __block volatile bool got = false;
   notify_register_dispatch("com.idroid.notifytest", &token,
@@ -64,13 +65,20 @@ static void notifySelfTest(void) {
   });
   notify_post("com.idroid.notifytest");
   for (int i = 0; i < 50 && !got; ++i) usleep(100 * 1000);
-  NSLog(@"notify self-test: %s", got ? "delivered" : "NOT delivered");
+  // stderr, not NSLog: the guest's stderr is in the kernel log the boot probe keeps.
+  fprintf(stderr, "idroid-installd: notify self-test %s: %s\n", when, got ? "delivered" : "NOT delivered");
+  fflush(stderr);
+  notify_cancel(token);
 }
 
 // kHomeReady once SpringBoard says it has finished starting (written whole: the app sees it
 // appear by its name).
 static void watchHome(void) {
-  notifySelfTest();
+  notifySelfTest("at start");
+  // Again once the system has had a minute to come up: notifyd's own start is part of what
+  // the first test may be measuring.
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC),
+                 dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ notifySelfTest("after 60 s"); });
   static int token;
   notify_register_dispatch("com.apple.springboard.finishedstartup", &token,
                            dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(int t) {

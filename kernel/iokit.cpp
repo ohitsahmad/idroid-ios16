@@ -27,6 +27,7 @@
 #include "ipc.h"
 #include "log.h"
 #include "path.h"
+#include "proc.h"
 #include "signals.h"
 #include "vm.h"
 
@@ -1535,7 +1536,14 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       Value m;
       if (!parse_matching(ms, &m)) { out.ret = kIOReturnBadArgument; return true; }
       std::vector<int> found = match_all(m);
-      ILOG(kMissing, "IOKit match %s -> %zu", describe(m).c_str(), found.size());
+      {
+        // Which program asks: an accelerator nothing answers for is why a renderer never
+        // comes up, and the line alone does not say who wanted it.
+        proc::Info who;
+        const bool known = proc::info_of_pid(proc::self_pid(), &who);
+        ILOG(kMissing, "IOKit match %s -> %zu (pid %d %s)", describe(m).c_str(), found.size(), proc::self_pid(),
+             known ? who.comm : "?");
+      }
       if (rq.id == 2873 || rq.id == 2880) out.ports.push_back(object_port(found.empty() ? -1 : found[0]));
       else out.ports.push_back(iterator_port(found));
       return true;

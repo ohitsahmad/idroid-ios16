@@ -52,6 +52,8 @@ int32_t host_pid_of(int32_t pid);  // -1: no such process
 // Finds children of this process that died without saying so (see proc.cpp). Returns
 // whether it has children that run.
 bool poll_children();
+// The guest pids of the processes that run (up to cap). Returns how many.
+int guest_pids(int32_t* out, int cap);
 // The host pids of the guest processes that run (up to cap). Returns how many.
 int host_pids(int32_t* out, int cap);
 

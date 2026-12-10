@@ -782,6 +782,14 @@ bool cred_of_pid(int32_t pid, Cred* out) {
   return true;
 }
 
+int guest_pids(int32_t* out, int cap) {
+  shm::Hold h(g->lock);
+  int n = 0;
+  for (auto& p : g->procs)
+    if (p.used && !p.exited && n < cap) out[n++] = p.pid;
+  return n;
+}
+
 int host_pids(int32_t* out, int cap) {
   shm::Hold h(g->lock);
   int n = 0;

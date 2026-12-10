@@ -44,7 +44,7 @@ void* boot_status(void*) {
   for (;;) {
     sleep(15);
     int32_t pids[96];
-    const int n = proc::host_pids(pids, 96);
+    const int n = proc::guest_pids(pids, 96);
     char line[1200];
     int at = snprintf(line, sizeof line, "boot: %d guest processes:", n);
     for (int k = 0; k < n && at < 1100; ++k) {
@@ -193,6 +193,8 @@ int main(int argc, char** argv) {
   iosurface::init();
   // A GPU device recorded on a host: the accelerator Metal finds answers for it.
   if (gpu_host ? !gpu::use_host(gpu_host) : gpu_record && !gpu::use_record(gpu_record)) exit(2);
+  logf("ikernel: accelerator %s", gpu::present() ? "present"
+                                                : "absent (no --gpu host, no --gpu record): Metal finds no device");
   vm::reserve_all();
   install_signal_handlers();
   install_seccomp();
