@@ -203,13 +203,15 @@ public final class SetupActivity extends Activity {
         item(R.string.device_memory, getString(memOk ? R.string.device_memory_ok : R.string.device_memory_low, memText),
                 memOk ? GREEN : AMBER);
 
-        boolean storage = Setup.storageOk(this);
-        ok &= storage;
+        // Enough for a download, or only for an IPSW already on the phone (amber), or neither.
+        boolean storage = Setup.storageOk(this), storageLocal = Setup.storageOkLocal(this);
+        ok &= storageLocal;
         String free = Setup.bytes(Setup.freeStorage(this));
         item(R.string.device_storage, Kernel.hasFirmware(this) ? getString(R.string.device_storage_installed, free)
                 : storage ? getString(R.string.device_storage_ok, free)
-                : getString(R.string.device_storage_low, free, Setup.bytes(Setup.STORAGE_NEEDED)),
-                storage ? GREEN : RED);
+                : storageLocal ? getString(R.string.device_storage_local, free, Setup.bytes(Setup.STORAGE_NEEDED))
+                : getString(R.string.device_storage_low, free, Setup.bytes(Setup.STORAGE_NEEDED_LOCAL)),
+                storage ? GREEN : storageLocal ? AMBER : RED);
 
         if (!ok) {
             boolean onlySpace = missing == null && kernel;
@@ -356,7 +358,7 @@ public final class SetupActivity extends Activity {
             return;
         }
         if (!DownloadService.running() && !FirmwareDownload.downloaded(this)
-                && FirmwareDownload.have(this) == 0 && Setup.storageOk(this)) {
+                && FirmwareDownload.have(this) == 0 && Setup.storageOkLocal(this)) {
             if (FirmwareInstall.status.phase == FirmwareInstall.Phase.FAILED && !FirmwareDownload.downloaded(this))
                 text(body, getString(R.string.install_failed, FirmwareInstall.status.error), 15, RED);
             button(body, getString(R.string.local_open), v -> {
@@ -430,7 +432,7 @@ public final class SetupActivity extends Activity {
         if (request == 42 && result == RESULT_OK && data != null && data.getData() != null
                 && !DownloadService.running() && !Kernel.hasFirmware(this)
                 && !FirmwareDownload.downloaded(this) && FirmwareDownload.have(this) == 0
-                && Setup.storageOk(this)) {
+                && Setup.storageOkLocal(this)) {
             DownloadService.startLocal(this, data.getData());
             main.postDelayed(this::render, 100);
         }

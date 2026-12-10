@@ -9,16 +9,16 @@ import (
 	"os"
 )
 
-const localIPSWSize int64 = 11435790353
-
+// The members install reads, the device tree first; the images are read in place, so
+// they must be stored, not compressed.
 var localMembers = []struct {
 	name   string
 	size   uint64
 	stored bool
 }{
-	{"Firmware/all_flash/DeviceTree.d27ap.im4p", 51568, false},
-	{"141-09773-235.dmg.aea", 2415919104, true},
-	{"141-10327-223.dmg.aea", 8388608000, true},
+	{deviceTreeDir + deviceTree, deviceTreeSize, false},
+	{cryptexImage, cryptexSize, true},
+	{systemImage, systemSize, true},
 }
 
 type localIPSW struct {
@@ -32,8 +32,8 @@ func openLocalIPSW(f *os.File) (*localIPSW, error) {
 	if err != nil {
 		return nil, fmt.Errorf("local IPSW must be seekable: %w", err)
 	}
-	if size != localIPSWSize {
-		return nil, fmt.Errorf("wrong IPSW size: %d (expected %d)", size, localIPSWSize)
+	if size != ipswSize {
+		return nil, fmt.Errorf("wrong IPSW size: %d (expected %d)", size, ipswSize)
 	}
 	return parseLocalIPSW(f, size)
 }

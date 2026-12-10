@@ -34,6 +34,8 @@ final class Setup {
      * download, the images it holds and the files unpacked from them, at the most at once.
      */
     static final long STORAGE_NEEDED = 50_000_000_000L;
+    /** From an IPSW already on the phone: the same, less the download, which is read in place. */
+    static final long STORAGE_NEEDED_LOCAL = STORAGE_NEEDED - FirmwareDownload.TOTAL;
     /** Less memory than an 8 GB device reports (part of it is the kernel's and the GPU's). */
     static final long MEMORY_RECOMMENDED = 7L << 30;
     /** The processor's features ikernel needs (README): LSE atomics. */
@@ -148,7 +150,16 @@ final class Setup {
 
     /** For testing the guide on a device without the room: a file `setup-ignore-space` beside the root. */
     static boolean storageOk(Context c) {
-        return Kernel.hasFirmware(c) || freeStorage(c) >= STORAGE_NEEDED
+        return storageOk(c, STORAGE_NEEDED);
+    }
+
+    /** Room to install from an IPSW on the phone (STORAGE_NEEDED_LOCAL). */
+    static boolean storageOkLocal(Context c) {
+        return storageOk(c, STORAGE_NEEDED_LOCAL);
+    }
+
+    private static boolean storageOk(Context c, long needed) {
+        return Kernel.hasFirmware(c) || freeStorage(c) >= needed
                 || new File(Kernel.home(c), "setup-ignore-space").exists();
     }
 

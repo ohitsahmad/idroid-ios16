@@ -30,6 +30,7 @@
     <string name="device_storage">可用存储</string>
     <string name="device_storage_ok">可用 %1$s</string>
     <string name="device_storage_low">可用 %1$s，需要 %2$s。请清理空间后重新检测。</string>
+    <string name="device_storage_local">可用 %1$s：够从手机上的 IPSW 安装；在线下载需要 %2$s。</string>
     <string name="device_storage_installed">可用 %1$s（固件已安装）</string>
     <string name="device_unsupported">这台设备无法运行 iOS。</string>
 
