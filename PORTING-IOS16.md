@@ -26,42 +26,33 @@ whole 6.8 GB.
   the APFS partition found by its NXSB superblock. Hooked into `image.openImageSource`, so
   everything above sees an APFS container at an offset, as with AEA.
 - Verified: `fwprep ls` lists the iOS 16 root filesystem; `fwprep extract` pulls the whole
-  iOS 16 cryptex (46 files, 3.3 GB, ~5 s), including the split dyld shared cache.
+  iOS 16 cryptex (46 files, 3.3 GB, ~5 s), including the split dyld shared cache, and reads
+  the OS member's files, compressed ones included.
 
-## Blocker
+## Blocker, solved
 
-`fwprep install` (and any bulk extract of the OS member) fails on files larger than about
-2 MB with `unexpected EOF`; small files copy fine.
+`fwprep extract` used to fail on files over about 2 MB with `unexpected EOF`. Reproduced
+without the new code: dumping the APFS container to a plain file and reading it through
+`apfs.OpenReader` failed at the same byte, so the fault was below the APFS reader, in the
+bytes the dump itself contained.
 
-Reproduced **without** the new code: dumping the same APFS container to a plain file and
-reading it through `apfs.OpenReader` fails at exactly the same byte (AppStore binary,
-offset 0x200000). So this is in the APFS reader, not in dmg.go.
+Root cause: the UDIF block type numbers were swapped in `dmg.go`. Type `0x1` is data stored
+as is, type `0x2` is a run with no data at all. With them swapped, every stored run was
+written as zeros and every empty run was read as if it held data. This image has 418 stored
+runs (about 1.7 GB) against 3,369 LZFSE runs, so most of the image was fine and the holes
+landed wherever a file's data crossed a stored run: the AppStore binary's compressed chunks
+36 to 115 fell in one, which is why its reads ended in zeros.
 
-Where to look: the OS volume is **sealed**, so `Reader.extentRoot != 0` and extents come from
-the physical extent tree (`records(id, physical=true)`), unlike the cryptex (not sealed),
-which reads fine. Suspects, in `github.com/blacktop/go-apfs@v1.0.34/reader.go`:
+Fixed by swapping the two constants. Verified: the AppStore binary extracts to 10,647,632
+bytes, exactly its decmpfs size, and `file` reads it as a Mach-O arm64e executable. A whole
+root-fs extract now runs at about 85 MB/s with no errors (8.5 GB, 141,725 files in 100 s,
+cut off only by the shell's time limit).
 
-- `collect` — the physical extent tree's key layout (`rec.treeID(true)`) and the child range
-  test `object < lower || object > upper`;
-- `parseExtent` — `key[8:]` as the logical address, `value[0]&J_FILE_EXTENT_LEN_MASK` as the
-  length: a layout that may not hold for iOS 16's on-disk format;
-- `extentFile`'s contiguity check passes, and the extents it produces stay inside the
-  container, so the failure is in the read path or in a metadata read during the walk.
-
-Refined with a patched copy of the module: the failing read never reaches the plain-extent
-reader. Reads of ordinary files go through `extentReader` and succeed (printed: one extent,
-correct physical address, full length). The read that fails at 0x200000 is on a file whose
-`ReaderAt` is something else — most likely `streamFile`, the data-stream reader used for
-`decmpfs`-compressed files. So the next step is the compressed-file path (which decmpfs
-variant iOS 16 uses), not the extent tree.
-
-### Chunk magics (checked, not yet needed)
-
-The 0x80000007 runs in the iOS 16 image are not one codec: 3,364 carry the `bvx2` magic
-(LZVN) and 4 carry `bvxn` (LZFSE), each with a 12-byte header (magic, uncompressed size,
-compressed size). `dmg.go` currently hands every run to the LZFSE decoder, which also accepts
-the `bvx2` runs, so the image still reads correctly end to end; dispatching on the magic was
-tried and changed nothing about the failure below, so it is not the cause.
+Diagnosis path, kept because it is how the next one will be found: the failing read is on a
+decmpfs file with its payload in the resource fork (method 4, zlib, 163 chunks of 64 KB). Its
+resource fork is one APFS extent, its chunk table parses, and chunks 0 to 36 and 116 to 161
+decompress while 37 to 115 do not, because those bytes in the dump were zero. The DMG's own
+block table says those sectors belong to a stored run, not an empty one.
 
 ## Found, not yet done
 

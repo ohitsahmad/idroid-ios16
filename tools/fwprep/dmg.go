@@ -30,8 +30,8 @@ const (
 	kolySize = 512
 
 	blockZero   = 0x00000000
-	blockRaw    = 0x00000002
-	blockIgnore = 0x00000001
+	blockRaw    = 0x00000001 // stored, not compressed
+	blockIgnore = 0x00000002 // no data at all: reads as zero
 	blockADC    = 0x80000004
 	blockZlib   = 0x80000005
 	blockBzip2  = 0x80000006
