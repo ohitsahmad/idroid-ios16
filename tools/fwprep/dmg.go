@@ -59,17 +59,6 @@ type dmgImage struct {
 	order  []int
 }
 
-type dmgBlkx struct {
-	Name string
-	Data []byte
-}
-
-type dmgPlist struct {
-	ResourceFork struct {
-		Blkx []dmgBlkx `plist:"blkx"`
-	} `plist:"resource-fork"`
-}
-
 // isDMG reports whether f is a UDIF image: its last 512 bytes are the koly trailer.
 func isDMG(f io.ReaderAt, size int64) bool {
 	if size < kolySize {
@@ -99,13 +88,25 @@ func openDMG(f io.ReaderAt, size int64) (*dmgImage, error) {
 	if _, err := f.ReadAt(xml, int64(xmlOff)); err != nil {
 		return nil, fmt.Errorf("UDIF resource fork: %w", err)
 	}
-	var pl dmgPlist
-	if _, err := plist.Unmarshal(xml, &pl); err != nil {
+	// Decoded as a generic map: the resource fork's own keys ("resource-fork", "blkx",
+	// "Data") do not survive a struct's field names, and there is nothing to type here.
+	var doc map[string]any
+	if _, err := plist.Unmarshal(xml, &doc); err != nil {
 		return nil, fmt.Errorf("UDIF resource fork: %w", err)
 	}
+	rf, _ := doc["resource-fork"].(map[string]any)
+	list, _ := rf["blkx"].([]any)
 	d := &dmgImage{f: f, size: size, cache: map[int][]byte{}}
-	for _, e := range pl.ResourceFork.Blkx {
-		blocks, err := mishBlocks(e.Data, size)
+	for _, item := range list {
+		e, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		data, _ := e["Data"].([]byte)
+		if len(data) == 0 {
+			continue
+		}
+		blocks, err := mishBlocks(data, size)
 		if err != nil {
 			// A partition this does not read (a second fork, an exotic one) is skipped;
 			// the APFS partition is what the caller wants and it is a plain run.
