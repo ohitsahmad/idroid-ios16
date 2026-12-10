@@ -1070,7 +1070,22 @@ int find_workloop(uint64_t id, bool create) {
       return i;
     }
   }
-  ILOG(kMissing, "out of kqueues: %d workloops are all in use", kMaxKqs);
+  static uint32_t reports = 0;
+  if (log_on(Log::kMissing) && reports++ < 3) {
+    int held = 0, requested = 0, servicing = 0, owner = 0, noted = 0, ordinary = 0;
+    for (int i = 0; i < g_kq_end; ++i) {
+      const Kq& q = g_kqs[i];
+      if (!q.used) continue;
+      ordinary += q.workq || q.fd >= 0;
+      held += q.held;
+      requested += q.requested;
+      servicing += q.servicing;
+      owner += q.owner != 0;
+      noted += q.knote_head != 0;
+    }
+    logf("ikernel: pid %d out of kqueues, capacity %d (ordinary %d held %d requested %d servicing %d owner %d noted %d)",
+         proc::self_pid(), kMaxKqs, ordinary, held, requested, servicing, owner, noted);
+  }
   return -1;
 }
 

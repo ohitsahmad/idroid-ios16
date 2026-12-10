@@ -106,16 +106,20 @@ jobs:
           log="$RUNNER_TEMP/ios16-launchd.log"
           install -m 755 build/guest-installer/idroid-installd "$root/usr/libexec/idroid-installd"
           test ! -e "$ready"
-          setsid build/android/ikernel --root "$root" --panel-port 0 \
-            --log load,missing /sbin/launchd > "$log" 2>&1 &
+          setsid build/android/ikernel --root "$root" --panel-port 27042 \
+            --log load,missing,frames /sbin/launchd > "$log" 2>&1 &
           pid=$!
+          capture() {
+            timeout 8s python3 tools/panel.py shot "$RUNNER_TEMP/ios16-screen.png" || true
+          }
           cleanup() {
+            capture
             kill -KILL -- "-$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
             tail -160 "$log"
           }
           trap cleanup EXIT
-          for ((i=0; i<36; i++)); do
+          for ((i=0; i<60; i++)); do
             if [[ -s "$ready" ]]; then
               echo 'SpringBoard finished startup (guest home-ready marker)'
               exit 0
@@ -133,5 +137,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ios16-boot-log
-          path: ${{ runner.temp }}/ios16-launchd.log
+          path: |
+            ${{ runner.temp }}/ios16-launchd.log
+            ${{ runner.temp }}/ios16-screen.png
           if-no-files-found: ignore
