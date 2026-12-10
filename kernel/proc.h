@@ -54,6 +54,15 @@ int32_t host_pid_of(int32_t pid);  // -1: no such process
 bool poll_children();
 // The guest pids of the processes that run (up to cap). Returns how many.
 int guest_pids(int32_t* out, int cap);
+// Diagnostic (a boot sample reads it): the receive a process is blocked on, and how many
+// messages it has received.
+struct Activity {
+  uint32_t wait_port;
+  uint32_t recvs;
+};
+void note_recv_wait(uint32_t port_name);
+void note_recv_done();
+bool activity_of_pid(int32_t pid, Activity* out);
 // The host pids of the guest processes that run (up to cap). Returns how many.
 int host_pids(int32_t* out, int cap);
 

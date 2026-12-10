@@ -53,6 +53,23 @@ void* boot_status(void*) {
       at += snprintf(line + at, sizeof line - at, " %d:%s/%d", pids[k], info.comm, info.ppid);
     }
     logf("%s", line);
+    // What the programs a start waits on are doing: a receive they are stuck in, and how many
+    // messages they have taken (a number that stops moving is a process that stopped).
+    char waits[600];
+    int at2 = snprintf(waits, sizeof waits, "boot: waits");
+    for (int k = 0; k < n && at2 < 520; ++k) {
+      proc::Info info;
+      proc::Activity act;
+      if (!proc::info_of_pid(pids[k], &info)) continue;
+      if (strcmp(info.comm, "SpringBoard") != 0 && strcmp(info.comm, "backboardd") != 0 &&
+          strcmp(info.comm, "launchd") != 0 && strcmp(info.comm, "runningboardd") != 0 &&
+          strcmp(info.comm, "usermanagerd") != 0 && strcmp(info.comm, "notifyd") != 0)
+        continue;
+      if (!proc::activity_of_pid(pids[k], &act)) continue;
+      at2 += snprintf(waits + at2, sizeof waits - at2, " %d:%s w %u r %u", pids[k], info.comm, act.wait_port,
+                      act.recvs);
+    }
+    logf("%s", waits);
   }
   return nullptr;
 }

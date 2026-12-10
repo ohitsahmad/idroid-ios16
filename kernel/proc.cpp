@@ -67,6 +67,8 @@ struct Proc {
   int32_t status;
   int32_t suspend_count;          // > 0: held before entering guest code
   std::atomic<uint32_t> suspend_seq;
+  std::atomic<uint32_t> wait_port;  // the receive this process last blocked on (0: none)
+  std::atomic<uint32_t> recvs;      // messages it has received (progress, for a boot sample)
   uint32_t execs;                 // EVFILT_PROC: images entered (NOTE_EXEC)
   uint32_t forks;                 // children created (NOTE_FORK)
   char path[256];
@@ -788,6 +790,27 @@ int guest_pids(int32_t* out, int cap) {
   for (auto& p : g->procs)
     if (p.used && !p.exited && n < cap) out[n++] = p.pid;
   return n;
+}
+
+// Diagnostic: the receive this process is blocked on, and how many it has taken. A boot sample
+// reads them to tell a process waiting on something from one that is busy.
+void note_recv_wait(uint32_t port_name) {
+  self().wait_port.store(port_name, std::memory_order_relaxed);
+}
+
+void note_recv_done() {
+  Proc& p = self();
+  p.wait_port.store(0, std::memory_order_relaxed);
+  p.recvs.store(p.recvs.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+}
+
+bool activity_of_pid(int32_t pid, Activity* out) {
+  shm::Hold h(g->lock);
+  Proc* p = by_pid(pid);
+  if (!p) return false;
+  out->wait_port = p->wait_port.load(std::memory_order_relaxed);
+  out->recvs = p->recvs.load(std::memory_order_relaxed);
+  return true;
 }
 
 int host_pids(int32_t* out, int cap) {

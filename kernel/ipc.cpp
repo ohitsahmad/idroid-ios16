@@ -1346,10 +1346,13 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
         waitp_ptr = &waitp;
         seq = waitp.seq.load(std::memory_order_relaxed);
         waitp.waiters.fetch_add(1, std::memory_order_relaxed);
+        // --log missing reads this: which receive this process is blocked in.
+        proc::note_recv_wait(name);
       }
     }
     if (got) {
       finish_copyout_msg(got, meta, buf, options);
+      proc::note_recv_done();
       if (meta.io_interest) {
         IpcHold h;
         activate_io_interest(meta.io_interest);

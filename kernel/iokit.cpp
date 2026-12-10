@@ -1802,7 +1802,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
     case 2862: {  // io_service_open_extended(owningTask, connect_type, ndr, properties)
       if (!need_node()) return true;
       uint32_t type = rd.u32();
-      ILOG(kMissing, "IOServiceOpen %s type %u", g_nodes[node].cls.c_str(), type);
+      {
+        proc::Info who;
+        const bool known = proc::info_of_pid(proc::self_pid(), &who);
+        ILOG(kMissing, "IOServiceOpen %s type %u (pid %d %s)", g_nodes[node].cls.c_str(), type, proc::self_pid(),
+             known ? who.comm : "?");
+      }
       if (conforms(g_nodes[node], gpu::kServiceClass) && type == gpu::kEventClient) {
         // A shared event's port: no connection of this process's, an object every process
         // that is handed it reads the same.
