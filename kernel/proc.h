@@ -73,6 +73,9 @@ uint32_t persona_of_pid(int32_t pid);
 // Whether a sandbox profile has been applied to a process (at spawn, or by itself).
 void set_sandboxed();
 bool sandboxed(int32_t pid);
+// The sandbox data container path of a process (empty if uncontainerized).
+void set_container(int32_t pid, const char* path);
+bool container_of_pid(int32_t pid, char* out, size_t cap);
 // Another process's credentials (false: no such process).
 bool cred_of_pid(int32_t pid, Cred* out);
 trap::Sys suspend_resume(int32_t pid, bool suspend);
