@@ -34,7 +34,7 @@ final class PanelLink {
         void onPower(boolean on);
         /** How often iOS draws at most, a second: what this screen should refresh at. */
         void onRefreshRate(int hz);
-        void onConnection(boolean connected);
+        void onConnection(PanelLink source, boolean connected);
     }
 
     private final Listener listener;
@@ -103,7 +103,7 @@ final class PanelLink {
                 }
                 // The pictures the GPU's host shows come as its buffers (DisplayLink), not here.
                 if (DisplayLink.LOADED) send(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0));
-                listener.onConnection(true);
+                listener.onConnection(this, true);
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 while (running) {
                     in.readFully(header);
@@ -127,7 +127,7 @@ final class PanelLink {
             } finally {
                 if (socket != null) {
                     socket = null;
-                    listener.onConnection(false);
+                    listener.onConnection(this, false);
                 }
             }
             try {
