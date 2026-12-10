@@ -108,7 +108,7 @@ jobs:
           test ! -e "$ready"
           setsid build/android/ikernel --root "$root" --panel-port 27042 \
             --gpu-record gpu/record/adreno840.igdv \
-            -e OS_ACTIVITY_DT_MODE=1 -e IDROID_GUEST_STDERR=SpringBoard \
+            --guest-env OS_ACTIVITY_DT_MODE=1 --guest-env _OS_ACTIVITY_DT_MODE=1 --guest-env IDROID_GUEST_STDERR=SpringBoard \
             --log load,missing,frames --only SpringBoard /sbin/launchd > "$log" 2>&1 &
           pid=$!
           capture() {
