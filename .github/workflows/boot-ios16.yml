@@ -108,7 +108,8 @@ jobs:
           test ! -e "$ready"
           setsid build/android/ikernel --root "$root" --panel-port 27042 \
             --gpu-record gpu/record/adreno840.igdv \
-            --log load,missing,frames,enter --only SpringBoard /sbin/launchd > "$log" 2>&1 &
+            -e OS_ACTIVITY_DT_MODE=1 -e IDROID_GUEST_STDERR=SpringBoard \
+            --log load,missing,frames --only SpringBoard /sbin/launchd > "$log" 2>&1 &
           pid=$!
           capture() {
             timeout 8s python3 tools/panel.py shot "$RUNNER_TEMP/ios16-screen.png" || true
