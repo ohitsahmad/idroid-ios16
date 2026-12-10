@@ -54,10 +54,24 @@ static NSString* const kInbox = @"/private/var/mobile/Media/iDroidInbox";
 // (Not in /var/run, which the boot makes anew: the app watches the directory.)
 static const char kHomeReady[] = "/private/var/idroid/home-ready";
 
+// Progress of the notify path, appended to a guest file the boot probe prints. Where a
+// registration or a post stops is what tells notifyd not working apart from SpringBoard
+// never finishing its start; a spawned process's stderr does not reach the boot log.
+static void note(const char* what) {
+  mkdir("/private/var/idroid", 0755);
+  int fd = open("/private/var/idroid/notify-selftest", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+  if (fd < 0) return;
+  char line[200];
+  int n = snprintf(line, sizeof line, "%s\n", what);
+  if (n > 0 && write(fd, line, (size_t)n) < 0) fprintf(stderr, "idroid-installd: %s: %s\n", what, strerror(errno));
+  close(fd);
+}
+
 // Whether notifications arrive at all: a name of our own, registered and then posted. The
-// Home Screen marker cannot reach us if this does not, and that is a different fault from
-// SpringBoard never finishing its start. Logged, then on to the real one.
-static void notifySelfTest(const char* when) {
+// Home Screen marker cannot reach us if this does not. Run off the main thread, so a call
+// that blocks shows up as the last line written rather than stopping the observer below.
+static void notifySelfTest(void) {
+  note("test: registering");
   static int token;
   __block volatile bool got = false;
   notify_register_dispatch("com.idroid.notifytest", &token,
@@ -65,35 +79,23 @@ static void notifySelfTest(const char* when) {
     (void)t;
     got = true;
   });
+  note("test: registered");
   notify_post("com.idroid.notifytest");
+  note("test: posted");
   for (int i = 0; i < 50 && !got; ++i) usleep(100 * 1000);
-  // stderr, not NSLog: the guest's stderr is in the kernel log the boot probe keeps. Also a
-  // file, which the host reads whatever the stderr of a spawned process went to.
-  char line[160];
-  snprintf(line, sizeof line, "%s: %s\n", when, got ? "delivered" : "NOT delivered");
-  fprintf(stderr, "idroid-installd: notify self-test %s", line);
-  fflush(stderr);
-  mkdir("/private/var/idroid", 0755);
-  int fd = open("/private/var/idroid/notify-selftest", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
-  if (fd >= 0) {
-    if (write(fd, line, strlen(line)) < 0) fprintf(stderr, "idroid-installd: notify self-test: %s\n", strerror(errno));
-    close(fd);
-  }
+  note(got ? "test: delivered" : "test: NOT delivered");
   notify_cancel(token);
 }
 
 // kHomeReady once SpringBoard says it has finished starting (written whole: the app sees it
 // appear by its name).
 static void watchHome(void) {
-  notifySelfTest("at start");
-  // Again once the system has had a minute to come up: notifyd's own start is part of what
-  // the first test may be measuring.
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC),
-                 dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ notifySelfTest("after 60 s"); });
+  note("watching for the Home Screen marker");
   static int token;
   notify_register_dispatch("com.apple.springboard.finishedstartup", &token,
                            dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(int t) {
     (void)t;
+    note("marker fired");
     mkdir("/private/var/idroid", 0755);
     char part[sizeof kHomeReady + 5];
     snprintf(part, sizeof part, "%s.part", kHomeReady);
@@ -105,6 +107,11 @@ static void watchHome(void) {
     else
       NSLog(@"the Home Screen is up");
   });
+  note("marker observer registered");
+  // The self-test once the observer above is in place, off this thread so a call that blocks
+  // cannot stop the marker from being seen.
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC),
+                 dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ notifySelfTest(); });
 }
 
 // An alert on the iOS screen (it does not wait for the OK).
