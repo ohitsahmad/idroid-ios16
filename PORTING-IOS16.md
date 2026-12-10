@@ -93,12 +93,25 @@ block table says those sectors belong to a stored run, not an empty one.
   `__AUTH`'s 0x80156ae15e707ca0 becomes 0x1de707ca0. Both sites have to be re-derived for iOS 16 by
   symbol rather than by address: the image's exports trie or LC_SYMTAB names the function, and
   the patch's `expect` word confirms the spot.
-- **Mach numbering moved.** Diffing XNU's `.defs` between iOS 16 (`xnu-8792.61.2`) and the
-  version the kernel's tables are generated from (`xnu-12377.1.9`): the `task` subsystem
-  moved 55 of 58 routine IDs, `mach_vm` 14 of 28; `thread_act`, `host_priv`, `semaphore`,
-  `memory_entry` unchanged. BSD syscalls are stable (444 of 445 identical). So `kernel/mig.cpp`
-  needs a per-firmware ID translation, and `kernel/gen/*.inc` regenerated with
-  `tools/gen_mig_names.py` against the iOS 16 XNU.
+- **The Mach routine numbers did not move at all.** Computed the way XNU does, with the
+  repo's own `tools/gen_mig_names.py` against both trees (xnu-8792.61.2 for iOS 16,
+  xnu-12377.1.9 for iOS 27), every one of the 351 routines both versions share keeps its
+  exact message id: `task` 3401 and up, `mach_vm` 4800 and up, `thread_act`, `mach_port`,
+  `mach_host` and the rest alike, subsystem bases and ordinals. What differs is only which
+  routines exist: iOS 27 adds 11 (`mach_vm_range_create` at 4825, the
+  `mach_vm_deferred_reclamation_buffer_*` family, `task_register_hardened_exception_handler`,
+  `mach_memory_entry_get_page_counts`, `io_connect_map_shared_memory` and three more), and
+  iOS 16 has 4 that 27 renamed away (`mach_vm_deferred_reclamation_buffer_init`,
+  `_synchronize`, `_update_reclaimable_bytes`, `vm_allocate_cpm`). BSD syscall numbers are
+  stable the same way: `tools/gen_trap_names.py` against the iOS 16 tree leaves every id in
+  place and only drops six names iOS 16 does not have (`crossarch_trap`, `oslog_coproc`,
+  `oslog_coproc_reg`, `funmount`, `panic_with_data`, `objc_bp_assist_cfg_np`). So the port
+  needs no per-firmware translation: `kernel/gen/mig_names.inc` and
+  `kernel/gen/trap_names.inc` are simply generated from the iOS 16 XNU, and the one place the
+  kernel dispatched on a routine iOS 16 lacks, `mach_vm_range_create`, now carries the number
+  4825 with a comment instead of the generated name. (An earlier note here claimed 55 of 58
+  `task` ids and 14 of 28 `mach_vm` ids moved; that came from diffing the .defs text, not the
+  ids, and is wrong.)
 - **Guest binaries** (`guest/audio`, `guest/dns`, `guest/installer`, `tests/guest`) are built
   `-miphoneos-version-min=27.0`, arm64e. They need the iOS 16 SDK (old Xcode on a macOS
   runner) and `-miphoneos-version-min=16.0`.

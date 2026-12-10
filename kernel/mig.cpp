@@ -471,9 +471,11 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     }
   }
   switch (rq.id) {
-    case gen::MIG_mach_vm_range_create:
-      // malloc's own ranges in the right hole: nothing to reserve in a flat allocator,
-      // fixed mappings into them succeed as long as they are free.
+    case 4825:  // mach_vm_range_create: iOS 27's number, the one routine the kernel
+                // dispatches on that iOS 16 does not have (its mach_vm ends at 4824), so a
+                // 16 guest never sends it. malloc's own ranges in the right hole: nothing to
+                // reserve in a flat allocator, fixed mappings into them succeed as long as
+                // they are free.
       n = r.simple(KERN_SUCCESS);
       return 0;
     case gen::MIG_mach_vm_inherit:
