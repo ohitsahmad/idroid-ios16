@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The guest pieces, built for iOS 16: the version this fork runs. macOS because only Xcode
+# carries the iOS SDK, and Xcode 14 because its SDK is iOS 16's (a newer Xcode's SDK would
+# compile against APIs iOS 16 does not have, whatever the deployment target says).
+name: Guest (iOS 16)
+
+on:
+  push:
+    branches: [ios16, 'ci/**']
+    paths: ['guest/**', 'tests/guest/**', 'scripts/build-guest.sh', 'scripts/build-audio.sh',
+            'scripts/build-dns.sh', 'scripts/build-installer.sh', '.github/workflows/guest-ios16.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Xcode 14, whose SDK is iOS 16
+        run: |
+          xcrun --sdk iphoneos --show-sdk-version
+          xcodebuild -version
+          v="$(xcrun --sdk iphoneos --show-sdk-version)"
+          case "$v" in
+            16.*) ;;
+            *) echo "this image's SDK is $v, not iOS 16's"; exit 1 ;;
+          esac
+
+      - name: the guest programs
+        run: scripts/build-guest.sh
+
+      - name: the audio driver
+        run: scripts/build-audio.sh
+
+      - name: dns
+        run: scripts/build-dns.sh
+
+      - name: the installer
+        run: scripts/build-installer.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: guest-ios16
+          path: |
+            build/guest
+            build/guest-audio
+            build/guest-dns
+            build/guest-installer
