@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // What a daemon does to act for a user's persona and to keep keychain items:
 //  - a voucher with a persona (bank attribute), adopted through libdispatch, makes that
 //    the thread's current persona, and dropping it gives the process's back;

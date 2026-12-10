@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // A fragment function that reads the attachment it draws into (framebuffer fetch), as Core
 // Animation's do, checked pixel by pixel.
 //   metalfetch [WIDTH HEIGHT [FORMAT [CELLS [ROUNDS [HEAP [THREE [SURFACE]]]]]]]

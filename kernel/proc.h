@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Guest processes: one host process each. The process table lives in the shared arena;
 // guest pids are this kernel's own (launchd is 1), mapped to host pids.
 #pragma once
