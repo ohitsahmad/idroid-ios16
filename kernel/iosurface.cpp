@@ -25,8 +25,6 @@
 #include "shm.h"
 #include "vm.h"
 
-namespace idroid { extern char g_exe_path[1024]; }
-
 namespace idroid::iosurface {
 namespace {
 
@@ -363,14 +361,6 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       if (props->pixel_format == 0x26773372 || props->pixel_format == 0x26623338)  // '&w3r', '&b38'
         return kIOReturnUnsupported;
       Props p = *props;
-      // WebKit's opaque w30r tiles stay blank on the Metal bridge. QuartzCore
-      // copies these wide-color tiles as half-floats, so BGRA8 is too small.
-      if (p.pixel_format == 0x77333072 && gpu::present() && strstr(g_exe_path, "/com.apple.WebKit.GPU")) {
-        p.pixel_format = 0x52476841;
-        p.bytes_per_element = 8;
-        p.bytes_per_row = 0;
-        p.alloc_size = 0;
-      }
       if (!layout(p)) return kIOReturnBadArgument;
       uint32_t id = 0;
       // In the surface RAM where the GPU's host has one with room; a file of its own otherwise.

@@ -951,9 +951,20 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     // Guarded descriptors (path, guard*, guardflags, flags, mode): the guard only makes
     // misuse of the fd fatal, so they are plain descriptors here.
     case B_change_fdguard_np: {
-      int flags = fcntl(static_cast<int>(a[0]), F_GETFD);
-      if (flags < 0) return Sys::fail(d::err(errno));
-      if (a[5]) *gp<int>(a[5]) = flags;
+      // (fd, guard*, guardflags, nguard*, nguardflags, fdflagsp*): guards are not enforced
+      // here, but preserve XNU's FD_CLOEXEC transition and return the previous fd flags.
+      int fd = static_cast<int>(a[0]);
+      if (a[5] && !vm::range_in_guest(a[5], sizeof(int))) return Sys::fail(d::EFAULT_);
+      int old_flags = fcntl(fd, F_GETFD);
+      if (old_flags < 0) return Sys::fail(d::err(errno));
+      int new_flags = old_flags;
+      if (a[3] && (a[4] & 2 /*GUARD_DUP*/)) {
+        new_flags = FD_CLOEXEC;
+      } else if (!a[3]) {
+        new_flags = a[5] ? (*gp<int>(a[5]) & FD_CLOEXEC) : 0;
+      }
+      if (new_flags != old_flags && fcntl(fd, F_SETFD, new_flags) < 0) return Sys::fail(d::err(errno));
+      if (a[5]) *gp<int>(a[5]) = old_flags;
       return Sys::ok();
     }
     case B_guarded_open_np: return do_open(d::AT_FDCWD_, a[0], static_cast<int>(a[3]), static_cast<int>(a[4]));
@@ -1421,7 +1432,17 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // legacy condition variables.
       uint32_t cond = static_cast<uint32_t>(a[0]), mutex = static_cast<uint32_t>(a[1]);
       if (mutex) ipc::semaphore_signal(mutex, false);
-      int64_t ns = a[2] ? static_cast<int64_t>(a[4]) * 1000000000 + static_cast<int64_t>(a[5]) : -1;
+      int64_t ns = -1;
+      if (a[2]) {
+        int64_t sec = static_cast<int64_t>(a[4]), nsec = static_cast<int64_t>(a[5]);
+        if (sec < 0) sec = 0;
+        if (nsec < 0) nsec = 0;
+        if (sec > INT64_MAX / 1000000000ll - 1) ns = INT64_MAX;
+        else {
+          int64_t s = sec * 1000000000ll;
+          ns = nsec > INT64_MAX - s ? INT64_MAX : s + nsec;
+        }
+      }
       if (cond) {
         uint64_t kr = ipc::semaphore_wait(cond, ns);
         if (kr == 49) return Sys::fail(d::ETIMEDOUT_);
