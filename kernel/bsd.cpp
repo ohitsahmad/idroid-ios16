@@ -30,6 +30,7 @@
 #include "path.h"
 #include "signals.h"
 #include "threads.h"
+#include "ipc.h"
 #include "kevent.h"
 #include "proc.h"
 #include "trap.h"
@@ -199,7 +200,10 @@ Sys do_mmap(const uint64_t* a) {
     addr = vm::allocate(len, heap ? vm::kHeapRangeLo : (addr ? addr : vm::kAllocHint));
     if (!addr) return Sys::fail(d::ENOMEM_);
   }
-  int lflags = MAP_FIXED | ((flags & d::MAP_SHARED_) ? MAP_SHARED : MAP_PRIVATE);
+  // JavaScriptCore remaps MAP_JIT pages into a writable alias. A private
+  // executable mapping would be copied by remap, leaving the code view empty.
+  bool shared = (flags & d::MAP_SHARED_) || (anon && (flags & d::MAP_JIT_));
+  int lflags = MAP_FIXED | (shared ? MAP_SHARED : MAP_PRIVATE);
   if (anon) lflags |= MAP_ANONYMOUS;
   if (flags & d::MAP_NORESERVE_) lflags |= MAP_NORESERVE;
   memobj::on_unmap(addr, len);
@@ -954,6 +958,23 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_lseek: return host(lseek(static_cast<int>(a[0]), static_cast<off_t>(a[1]), static_cast<int>(a[2])));
     // Guarded descriptors (path, guard*, guardflags, flags, mode): the guard only makes
     // misuse of the fd fatal, so they are plain descriptors here.
+    case B_change_fdguard_np: {
+      // (fd, guard*, guardflags, nguard*, nguardflags, fdflagsp*): guards are not enforced
+      // here, but preserve XNU's FD_CLOEXEC transition and return the previous fd flags.
+      int fd = static_cast<int>(a[0]);
+      if (a[5] && !vm::range_in_guest(a[5], sizeof(int))) return Sys::fail(d::EFAULT_);
+      int old_flags = fcntl(fd, F_GETFD);
+      if (old_flags < 0) return Sys::fail(d::err(errno));
+      int new_flags = old_flags;
+      if (a[3] && (a[4] & 2 /*GUARD_DUP*/)) {
+        new_flags = FD_CLOEXEC;
+      } else if (!a[3]) {
+        new_flags = a[5] ? (*gp<int>(a[5]) & FD_CLOEXEC) : 0;
+      }
+      if (new_flags != old_flags && fcntl(fd, F_SETFD, new_flags) < 0) return Sys::fail(d::err(errno));
+      if (a[5]) *gp<int>(a[5]) = old_flags;
+      return Sys::ok();
+    }
     case B_guarded_open_np: return do_open(d::AT_FDCWD_, a[0], static_cast<int>(a[3]), static_cast<int>(a[4]));
     case B_guarded_open_dprotected_np: return do_open(d::AT_FDCWD_, a[0], static_cast<int>(a[3]), static_cast<int>(a[6]));
     case B_open: case B_open_nocancel: return do_open(d::AT_FDCWD_, a[0], static_cast<int>(a[1]), static_cast<int>(a[2]));
@@ -1424,10 +1445,20 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // (cond_sem, mutex_sem, timeout, relative, tv_sec, tv_nsec): nanosleep and the
       // legacy condition variables.
       uint32_t cond = static_cast<uint32_t>(a[0]), mutex = static_cast<uint32_t>(a[1]);
-      if (mutex) threads::semaphore_signal(mutex, false);
-      int64_t ns = a[2] ? static_cast<int64_t>(a[4]) * 1000000000 + static_cast<int64_t>(a[5]) : -1;
+      if (mutex) ipc::semaphore_signal(mutex, false);
+      int64_t ns = -1;
+      if (a[2]) {
+        int64_t sec = static_cast<int64_t>(a[4]), nsec = static_cast<int64_t>(a[5]);
+        if (sec < 0) sec = 0;
+        if (nsec < 0) nsec = 0;
+        if (sec > INT64_MAX / 1000000000ll - 1) ns = INT64_MAX;
+        else {
+          int64_t s = sec * 1000000000ll;
+          ns = nsec > INT64_MAX - s ? INT64_MAX : s + nsec;
+        }
+      }
       if (cond) {
-        uint64_t kr = threads::semaphore_wait(cond, ns);
+        uint64_t kr = ipc::semaphore_wait(cond, ns);
         if (kr == 49) return Sys::fail(d::ETIMEDOUT_);
         if (kr == 0) return Sys::ok();
       }
