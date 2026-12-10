@@ -55,6 +55,14 @@ correct physical address, full length). The read that fails at 0x200000 is on a 
 `decmpfs`-compressed files. So the next step is the compressed-file path (which decmpfs
 variant iOS 16 uses), not the extent tree.
 
+### Chunk magics (checked, not yet needed)
+
+The 0x80000007 runs in the iOS 16 image are not one codec: 3,364 carry the `bvx2` magic
+(LZVN) and 4 carry `bvxn` (LZFSE), each with a 12-byte header (magic, uncompressed size,
+compressed size). `dmg.go` currently hands every run to the LZFSE decoder, which also accepts
+the `bvx2` runs, so the image still reads correctly end to end; dispatching on the magic was
+tried and changed nothing about the failure below, so it is not the cause.
+
 ## Found, not yet done
 
 - **Shared cache is split.** iOS 16's cache is `dyld_shared_cache_arm64e` plus `.01` … `.NN`
