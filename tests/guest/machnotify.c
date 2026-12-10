@@ -4,8 +4,12 @@
 // - MACH_NOTIFY_SEND_POSSIBLE with sync=0 arms dead-name detection (used by
 //   libdispatch's DISPATCH_SOURCE_TYPE_MACH_SEND, which launchd uses to wait for
 //   a killed service's dynamically registered endpoints to quiesce).
-// - Replacing or cancelling notifications returns the previous send-once right.
+// - Replacing or cancelling notifications returns the previous send-once right,
+//   or MACH_PORT_DEAD if the notify port died (even after its slot is recycled).
+// - Send-once targets deliver MACH_NOTIFY_DEAD_NAME when their receiver dies.
 // - Deleting a name with an armed notification delivers MACH_NOTIFY_PORT_DELETED.
+// - A task exiting with the last send right to a handle-backed kernel object
+//   (memory entry) sends only one PORT_DELETED notification, not DEAD_NAME too.
 // - A killed task holding both receive and send rights on a port with
 //   MACH_NOTIFY_PORT_DESTROYED still drops its send rights on exit.
 #include <dispatch/dispatch.h>
@@ -61,8 +65,8 @@ static int expect_empty(mach_port_t port, mach_msg_timeout_t ms) {
   return 0;
 }
 
-// Spawn a child that owns a fresh receive right and sends a send right back to us.
-static pid_t spawn_peer_port(mach_port_t* send_out) {
+// Spawn a child that owns a fresh receive right and sends a right (MAKE_SEND or MAKE_SEND_ONCE) back.
+static pid_t spawn_peer_right(mach_msg_type_name_t disp, mach_port_t* right_out) {
   mach_port_t self = mach_task_self();
   mach_port_t chan = MACH_PORT_NULL, old_boot = MACH_PORT_NULL;
   if (mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &chan) != KERN_SUCCESS) return -1;
@@ -90,7 +94,7 @@ static pid_t spawn_peer_port(mach_port_t* send_out) {
     msg.h.msgh_id = 0x1001;
     msg.body.msgh_descriptor_count = 1;
     msg.port.name = ep;
-    msg.port.disposition = MACH_MSG_TYPE_MAKE_SEND;
+    msg.port.disposition = disp;
     msg.port.type = MACH_MSG_PORT_DESCRIPTOR;
     mach_msg(&msg.h, MACH_SEND_MSG, sizeof msg, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
     while (1) pause();
@@ -112,15 +116,101 @@ static pid_t spawn_peer_port(mach_port_t* send_out) {
     waitpid(pid, NULL, 0);
     return -1;
   }
-  *send_out = rm.port.name;
+  *right_out = rm.port.name;
   return pid;
+}
+
+static pid_t spawn_peer_port(mach_port_t* send_out) {
+  return spawn_peer_right(MACH_MSG_TYPE_MAKE_SEND, send_out);
 }
 
 int main(void) {
   int bad = 0;
   mach_port_t self = mach_task_self();
 
-  // 1. MACH_NOTIFY_SEND_POSSIBLE with sync=0 arms dead-name notification on SIGKILL.
+  // 1. Recycled notify-port slot must not return a live right to an unrelated port or
+  //    deliver notifications to it (run first while port_free_q is near-empty).
+  {
+    int ok = 1;
+    mach_port_t t1 = MACH_PORT_NULL, t2 = MACH_PORT_NULL, t3 = MACH_PORT_NULL, t4 = MACH_PORT_NULL;
+    mach_port_t np1 = MACH_PORT_NULL, np2 = MACH_PORT_NULL, np3 = MACH_PORT_NULL, np4 = MACH_PORT_NULL;
+    mach_port_t prev = MACH_PORT_NULL;
+    mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &t1);
+    mach_port_insert_right(self, t1, t1, MACH_MSG_TYPE_MAKE_SEND);
+    mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &t2);
+    mach_port_insert_right(self, t2, t2, MACH_MSG_TYPE_MAKE_SEND);
+    mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &t3);
+    mach_port_insert_right(self, t3, t3, MACH_MSG_TYPE_MAKE_SEND);
+    mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &t4);
+    mach_port_insert_right(self, t4, t4, MACH_MSG_TYPE_MAKE_SEND);
+    mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &np1);
+    mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &np2);
+    mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &np3);
+    mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &np4);
+
+    if (mach_port_request_notification(self, t1, MACH_NOTIFY_SEND_POSSIBLE, 0, np1,
+                                       MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev) != KERN_SUCCESS) ok = 0;
+    if (mach_port_request_notification(self, t2, MACH_NOTIFY_SEND_POSSIBLE, 0, np2,
+                                       MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev) != KERN_SUCCESS) ok = 0;
+    if (mach_port_request_notification(self, t3, MACH_NOTIFY_NO_SENDERS, 0, np3,
+                                       MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev) != KERN_SUCCESS) ok = 0;
+    if (mach_port_request_notification(self, t4, MACH_NOTIFY_SEND_POSSIBLE, 0, np4,
+                                       MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev) != KERN_SUCCESS) ok = 0;
+    mach_port_destruct(self, np1, 0, 0);
+    mach_port_destruct(self, np2, 0, 0);
+    mach_port_destruct(self, np3, 0, 0);
+    mach_port_destruct(self, np4, 0, 0);
+
+    // Exhaust fresh port slots so the next batch pops np1/np2/np3 from the FIFO free queue.
+    for (int i = 0; i < 65000; ++i) {
+      mach_port_t tmp = MACH_PORT_NULL;
+      if (mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &tmp) != KERN_SUCCESS) { ok = 0; break; }
+      mach_port_destruct(self, tmp, 0, 0);
+    }
+    enum { kKept = 700 };
+    static mach_port_t kept[kKept];
+    int nkept = 0;
+    for (int i = 0; i < kKept; ++i) {
+      if (mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &kept[i]) != KERN_SUCCESS) { ok = 0; break; }
+      ++nkept;
+    }
+
+    // Cancelling after slot reuse must still return MACH_PORT_DEAD, not a right to a kept port.
+    prev = MACH_PORT_NULL;
+    if (mach_port_request_notification(self, t1, MACH_NOTIFY_SEND_POSSIBLE, 0, MACH_PORT_NULL,
+                                       MACH_MSG_TYPE_MOVE_SEND_ONCE, &prev) != KERN_SUCCESS ||
+        prev != MACH_PORT_DEAD) {
+      printf("  recycled dn cancel prev=%#x\n", prev);
+      ok = 0;
+    }
+    prev = MACH_PORT_NULL;
+    if (mach_port_request_notification(self, t3, MACH_NOTIFY_NO_SENDERS, 0, MACH_PORT_NULL,
+                                       MACH_MSG_TYPE_MOVE_SEND_ONCE, &prev) != KERN_SUCCESS ||
+        prev != MACH_PORT_DEAD) {
+      printf("  recycled ns cancel prev=%#x\n", prev);
+      ok = 0;
+    }
+    // Destroying t2 (PORT_DELETED path) and t4's receive right (DEAD_NAME path) must not
+    // deliver notifications to any recycled kept port or add a dead-name notification ref.
+    mach_port_destruct(self, t2, -1, 0);
+    mach_port_destruct(self, t4, 0, 0);
+    mach_port_urefs_t t4_refs = 0;
+    if (mach_port_get_refs(self, t4, MACH_PORT_RIGHT_DEAD_NAME, &t4_refs) != KERN_SUCCESS || t4_refs != 1) {
+      printf("  recycled t4 dead_refs=%u\n", t4_refs);
+      ok = 0;
+    }
+    mach_port_deallocate(self, t4);
+    for (int i = 0; i < nkept; ++i) {
+      if (expect_empty(kept[i], 0) != 0) { ok = 0; break; }
+    }
+    for (int i = 0; i < nkept; ++i) mach_port_destruct(self, kept[i], 0, 0);
+    mach_port_destruct(self, t1, -1, 0);
+    mach_port_destruct(self, t3, -1, 0);
+    printf("recycled notify slot aba: %s\n", ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
+
+  // 2. MACH_NOTIFY_SEND_POSSIBLE with sync=0 arms dead-name notification on SIGKILL.
   {
     int ok = 1;
     mach_port_t peer = MACH_PORT_NULL, np = MACH_PORT_NULL, prev = MACH_PORT_NULL;
@@ -150,7 +240,61 @@ int main(void) {
     bad += !ok;
   }
 
-  // 2. Replacing/cancelling notifications returns previous send-once right, and
+  // 3. Send-once target with MACH_NOTIFY_SEND_POSSIBLE (sync=0) receives DEAD_NAME
+  //    when the receiver dies, and PORT_DELETED when deallocated live.
+  {
+    int ok = 1;
+    mach_port_t so = MACH_PORT_NULL, np = MACH_PORT_NULL, prev = MACH_PORT_NULL;
+    pid_t pid = spawn_peer_right(MACH_MSG_TYPE_MAKE_SEND_ONCE, &so);
+    if (pid <= 0) {
+      ok = 0;
+    } else if (mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &np) != KERN_SUCCESS) {
+      ok = 0;
+      kill(pid, SIGKILL);
+      waitpid(pid, NULL, 0);
+      mach_port_deallocate(self, so);
+    } else {
+      kern_return_t kr = mach_port_request_notification(
+          self, so, MACH_NOTIFY_SEND_POSSIBLE, 0, np, MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev);
+      if (kr != KERN_SUCCESS || prev != MACH_PORT_NULL) ok = 0;
+      if (expect_empty(np, 50) != 0) ok = 0;
+      kill(pid, SIGKILL);
+      waitpid(pid, NULL, 0);
+      if (recv_notify(np, MACH_NOTIFY_DEAD_NAME, so, 2000) != 0) ok = 0;
+      mach_port_urefs_t refs = 0;
+      if (mach_port_get_refs(self, so, MACH_PORT_RIGHT_DEAD_NAME, &refs) != KERN_SUCCESS || refs != 2) ok = 0;
+      if (mach_port_deallocate(self, so) != KERN_SUCCESS) ok = 0;
+      if (mach_port_deallocate(self, so) != KERN_SUCCESS) ok = 0;
+      mach_port_destruct(self, np, 0, 0);
+    }
+
+    // Live send-once target: deallocate while armed delivers PORT_DELETED.
+    mach_port_t so2 = MACH_PORT_NULL, np2 = MACH_PORT_NULL;
+    pid_t pid2 = spawn_peer_right(MACH_MSG_TYPE_MAKE_SEND_ONCE, &so2);
+    if (pid2 <= 0) {
+      ok = 0;
+    } else if (mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &np2) != KERN_SUCCESS) {
+      ok = 0;
+      kill(pid2, SIGKILL);
+      waitpid(pid2, NULL, 0);
+      mach_port_deallocate(self, so2);
+    } else {
+      prev = MACH_PORT_NULL;
+      if (mach_port_request_notification(self, so2, MACH_NOTIFY_SEND_POSSIBLE, 0, np2,
+                                         MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev) != KERN_SUCCESS ||
+          prev != MACH_PORT_NULL) ok = 0;
+      if (mach_port_deallocate(self, so2) != KERN_SUCCESS) ok = 0;
+      if (recv_notify(np2, MACH_NOTIFY_PORT_DELETED, so2, 1000) != 0) ok = 0;
+      kill(pid2, SIGKILL);
+      waitpid(pid2, NULL, 0);
+      if (expect_empty(np2, 50) != 0) ok = 0;
+      mach_port_destruct(self, np2, 0, 0);
+    }
+    printf("send_once target dead_name+deleted: %s\n", ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
+
+  // 4. Replacing/cancelling notifications returns previous send-once right, and
   //    MACH_NOTIFY_SEND_POSSIBLE with sync=1 fires immediately.
   {
     int ok = 1;
@@ -193,7 +337,7 @@ int main(void) {
     bad += !ok;
   }
 
-  // 3. Deleting a name with an armed notification delivers MACH_NOTIFY_PORT_DELETED.
+  // 5. Deleting a name with an armed notification delivers MACH_NOTIFY_PORT_DELETED.
   {
     int ok = 1;
     mach_port_t peer = MACH_PORT_NULL, np = MACH_PORT_NULL, prev = MACH_PORT_NULL;
@@ -219,7 +363,86 @@ int main(void) {
     bad += !ok;
   }
 
-  // 4. Killed task holding BOTH receive and send rights on a port with
+  // 6. Task exiting with the last send right to a handle-backed kernel object (memory
+  //    entry) with an armed notification sends ONLY one PORT_DELETED, never DEAD_NAME too.
+  {
+    int ok = 1;
+    mach_port_t chan = MACH_PORT_NULL, np = MACH_PORT_NULL, old_boot = MACH_PORT_NULL;
+    mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &chan);
+    mach_port_insert_right(self, chan, chan, MACH_MSG_TYPE_MAKE_SEND);
+    mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &np);
+    task_get_special_port(self, TASK_BOOTSTRAP_PORT, &old_boot);
+    task_set_special_port(self, TASK_BOOTSTRAP_PORT, chan);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+      mach_port_t cself = mach_task_self();
+      mach_port_t to_parent = MACH_PORT_NULL, inbox = MACH_PORT_NULL;
+      task_get_special_port(cself, TASK_BOOTSTRAP_PORT, &to_parent);
+      mach_port_allocate(cself, MACH_PORT_RIGHT_RECEIVE, &inbox);
+      mach_msg_header_t req = {0};
+      req.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE);
+      req.msgh_size = sizeof req;
+      req.msgh_remote_port = to_parent;
+      req.msgh_local_port = inbox;
+      req.msgh_id = 0x3001;
+      mach_msg(&req, MACH_SEND_MSG, sizeof req, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
+
+      port_msg_t got = {0};
+      if (mach_msg(&got.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof got, inbox, 5000, MACH_PORT_NULL) !=
+          KERN_SUCCESS) _exit(2);
+      memory_object_size_t sz = 16384;
+      mach_port_t entry = MACH_PORT_NULL, prev = MACH_PORT_NULL;
+      if (mach_make_memory_entry_64(cself, &sz, 0, MAP_MEM_NAMED_CREATE | VM_PROT_READ | VM_PROT_WRITE,
+                                    &entry, MACH_PORT_NULL) != KERN_SUCCESS) _exit(4);
+      if (mach_port_request_notification(cself, entry, MACH_NOTIFY_SEND_POSSIBLE, 0, got.port.name,
+                                         MACH_MSG_TYPE_MOVE_SEND_ONCE, &prev) != KERN_SUCCESS) _exit(5);
+      // Exit immediately while holding the last send right to the memory entry.
+      _exit(0);
+    }
+
+    task_set_special_port(self, TASK_BOOTSTRAP_PORT, old_boot);
+    if (old_boot != MACH_PORT_NULL) mach_port_deallocate(self, old_boot);
+
+    if (pid < 0) {
+      ok = 0;
+    } else {
+      struct { mach_msg_header_t h; mach_msg_trailer_t t; } req = {0};
+      if (mach_msg(&req.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof req, chan, 5000, MACH_PORT_NULL) !=
+          KERN_SUCCESS) {
+        ok = 0;
+        kill(pid, SIGKILL);
+        waitpid(pid, NULL, 0);
+      } else {
+        struct {
+          mach_msg_header_t h;
+          mach_msg_body_t body;
+          mach_msg_port_descriptor_t port;
+        } reply = {0};
+        reply.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0) | MACH_MSGH_BITS_COMPLEX;
+        reply.h.msgh_size = sizeof reply;
+        reply.h.msgh_remote_port = req.h.msgh_remote_port;
+        reply.h.msgh_id = 0x3002;
+        reply.body.msgh_descriptor_count = 1;
+        reply.port.name = np;
+        reply.port.disposition = MACH_MSG_TYPE_MAKE_SEND_ONCE;
+        reply.port.type = MACH_MSG_PORT_DESCRIPTOR;
+        if (mach_msg(&reply.h, MACH_SEND_MSG, sizeof reply, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL) != KERN_SUCCESS) {
+          ok = 0;
+        }
+        int st = 0;
+        if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st) || WEXITSTATUS(st) != 0) ok = 0;
+        if (recv_notify(np, MACH_NOTIFY_PORT_DELETED, MACH_PORT_NULL, 2000) != 0) ok = 0;
+        if (expect_empty(np, 100) != 0) ok = 0;
+      }
+    }
+    mach_port_destruct(self, chan, -1, 0);
+    mach_port_destruct(self, np, 0, 0);
+    printf("task_exit handle_object single notify: %s\n", ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
+
+  // 7. Killed task holding BOTH receive and send rights on a port with
   //    MACH_NOTIFY_PORT_DESTROYED drops its send right so NO_SENDERS fires.
   {
     int ok = 1;
@@ -341,7 +564,7 @@ int main(void) {
     bad += !ok;
   }
 
-  // 5. mach_port_deallocate accepts NULL/DEAD, and cancelling after notify port died returns DEAD.
+  // 8. mach_port_deallocate accepts NULL/DEAD, and cancelling after notify port died returns DEAD.
   {
     int ok = 1;
     if (mach_port_deallocate(self, MACH_PORT_NULL) != KERN_SUCCESS) ok = 0;
@@ -366,7 +589,7 @@ int main(void) {
     bad += !ok;
   }
 
-  // 6. DISPATCH_SOURCE_TYPE_MACH_SEND fires DISPATCH_MACH_SEND_DEAD on SIGKILL,
+  // 9. DISPATCH_SOURCE_TYPE_MACH_SEND fires DISPATCH_MACH_SEND_DEAD on SIGKILL,
   //    and cancelling a live source cleans up cleanly.
   //    (Pre-spawn both peers before spinning up libdispatch worker threads.)
   {
