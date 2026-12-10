@@ -56,11 +56,21 @@ block table says those sectors belong to a stored run, not an empty one.
 
 ## Found, not yet done
 
-- **Shared cache is split.** iOS 16's cache is `dyld_shared_cache_arm64e` plus `.01` … `.NN`
-  (about 20 files, 1.5 GB total). The main file holds one 0.4 MB mapping at 0x180000000.
-  `tools/fwprep/cache.go` assumes iOS 27's header layout; the fields it reads at 0x10/0x14
-  (mappingOffset/Count) do match, but the slide-info table it reads at 0x138/0x13c points at
-  zeroes in these files, so the offsets must be re-derived for iOS 16's `dyld_cache_header`.
+- **The shared cache is split, and has no slide info.** `System/Library/Caches/com.apple.dyld/`
+  holds `dyld_shared_cache_arm64e` (376 KB: a header, one mapping, and the subcache table) plus
+  19 subcache files `.01` to `.19`, 3.3 GB together. Every one of them, main file and subcache
+  alike, puts its mapping table at file offset 0x200 (offset 512, count 1) and maps the whole
+  file at offset 0. The subcache table is at 175,024 in the main file, 56 bytes an entry:
+  uuid[16], cache VM offset[8], suffix[4] (".01"), 28 bytes reserved. The main file covers
+  0x180000000 + 0x5c000, and the subcaches follow it in address order (`.01` at 0x18005c000,
+  `.07` at 0x19385c000, `.19` at 0x1bbc60000).
+- **The rebases are chained fixups, not slide info.** The main file's mapping-with-slide record
+  has slide offset and size zero, and no v5 table appears in a subcache's first megabyte. Every
+  image instead carries LC_DYLD_CHAINED_FIXUPS (0x80000033) pointing at its own
+  `dyld_chained_starts_in_image` (the first image of `.01` keeps an 8,368-byte blob at file
+  offset 0x7c472c8). So `cache.go`'s `applySlideV5` has nothing to apply here: the port needs a
+  chained-fixup walker that turns each ARM64e chain link into a plain pointer, as dyld does at
+  fixup time, and it replaces the slide-info pass rather than adding to it.
 - **Mach numbering moved.** Diffing XNU's `.defs` between iOS 16 (`xnu-8792.61.2`) and the
   version the kernel's tables are generated from (`xnu-12377.1.9`): the `task` subsystem
   moved 55 of 58 routine IDs, `mach_vm` 14 of 28; `thread_act`, `host_priv`, `semaphore`,
