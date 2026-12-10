@@ -11,9 +11,13 @@
 #
 # `guest` runs the guest tests (scripts/test-guest.sh) on the firmware, which the runner
 # makes itself as a phone does: the IPSW from Apple's servers (the app's FirmwareDownload.java
-# has the same address), then `fwprep install`. Nothing of the firmware is kept after the
-# run, neither as an artifact nor in a cache. That is 11.4 GB to fetch every time, so for
-# now not on pull requests: pushes to main and ci/**, and by hand.
+# has the same address), then `fwprep install`, three minutes together. Nothing of the
+# firmware is kept after the run, neither as an artifact nor in a cache.
+#
+# It then compares this ikernel with the one of the base (a pull request's target branch; the
+# commit before, on main) by the guest's timings of its basic operations, the two run in turn
+# on the same runner (scripts/bench-compare.py, which says when an operation counts as
+# slower). The table is in the run's summary.
 name: Test
 
 on:
@@ -41,6 +45,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # the base's commit, built beside this one
       - name: NDK
         run: |
           NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
@@ -52,11 +58,33 @@ jobs:
         run: scripts/build.sh
       - name: Host tests
         run: scripts/test-host.sh build
+      # The base's ikernel, for the comparison of the two (the guest job). A pull request is
+      # checked out merged into its target branch, whose commit is the merge's first parent.
+      - name: ikernel of the base
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT" in
+            pull_request) BASE=$(git rev-parse HEAD^1) ;;
+            push) if [ "$GITHUB_REF" = refs/heads/main ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+                    BASE=$BEFORE
+                  else
+                    BASE=$(git merge-base origin/main HEAD)
+                  fi ;;
+            *) BASE=$(git merge-base origin/main HEAD) ;;
+          esac
+          [ "$BASE" != "$(git rev-parse HEAD)" ] || BASE=$(git rev-parse HEAD^)
+          echo "base: $(git log -1 --format='%h %s' "$BASE")"
+          git worktree add -q --detach "$RUNNER_TEMP/base" "$BASE"
+          "$RUNNER_TEMP/base/scripts/build.sh"
+          cp "$RUNNER_TEMP/base/build/android/ikernel" build/android/ikernel-base
       - uses: actions/upload-artifact@v7
         with:
           name: android-arm64
           path: |
             build/android/ikernel
+            build/android/ikernel-base
             build/host/locktest
           if-no-files-found: error
 
@@ -110,7 +138,6 @@ jobs:
           exit 0
 
   guest-build:
-    if: github.event_name != 'pull_request'
     runs-on: xcode-27
     timeout-minutes: 20
     env:
@@ -128,30 +155,13 @@ jobs:
           if-no-files-found: error
 
   guest:
-    if: github.event_name != 'pull_request'
     needs: [build, guest-build]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     env:
       IDROID_TARGET: local
-      IDROID_LOCAL_DIR: /mnt/idroid
+      IDROID_LOCAL_DIR: ${{ github.workspace }}/work/local
     steps:
-      - name: Room for the firmware
-        run: |
-          df -h / /mnt || true
-          # What the image carries and this job does not use.
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
-            /usr/share/swift /usr/local/share/powershell /opt/hostedtoolcache/CodeQL
-          sudo docker image prune -af >/dev/null 2>&1 || true
-          # The larger of the two disks holds the IPSW and the root.
-          if [ "$(df --output=avail /mnt | tail -1)" -lt "$(df --output=avail / | tail -1)" ]; then
-            echo "IDROID_LOCAL_DIR=$HOME/idroid" >> "$GITHUB_ENV"
-            mkdir -p "$HOME/idroid"
-          else
-            sudo mkdir -p /mnt/idroid && sudo chown "$(id -u):$(id -g)" /mnt/idroid
-          fi
-          df -h / /mnt || true
-          nproc; free -g | sed -n 2p
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
@@ -165,9 +175,15 @@ jobs:
         with:
           name: guest
           path: build/guest
+      - name: Room for the firmware
+        run: |
+          # The IPSW (11.4 GB) and the root made of it (22 GB) are there together.
+          df -h /
+          mkdir -p "$IDROID_LOCAL_DIR"
+          [ "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40 ]
       - name: fwprep
         run: |
-          chmod 755 build/android/ikernel build/host/locktest build/guest/*
+          chmod 755 build/android/ikernel build/android/ikernel-base build/host/locktest build/guest/*
           scripts/build-fwprep.sh host
       - name: IPSW
         run: |
@@ -186,6 +202,7 @@ jobs:
         run: |
           scripts/run.sh /usr/local/bin/hello 2>&1 | tail -20 || true
           time scripts/test-guest.sh
-      - name: Timings of the kernel's basic operations
-        if: always()
-        run: scripts/run.sh /usr/local/bin/bench 2>&1 | tail -20 || true
+      - name: Basic operations, base against head
+        run: |
+          scripts/bench-compare.py --summary "$GITHUB_STEP_SUMMARY" "$IDROID_LOCAL_DIR/root" \
+            build/android/ikernel-base build/android/ikernel
