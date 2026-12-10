@@ -24,8 +24,9 @@ import (
 // signed pointer is the plain pointer. This does once, in place, what the kernel and dyld
 // would do at every boot:
 //
-//   - applies slide info v5 with slide 0: every chained rebase becomes the raw pointer
-//     (regular: value_add + offset | high8 << 56; auth: value_add + offset, no signature);
+//   - applies the slide info the cache carries, with slide 0: every chained rebase becomes
+//     the raw pointer (regular: value_add + offset | high8 << 56; auth: value_add + offset,
+//     no signature). iOS 16's cache is v3, one 8-byte chain a page; iOS 27's is v5;
 //   - rewrites `mrs xN, tpidrro_el0` to `mov xN, x18` in executable mappings (Linux keeps
 //     TPIDRRO_EL0 at zero; ikernel keeps the guest's thread pointer in x18, which Apple's
 //     ABI leaves to the platform);
@@ -118,6 +119,50 @@ func applySlideV5(b []byte, m mapping) (int, error) {
 				value = valueAdd + offset
 			} else {
 				value = (valueAdd + offset) | ((raw>>34)&0xFF)<<56
+			}
+			le.PutUint64(b[loc:], value)
+			fixed++
+			if next == 0 {
+				break
+			}
+			loc += next * 8
+		}
+	}
+	return fixed, nil
+}
+
+// applySlideV3 is the slide info iOS 16's cache carries (dyld_cache_slide_info3): a page's
+// rebases are one chain of 8-byte pointers, the first at page_starts[page] bytes into the
+// page (0xFFFF for a page with none, and the later steps counted in pointers), each
+// holding 51 bits of plain address or 32 bits from the cache base for an authenticated
+// one, and 11 bits of how many pointers on to the next. dyld's SharedCacheRuntime.cpp
+// walks it the same way ("initial offset is byte based").
+func applySlideV3(b []byte, m mapping) (int, error) {
+	s := b[m.sfoff:]
+	version, pageSize := le.Uint32(s), le.Uint32(s[4:])
+	if version != 3 {
+		return 0, fmt.Errorf("slide info v%d not handled (mapping at %#x)", version, m.addr)
+	}
+	count, valueAdd := uint64(le.Uint32(s[8:])), le.Uint64(s[16:])
+	end := m.foff + m.size
+	fixed := 0
+	for page := uint64(0); page < count; page++ {
+		start := le.Uint16(s[24+page*2:])
+		if start == pageAttrNoRebase {
+			continue
+		}
+		loc := m.foff + page*uint64(pageSize) + uint64(start) // the first offset is in bytes
+		for {
+			if loc+8 > end {
+				return fixed, fmt.Errorf("slide info v3 chain past the mapping at %#x", m.addr)
+			}
+			raw := le.Uint64(b[loc:])
+			next := (raw >> 51) & 0x7FF
+			var value uint64
+			if raw>>63 != 0 {
+				value = valueAdd + raw&0xFFFFFFFF
+			} else {
+				value = ((raw >> 43) & 0xFF)<<56 | raw&0x7FFFFFFFFFFF
 			}
 			le.PutUint64(b[loc:], value)
 			fixed++
@@ -462,7 +507,11 @@ func prepareCacheFile(path string, o Options) error {
 			if m.sfsize == 0 {
 				continue
 			}
-			if _, err := applySlideV5(b, m); err != nil {
+			apply := applySlideV5
+			if le.Uint32(b[m.sfoff:]) == 3 {
+				apply = applySlideV3
+			}
+			if _, err := apply(b, m); err != nil {
 				return err
 			}
 		}

@@ -65,26 +65,31 @@ block table says those sectors belong to a stored run, not an empty one.
   uuid[16], cache VM offset[8], suffix[4] (".01"), 28 bytes reserved. The main file covers
   0x180000000 + 0x5c000, and the subcaches follow it in address order (`.01` at 0x18005c000,
   `.07` at 0x19385c000, `.19` at 0x1bbc60000).
-- **The rebases are chained fixups, and their start table is not in the image.** The mapping-
-  with-slide record has slide offset and size zero in every file, so there is no slide table to
-  apply. The chain words are already in the data: a `__AUTH` slot such as 0x800d6ae15e707ca0 is
-  an ARM64e auth rebase whose target is cache-base relative (0x5e707ca0 + 0x180000000), and a
-  `__DATA_DIRTY` slot such as 0x80001e5493200 is a plain rebase holding an absolute cache
-  address. What no cache image has is LC_DYLD_CHAINED_FIXUPS (0x80000034): I checked the first
-  60 images and found zero, and the command the first image does carry, 0x80000033, is
-  LC_DYLD_EXPORTS_TRIE, not a fixups pointer. An image's fixups command offset is therefore not
-  a file offset into anything (the 0x7c472c8 figure from the first image is an exports-trie
-  dataoff, which is why no `dyld_chained_fixups_header` exists at it in any of the 46 files).
-  Where the starts really live is dyld4's prebuilt loader set: header field at 0x148
-  (`dylibsPBLSetAddr`) reads 0x224f79de0, and the record there has magic `d4ps`, then a version
-  hash, `loadersArrayOffset` 0xca8e8, `loadersArrayCount` 2,725 (exactly the image count) and
-  80-byte `PrebuiltLoader` records. Each record carries the per-image fixup blob dyld walks
-  (`dyld_chained_starts_in_image`, with the bind table and the ARM64e pointer format). So the
-  work item is a `PrebuiltLoaderSet` reader in `tools/fwprep`: resolve 0x148 through the region
-  table, walk the 2,725 records, pull each fixup blob, and decode the chains (formats 1, 9, 10
-  and 12 for arm64e) into plain pointers. It replaces `applySlideV5` rather than adding to it.
-  A first pass at this exists in git history only as the deleted `chained.go`: it assumed the
-  per-image LC and is not usable.
+- **The rebases are slide info v3, in `.27.dylddata`, and `cache.go` now applies it.** The
+  cache header's `mappingWithSlideOffset` is 0x238, one entry a file, 56 bytes each: address,
+  size, fileOffset, slideInfoFileOffset, slideInfoFileSize, flags, maxProt, initProt. The
+  numbered subcaches carry no slide info (it is zero in all of them): every rebase in the
+  cache is in a data mapping, and the data mappings live together in `.27.dylddata` (183 MB,
+  six mappings, five with slide info). That slide info is **version 3**
+  (`dyld_cache_slide_info3`): page size 0x1000, 11,832 / 11,992 / 11,444 / 9,224 pages a
+  mapping, `auth_value_add` 0x180000000 (the cache base). A page's rebases are one chain of
+  8-byte pointers: `page_starts[page]` is the first one's offset **in bytes** (0xFFFF for a
+  page with none), each later step's `offsetToNextPointer` counts pointers, an authenticated
+  pointer's target is `auth_value_add + its low 32 bits`, and a plain one is
+  `((raw >> 43) & 0xFF) << 56 | raw & 0x7FFFFFFFFFFF`. That is `dyld/SharedCacheRuntime.cpp`'s
+  own v3 walk ("initial offset is byte based"), and `applySlideV3` in `cache.go` does it with
+  slide 0. On the whole `.27.dylddata` it rewrote 12,677,032 slots and every one is a cache
+  address afterwards; 11,654 of them keep a nonzero top byte, which is the format's high8 and
+  not an error. iOS 27's cache is version 5 instead, which the fork already handled, so the
+  pass now takes whichever version a mapping carries. A whole cache of 45 files prepares in
+  about 4 seconds.
+- **The code patch table is iOS 27's addresses.** `codePatches` in `cache.go` patches
+  QuartzCore at 0x184301BB4 (`CA::WindowServer::AccelServer::renderer()`, to the software
+  renderer) and 0x1846BA540 (`CAMetalContextCreate`, to return NULL); on iOS 16 those
+  addresses hold other code (0x2c4e2c52 at the first, and the `expect` check correctly refuses
+  to patch it), so `fwprep cache` stops there. Both sites have to be re-derived for iOS 16 by
+  symbol rather than by address: the image's exports trie or LC_SYMTAB names the function, and
+  the patch's `expect` word confirms the spot.
 - **Mach numbering moved.** Diffing XNU's `.defs` between iOS 16 (`xnu-8792.61.2`) and the
   version the kernel's tables are generated from (`xnu-12377.1.9`): the `task` subsystem
   moved 55 of 58 routine IDs, `mach_vm` 14 of 28; `thread_act`, `host_priv`, `semaphore`,
