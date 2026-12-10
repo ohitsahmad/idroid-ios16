@@ -26,6 +26,9 @@ struct Request {
   uint32_t data_size = 0;
   uint32_t nports = 0;
   uint32_t ports[8] = {};
+  uint64_t ool_ports_addr = 0;
+  uint32_t ool_ports_count = 0;
+  bool has_ool_ports = false;
 };
 
 // Locates the inline data and the port descriptors of a request.

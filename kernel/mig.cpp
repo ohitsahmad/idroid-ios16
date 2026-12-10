@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "log.h"
+#include "loader.h"
 #include "vm.h"
 #include "threads.h"
 #include "ipc.h"
@@ -258,6 +259,12 @@ bool parse(Request& rq) {
         p += 12;
       } else {
         if (end - p < 16) return false;
+        if (type == 2) {  // OOL port array descriptor
+          if (rq.has_ool_ports && rq.id == gen::MIG_mach_ports_register) return false;
+          rq.has_ool_ports = true;
+          memcpy(&rq.ool_ports_addr, p, 8);
+          memcpy(&rq.ool_ports_count, p + 12, 4);
+        }
         p += 16;  // OOL, OOL ports, guarded port
       }
     }
@@ -402,7 +409,12 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       // _kernelrpc_mach_ports_lookup3 (same id): three port descriptors
       uint32_t names[3] = {0, 0, 0}, disp[3] = {MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND};
       for (int k = 0; k < 3; ++k) ipc::registered_get(static_cast<int>(rq.kobj_data), k, &names[k]);
-      n = r.ports(names, disp, 3);
+      if ((loader::g_cache.os_version >> 16) == 16) {
+        uint32_t count = 3;
+        n = r.ool_ports(names, count, MACH_MSG_TYPE_MOVE_SEND, &count, sizeof count);
+      } else {
+        n = r.ports(names, disp, 3);
+      }
       return 0;
     }
     case gen::MIG_host_get_io_main: {
@@ -432,11 +444,36 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       // Exceptions become signals here (no exception messages are sent): accepted.
       n = r.simple(KERN_SUCCESS);
       return 0;
-    case gen::MIG_mach_ports_register:  // _kernelrpc_mach_ports_register3: three ports
-      for (uint32_t k = 0; k < 3 && k < rq.nports; ++k)
-        ipc::registered_set(static_cast<int>(rq.kobj_data), static_cast<int>(k), rq.ports[k]);
+    case gen::MIG_mach_ports_register: {
+      const int task = static_cast<int>(rq.kobj_data);
+      if ((loader::g_cache.os_version >> 16) == 16) {
+        uint32_t names[3] = {};
+        const uint32_t count = rq.ool_ports_count;
+        const size_t bytes = count * sizeof(uint32_t);
+        if (!rq.has_ool_ports || rq.data_size < 4 || arg<uint32_t>(rq, 0) != count ||
+            count > 3 || (count && !vm::range_in_guest(rq.ool_ports_addr, bytes))) {
+          n = r.simple(KERN_INVALID_ARGUMENT);
+          return 0;
+        }
+        if (count) {
+          iovec local{names, bytes}, remote{reinterpret_cast<void*>(rq.ool_ports_addr), bytes};
+          if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != static_cast<ssize_t>(bytes)) {
+            n = r.simple(KERN_INVALID_ARGUMENT);
+            return 0;
+          }
+        }
+        for (int k = 0; k < 3; ++k) {
+          const int kr = ipc::registered_set(task, k, names[k]);
+          if (kr) { n = r.simple(kr); return 0; }
+        }
+      } else {
+        // _kernelrpc_mach_ports_register3: three inline port descriptors.
+        for (uint32_t k = 0; k < 3 && k < rq.nports; ++k)
+          ipc::registered_set(task, static_cast<int>(k), rq.ports[k]);
+      }
       n = r.simple(KERN_SUCCESS);
       return 0;
+    }
     case gen::MIG_host_set_atm_diagnostic_flag:
       n = r.simple(KERN_SUCCESS);
       return 0;
