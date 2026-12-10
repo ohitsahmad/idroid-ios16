@@ -74,6 +74,10 @@ jobs:
           # Working copies kept from another pin or other patches (restore-keys) do not match:
           # cloned anew then, beside the target directory, which keeps the dependencies' builds.
           if ! scripts/gpu-sources.sh; then
+            for d in work/src/reims-vgpu work/src/metal2vulkan; do
+              git -C $d status --short | head -20
+              git -C $d diff --full-index | diff - gpu/patches/${d##*/}.patch | head -60 || true
+            done
             find work/src/reims-vgpu work/src/metal2vulkan -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
             scripts/gpu-sources.sh
           fi
