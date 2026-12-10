@@ -206,6 +206,9 @@ program named in `files/ikernel.run` runs instead of launchd.
 guest app and background service, including daemons started before an app is opened. The optional `idroid-dns` daemon
 answers Network.framework address lookups through Android’s resolver (IPv4 only).
 Network.framework sees a single interface. Network changes are not signalled yet.
+Listening sockets take connections from the device itself only (loopback): the services the
+firmware listens for on every interface (lockdownd, remote pairing) are not put on the Android
+device's network.
 WebKit Networking falls back to TCP for HTTPS. Its IPv4 UDP port 443 attempts via
 `connectx` return `ENETUNREACH` because QUIC path migration requires NECP flow
 registrations that the kernel does not yet provide.

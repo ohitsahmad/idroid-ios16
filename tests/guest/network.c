@@ -17,12 +17,14 @@ enum { ip_out_if = 0x25e0 };  // Darwin private IP_OUT_IF
 
 static int datagram(struct sockaddr* addr);
 static int sockopts_and_close_reuse(void);
+static int listener(void);
 static int http(int port);
 
 int main(int argc, char** argv) {
   struct sockaddr_in v4 = {.sin_len = sizeof v4, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
   struct sockaddr_in6 v6 = {.sin6_len = sizeof v6, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT};
-  int bad = datagram((struct sockaddr*)&v4) | datagram((struct sockaddr*)&v6) | sockopts_and_close_reuse();
+  int bad = datagram((struct sockaddr*)&v4) | datagram((struct sockaddr*)&v6) | sockopts_and_close_reuse() |
+            listener();
   if (argc == 2) bad |= http(atoi(argv[1]));
   puts(bad ? "FAILED" : "done");
   return bad;
@@ -39,8 +41,9 @@ static int sockopts_and_close_reuse(void) {
   if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) != 0) return 1;
   struct timeval got = {0, 0};
   socklen_t len = sizeof got;
+  // (Linux keeps the timeout in ticks, rounded up: 252 ms at 250 Hz.)
   if (getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &got, &len) != 0 || len != sizeof got ||
-      got.tv_sec != 1 || got.tv_usec != 250000) return 1;
+      got.tv_sec != 1 || got.tv_usec < 250000 || got.tv_usec >= 260000) return 1;
   int nosig = 0;
   len = sizeof nosig;
   if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof nosig) != 0 ||
@@ -60,6 +63,47 @@ static int sockopts_and_close_reuse(void) {
   close(kq);
   if (n != 0) return 1;
   return 0;
+}
+
+// A listening socket takes a connection from this device: readable once one waits, and the
+// connection has the listener's O_NONBLOCK and the peer's address in Darwin's layout.
+static int listener(void) {
+  int ls = socket(AF_INET, SOCK_STREAM, 0);
+  struct sockaddr_in addr = {.sin_len = sizeof addr, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_ANY)};
+  socklen_t size = sizeof addr;
+  if (ls < 0 || fcntl(ls, F_SETFL, O_NONBLOCK) || bind(ls, (struct sockaddr*)&addr, size) || listen(ls, 4) ||
+      getsockname(ls, (struct sockaddr*)&addr, &size)) { perror("listen"); return 1; }
+  struct sockaddr_storage from;
+  socklen_t len = sizeof from;
+  if (accept(ls, (struct sockaddr*)&from, &len) != -1 || errno != EWOULDBLOCK) { perror("accept, nothing waiting"); return 1; }
+  int kq = kqueue();
+  struct kevent64_s ev = {.ident = ls, .filter = EVFILT_READ, .flags = EV_ADD};
+  struct timespec none = {0, 50000000}, wait = {3, 0};
+  if (kevent64(kq, &ev, 1, &ev, 1, 0, &none) != 0) { printf("TCP listen: readable with nothing waiting\n"); return 1; }
+  int c = socket(AF_INET, SOCK_STREAM, 0);
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (c < 0 || connect(c, (struct sockaddr*)&addr, sizeof addr)) { perror("connect"); return 1; }
+  if (kevent64(kq, NULL, 0, &ev, 1, 0, &wait) != 1 || ev.filter != EVFILT_READ || ev.data < 1) {
+    printf("TCP listen: not readable with a connection waiting\n");
+    return 1;
+  }
+  len = sizeof from;
+  int s = accept(ls, (struct sockaddr*)&from, &len);
+  struct sockaddr_in* peer = (struct sockaddr_in*)&from;
+  if (s < 0 || len != sizeof *peer || peer->sin_len != sizeof *peer || peer->sin_family != AF_INET ||
+      peer->sin_addr.s_addr != htonl(INADDR_LOOPBACK) || !(fcntl(s, F_GETFL) & O_NONBLOCK)) {
+    printf("TCP listen: accept %d len %u family %u\n", s, len, peer->sin_family);
+    return 1;
+  }
+  char buf[8];
+  struct pollfd p = {s, POLLIN, 0};
+  int bad = write(c, "ping", 4) != 4 || poll(&p, 1, 2000) != 1 || read(s, buf, sizeof buf) != 4 || memcmp(buf, "ping", 4);
+  printf("TCP listen: %s\n", bad ? "failed" : "ok");
+  close(s);
+  close(c);
+  close(ls);
+  close(kq);
+  return bad;
 }
 
 static int datagram(struct sockaddr* addr) {

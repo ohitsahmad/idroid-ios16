@@ -203,6 +203,55 @@ Sys open_socket(int domain, int type, int protocol) {
   return Sys::fail(d::EAFNOSUPPORT_);
 }
 
+// Whether a connection's peer is this device itself: 127.0.0.0/8, ::1, or the former mapped
+// into IPv6.
+bool loopback(const sockaddr_storage& ss) {
+  if (ss.ss_family == AF_INET)
+    return (ntohl(reinterpret_cast<const sockaddr_in&>(ss).sin_addr.s_addr) >> 24) == 127;
+  if (ss.ss_family == AF_INET6) {
+    const in6_addr& a6 = reinterpret_cast<const sockaddr_in6&>(ss).sin6_addr;
+    return IN6_IS_ADDR_LOOPBACK(&a6) || (IN6_IS_ADDR_V4MAPPED(&a6) && a6.s6_addr[12] == 127);
+  }
+  return true;  // not an Internet socket: nothing arrives from outside
+}
+
+// Listening sockets take connections from inside the device only. The firmware's launchd
+// listens for lockdownd (62078) and remote pairing on every interface; on the Android device
+// that would put them on its Wi-Fi. Bound to the loopback interface where the host allows it
+// (unprivileged since Linux 5.7), so that nothing from outside is even queued; accept_socket
+// turns away what arrives where it does not.
+Sys listen_socket(int fd, int backlog) {
+  int domain = 0;
+  socklen_t len = sizeof domain;
+  if (!getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) && (domain == AF_INET || domain == AF_INET6) &&
+      setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, "lo", 3) != 0)
+    ILOG(kMissing, "listen fd %d: not bound to the loopback interface (%s)", fd, strerror(errno));
+  return host(listen(fd, backlog));
+}
+
+// (fd, sockaddr* peer, socklen_t* len)
+Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
+  if (dst && (!vm::range_in_guest(len, 4) || !vm::range_in_guest(dst, std::min(*gp<uint32_t>(len), 28u))))
+    return Sys::fail(d::EFAULT_);
+  Address peer;
+  int conn = accept(fd, peer.ptr(), &peer.len);
+  if (conn < 0) return Sys::fail(d::err(errno));
+  // Through the loopback interface everything is the device's own, whatever address it used.
+  char dev[16] = {};
+  socklen_t dev_len = sizeof dev;
+  bool local = !getsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev, &dev_len) && !strcmp(dev, "lo");
+  if (!local && !loopback(peer.storage)) {
+    close(conn);
+    return Sys::fail(d::err(ECONNABORTED));
+  }
+  set_inert_ctl(conn, false);
+  // Darwin's new socket has the listener's O_NONBLOCK; Linux's starts without.
+  int flags = fcntl(fd, F_GETFL);
+  if (flags >= 0 && (flags & O_NONBLOCK)) fcntl(conn, F_SETFL, fcntl(conn, F_GETFL) | O_NONBLOCK);
+  if (dst) peer.write(gp<void>(dst), gp<uint32_t>(len));
+  return Sys::ok(static_cast<uint64_t>(conn));
+}
+
 Sys connect_socket(int fd, Address& dst) {
   Sys result = host(connect(fd, dst.ptr(), dst.len));
   if (!result.err || result.err == d::EINPROGRESS_) kevent::socket_connecting(fd);
@@ -526,6 +575,8 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
     case B_sendmsg: case B_sendmsg_nocancel: case B_recvmsg: case B_recvmsg_nocancel:
       *out = socket_message(fd, a[1], message_flags(a[2]), n == B_recvmsg || n == B_recvmsg_nocancel);
       return true;
+    case B_listen: *out = listen_socket(fd, static_cast<int>(a[1])); return true;
+    case B_accept: case B_accept_nocancel: *out = accept_socket(fd, a[1], a[2]); return true;
     case B_shutdown: *out = host(shutdown(fd, a[1])); return true;
     case B_getsockopt: case B_setsockopt:
       *out = socket_option(fd, a, n == B_getsockopt);
