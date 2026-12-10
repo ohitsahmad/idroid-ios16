@@ -107,25 +107,9 @@ jobs:
           install -m 755 build/guest-installer/idroid-installd "$root/usr/libexec/idroid-installd"
           prefs="$root/Library/Preferences/Logging/Subsystems"
           mkdir -p "$prefs"
+          plist='<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>DEFAULT-OPTIONS</key><dict><key>Level</key><dict><key>Enable</key><string>Debug</string><key>Persist</key><string>Debug</string></dict></dict></dict></plist>'
           for sub in com.apple.SpringBoard com.apple.backboardd com.apple.runningboardd; do
-            cat > "$prefs/$sub.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>DEFAULT-OPTIONS</key>
-  <dict>
-    <key>Level</key>
-    <dict>
-      <key>Enable</key>
-      <string>Debug</string>
-      <key>Persist</key>
-      <string>Debug</string>
-    </dict>
-  </dict>
-</dict>
-</plist>
-PLIST
+            printf '%s' "$plist" > "$prefs/$sub.plist"
           done
           test ! -e "$ready"
           setsid build/android/ikernel --root "$root" --panel-port 27042 \
