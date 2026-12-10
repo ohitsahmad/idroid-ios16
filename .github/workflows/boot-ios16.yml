@@ -1,7 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: Boot smoke test (iOS 16)
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: ['ci/ios16-smoke']
+
+concurrency:
+  group: ios16-smoke-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
