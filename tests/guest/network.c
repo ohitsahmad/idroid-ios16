@@ -10,20 +10,56 @@
 #include <string.h>
 #include <sys/event.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 enum { ip_out_if = 0x25e0 };  // Darwin private IP_OUT_IF
 
 static int datagram(struct sockaddr* addr);
+static int sockopts_and_close_reuse(void);
 static int http(int port);
 
 int main(int argc, char** argv) {
   struct sockaddr_in v4 = {.sin_len = sizeof v4, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
   struct sockaddr_in6 v6 = {.sin6_len = sizeof v6, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT};
-  int bad = datagram((struct sockaddr*)&v4) | datagram((struct sockaddr*)&v6);
+  int bad = datagram((struct sockaddr*)&v4) | datagram((struct sockaddr*)&v6) | sockopts_and_close_reuse();
   if (argc == 2) bad |= http(atoi(argv[1]));
   puts(bad ? "FAILED" : "done");
   return bad;
+}
+
+static int sockopts_and_close_reuse(void) {
+  int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (fd < 0) return 1;
+  // Dirty padding in Darwin struct timeval must not fail setsockopt(SO_RCVTIMEO) on Linux.
+  struct timeval tv;
+  memset(&tv, 0xaa, sizeof tv);
+  tv.tv_sec = 1;
+  tv.tv_usec = 250000;
+  if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) != 0) return 1;
+  struct timeval got = {0, 0};
+  socklen_t len = sizeof got;
+  if (getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &got, &len) != 0 || len != sizeof got ||
+      got.tv_sec != 1 || got.tv_usec != 250000) return 1;
+  int nosig = 0;
+  len = sizeof nosig;
+  if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof nosig) != 0 ||
+      getsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, &len) != 0 || nosig != 1) return 1;
+  // Closing an fd with a registered knote must drop it so a reused fd never fires the old knote.
+  int kq = kqueue();
+  if (kq < 0) return 1;
+  struct kevent64_s ev = {.ident = (uint64_t)fd, .filter = EVFILT_WRITE, .flags = EV_ADD, .udata = 0xdeadbeef};
+  if (kevent64(kq, &ev, 1, NULL, 0, 0, NULL) != 0) return 1;
+  close(fd);
+  if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &nosig, &len) == 0 || errno != EBADF) return 1;
+  int reused = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (reused < 0) return 1;
+  struct timespec zero = {0, 50000000};
+  int n = kevent64(kq, NULL, 0, &ev, 1, 0, &zero);
+  close(reused);
+  close(kq);
+  if (n != 0) return 1;
+  return 0;
 }
 
 static int datagram(struct sockaddr* addr) {

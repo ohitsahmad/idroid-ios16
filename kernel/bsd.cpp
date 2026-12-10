@@ -44,6 +44,7 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a);
 Sys proc_info(Ctx& c, const uint64_t* a);
 Sys proc_info_extended_id(Ctx& c, const uint64_t* a);
 bool net_call(int n, const uint64_t* a, Sys* out);
+void net_fd_closed(int fd);
 bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out);
 const char* mount_point(int32_t fsid);
 bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out);
@@ -941,9 +942,15 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return host(writev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2])));
     }
     case B_guarded_close_np:
-    case B_close: case B_close_nocancel:
-      if (static_cast<int>(a[0]) == kLogFd) return Sys::fail(d::EBADF_);
-      return host(close(static_cast<int>(a[0])));
+    case B_close: case B_close_nocancel: {
+      int fd = static_cast<int>(a[0]);
+      if (fd == kLogFd) return Sys::fail(d::EBADF_);
+      if (fd >= 0) {
+        kevent::fd_closed(fd);
+        net_fd_closed(fd);
+      }
+      return host(close(fd));
+    }
     case B_lseek: return host(lseek(static_cast<int>(a[0]), static_cast<off_t>(a[1]), static_cast<int>(a[2])));
     // Guarded descriptors (path, guard*, guardflags, flags, mode): the guard only makes
     // misuse of the fd fatal, so they are plain descriptors here.
@@ -956,9 +963,15 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_openat_dprotected_np: return do_open(static_cast<int64_t>(a[0]), a[1], static_cast<int>(a[2]), static_cast<int>(a[5]));
     case B_openat: case B_openat_nocancel: return do_open(static_cast<int64_t>(a[0]), a[1], static_cast<int>(a[2]), static_cast<int>(a[3]));
     case B_dup: return host(dup(static_cast<int>(a[0])));
-    case B_dup2:
-      if (static_cast<int>(a[1]) == kLogFd) return Sys::fail(d::EBADF_);
-      return host(dup2(static_cast<int>(a[0]), static_cast<int>(a[1])));
+    case B_dup2: {
+      int from = static_cast<int>(a[0]), to = static_cast<int>(a[1]);
+      if (to == kLogFd) return Sys::fail(d::EBADF_);
+      if (from != to && to >= 0 && fcntl(from, F_GETFD) >= 0) {
+        kevent::fd_closed(to);
+        net_fd_closed(to);
+      }
+      return host(dup2(from, to));
+    }
     case B_fstat64: {
       int fd = static_cast<int>(a[0]);
       struct stat st;
