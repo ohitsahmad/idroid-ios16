@@ -568,6 +568,25 @@ int vm_copy(uint64_t src, uint64_t size, uint64_t dst) {
     return 0;
   }
 
+  // A destination in a shared mapping (a file's MAP_SHARED view, shared anonymous memory)
+  // takes the bytes themselves: the fast paths below remap it as a private CoW snapshot, which
+  // leaves the file, and the mapping's other holders, without them. XNU's copy lands in the
+  // file. iconservicesagent fills its store files so (a shared anonymous buffer vm_copy'd into
+  // the new file's MAP_SHARED view, which it then maps over the buffer); with a snapshot the
+  // file stayed zeroes and the store read garbage offsets out of it (issue #6).
+  {
+    MapInfo dmi;
+    bool shared = map_info(dst, &dmi) && dmi.shared;
+    if (!shared && map_info(dst + size - 1, &dmi) && dmi.lo > dst) shared = dmi.shared;
+    if (shared) {
+      prepare_write(dst, size);
+      memmove(reinterpret_cast<void*>(dst), reinterpret_cast<void*>(src), size);
+      ILOG(kVm, "vm_copy %#llx+%#llx -> %#llx: copied into a shared mapping", (unsigned long long)src,
+           (unsigned long long)size, (unsigned long long)dst);
+      return 0;
+    }
+  }
+
   ensure_table();
 
   // Fast path 1: src is already backed by a clean immutable CoW snapshot in LocalMap.
