@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# The guest pieces, built for iOS 16: the version this fork runs. macOS because only Xcode
-# carries the iOS SDK, and Xcode 14 because its SDK is iOS 16's (a newer Xcode's SDK would
-# compile against APIs iOS 16 does not have, whatever the deployment target says).
+# The guest pieces, built for iOS 16: the version this fork runs.
+#
+# Not with the iOS 16 SDK: no image GitHub hosts has it any more (the available macOS images
+# carry Xcode 27's, 26's and 15's, and Apple ships an SDK only inside Xcode), so the build uses
+# the image's own SDK and sets the deployment target to 16.0, which is what the binaries have
+# to declare to run there. The check is that each one's LC_BUILD_VERSION says minos 16.0, and
+# the compiler's availability warnings say if a piece reaches past 16.0.
 name: Guest (iOS 16)
 
 on:
@@ -17,20 +21,17 @@ permissions:
 
 jobs:
   build:
-    runs-on: xcode-14
+    runs-on: xcode-27
     timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
 
-      - name: Xcode 14, whose SDK is iOS 16
+      - name: the SDK this image has
         run: |
-          xcrun --sdk iphoneos --show-sdk-version
           xcodebuild -version
-          v="$(xcrun --sdk iphoneos --show-sdk-version)"
-          case "$v" in
-            16.*) ;;
-            *) echo "this image's SDK is $v, not iOS 16's"; exit 1 ;;
-          esac
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: the guest programs
         run: scripts/build-guest.sh
@@ -43,6 +44,17 @@ jobs:
 
       - name: the installer
         run: scripts/build-installer.sh
+
+      - name: each one says iOS 16
+        run: |
+          fail=0
+          for b in build/guest/* build/guest-audio/iDroidAudio.driver/iDroidAudio build/guest-dns/idroid-dns build/guest-installer/idroid-installd; do
+            [ -f "$b" ] || continue
+            v="$(xcrun vtool -show-build "$b" | awk '/minos/ {print $2}')"
+            echo "$b: minos $v"
+            case "$v" in 16.0) ;; *) echo "  ^ not 16.0"; fail=1 ;; esac
+          done
+          exit $fail
 
       - uses: actions/upload-artifact@v7
         with:
