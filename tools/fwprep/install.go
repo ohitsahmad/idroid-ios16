@@ -110,6 +110,8 @@ func install(args []string) error {
 		if err != nil {
 			return err
 		}
+		archive.tempDir = *firmware
+		defer archive.cleanup()
 		tree, err := archive.tree()
 		if err != nil {
 			return err
@@ -120,7 +122,6 @@ func install(args []string) error {
 			return err
 		}
 		defer os.Remove(img(fw.tree.name) + ".local")
-		defer archive.cleanup()
 		open = func(name string) (*image, error) {
 			r, size, err := archive.section(name)
 			if err != nil {

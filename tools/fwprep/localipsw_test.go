@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -59,7 +60,8 @@ func TestLocalIPSW(t *testing.T) {
 	if _, e = r.ReadAt(b, 3); e != io.EOF {
 		t.Fatal(e)
 	}
-	// The deflated one is inflated into a temporary file, which cleanup removes.
+	// The deflated one uses a private, unlinked file until cleanup closes its descriptor.
+	a.tempDir = t.TempDir()
 	r, n, e = a.section(fw.cryptex.name)
 	if e != nil || n != 3 {
 		t.Fatal(n, e)
@@ -72,9 +74,15 @@ func TestLocalIPSW(t *testing.T) {
 		t.Fatal("no inflated file")
 	}
 	name := tmp.Name()
-	a.cleanup()
+	if filepath.Dir(name) != a.tempDir {
+		t.Fatal("inflated file outside private directory:", name)
+	}
 	if _, e = os.Stat(name); !os.IsNotExist(e) {
-		t.Fatal("inflated file left behind:", name, e)
+		t.Fatal("inflated file was not unlinked:", name, e)
+	}
+	a.cleanup()
+	if _, e = tmp.ReadAt(b, 0); e == nil {
+		t.Fatal("cleanup left the inflated descriptor open")
 	}
 	// Corrupt the device tree CRC in the central directory, not an image:
 	// an image's integrity is the installer's business.

@@ -11,7 +11,7 @@ import (
 
 // localIPSW is an IPSW read where it lies: the device tree through the archive's own reader
 // (which inflates it), and an image in place when the archive stores it. iOS 16's cryptex is
-// deflated, so that one is inflated once into a temporary file beside the IPSW and read from
+// deflated, so that one is inflated into a temporary file in the private work directory and read from
 // there; iOS 27's two are stored.
 type localIPSW struct {
 	source   io.ReaderAt
@@ -19,6 +19,7 @@ type localIPSW struct {
 	fw       firmware
 	members  map[string]*zip.File // by name in the archive
 	files    []*os.File           // the inflated members, closed by cleanup
+	tempDir  string               // private writable directory; Android cannot use /data/local/tmp
 	inflated map[string]*os.File  // by base name
 }
 
@@ -88,21 +89,25 @@ func (a *localIPSW) section(name string) (io.ReaderAt, int64, error) {
 	if tmp, ok := a.inflated[name]; ok {
 		return tmp, int64(f.UncompressedSize64), nil
 	}
-	tmp, err := os.CreateTemp("", "idroid-ipsw-*")
+	tmp, err := os.CreateTemp(a.tempDir, "idroid-ipsw-*")
 	if err != nil {
+		return nil, 0, err
+	}
+	// The open descriptor outlives the directory entry on Linux, Android and macOS.
+	// Unlink now so a force-stopped installer does not strand gigabytes of temp data.
+	if err := os.Remove(tmp.Name()); err != nil {
+		tmp.Close()
 		return nil, 0, err
 	}
 	rc, err := f.Open()
 	if err != nil {
 		tmp.Close()
-		os.Remove(tmp.Name())
 		return nil, 0, err
 	}
 	n, err := io.Copy(tmp, rc)
 	rc.Close()
 	if err != nil || n != int64(f.UncompressedSize64) {
 		tmp.Close()
-		os.Remove(tmp.Name())
 		return nil, 0, fmt.Errorf("inflating %s: %v after %d bytes", name, err, n)
 	}
 	a.files = append(a.files, tmp)
@@ -134,7 +139,6 @@ func (a *localIPSW) tree() ([]byte, error) {
 func (a *localIPSW) cleanup() {
 	for _, f := range a.files {
 		f.Close()
-		os.Remove(f.Name())
 	}
 	a.files, a.inflated = nil, map[string]*os.File{}
 }
