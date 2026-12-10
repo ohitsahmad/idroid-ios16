@@ -1524,7 +1524,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       memcpy(gp<char>(a[0]), known, len);
       return Sys::ok(len);
     }
-    case B_crossarch_trap: return Sys::fail(d::ENOTSUP_);
+    case 38:  // crossarch_trap, absent from the iOS 16 syscall table
+      return Sys::fail(d::ENOTSUP_);
     case B_fsctl: case B_ffsctl: {
       // (path or fd, request, data, options): file-system private requests (APFS 'J'
       // group, ...). Reads answer zeroes: no snapshot, sealed state or device status.

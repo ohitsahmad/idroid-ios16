@@ -243,7 +243,7 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_debug_syscall_reject:
     case B_debug_syscall_reject_config:
     case B_coalition_ledger:
-    case B_objc_bp_assist_cfg_np:
+    case 535:  // objc_bp_assist_cfg_np, absent from the iOS 16 syscall table
     case B_pid_shutdown_sockets:
     case B_auditon:
     case B_setaudit_addr:
