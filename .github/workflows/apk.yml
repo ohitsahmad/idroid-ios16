@@ -30,6 +30,10 @@ jobs:
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      # git's reads (diff, status) leave the index file as it is: reims-vgpu's library is built
+      # again when its working copy's index is newer than its last build (its build stamp), and
+      # a read of a working copy kept between runs would write the index anew.
+      GIT_OPTIONAL_LOCKS: 0
     steps:
       - uses: actions/checkout@v7
         with:
