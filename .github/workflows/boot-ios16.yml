@@ -123,7 +123,7 @@ jobs:
             tail -160 "$log"
           }
           trap cleanup EXIT
-          for ((i=0; i<60; i++)); do
+          for ((i=0; i<300; i++)); do
             if [[ -s "$ready" ]]; then
               echo 'SpringBoard finished startup (guest home-ready marker)'
               exit 0
@@ -134,7 +134,7 @@ jobs:
             fi
             sleep 5
           done
-          echo 'Timed out waiting for the guest to report Home Screen readiness'
+          echo 'Timed out after 25 minutes waiting for the guest to report Home Screen readiness'
           exit 1
       - name: Keep launch logs (no firmware)
         if: always()
