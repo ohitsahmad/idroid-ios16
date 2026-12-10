@@ -65,6 +65,19 @@ func openImageSource(path string, source io.ReaderAt, size int64) (*image, error
 		}
 		img.source, img.size = r, r.Size()
 	}
+	// Firmware before iOS 17 ships its volumes as UDIF images (dmg.go), a whole disk whose
+	// APFS partition starts past the GPT.
+	if isDMG(source, size) {
+		d, err := openDMG(source, size)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		off, span, err := apfsWindow(d, d.Size())
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		img.source, img.size = io.NewSectionReader(d, off, span), span
+	}
 	return img, nil
 }
 
