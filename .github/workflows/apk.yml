@@ -30,10 +30,6 @@ jobs:
     timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-      # git's reads (diff, status) leave the index file as it is: reims-vgpu's library is built
-      # again when its working copy's index is newer than its last build (its build stamp), and
-      # a read of a working copy kept between runs would write the index anew.
-      GIT_OPTIONAL_LOCKS: 0
     steps:
       - uses: actions/checkout@v7
         with:
@@ -77,7 +73,13 @@ jobs:
         run: |
           # Working copies kept from another pin or other patches (restore-keys) do not match:
           # cloned anew then, beside the target directory, which keeps the dependencies' builds.
-          if ! scripts/gpu-sources.sh; then
+          # A kept working copy's index keeps its time: git's reads write it anew, and reims-vgpu's
+          # library is built again (its link, minutes) where the index is newer than its last build.
+          IDX=work/src/reims-vgpu/.git/index
+          if [ -f $IDX ]; then touch -r $IDX "$RUNNER_TEMP/index-time"; fi
+          if scripts/gpu-sources.sh; then
+            if [ -f "$RUNNER_TEMP/index-time" ]; then touch -r "$RUNNER_TEMP/index-time" $IDX; fi
+          else
             for d in work/src/reims-vgpu work/src/metal2vulkan; do
               git -C $d status --short | head -20
               git -C $d diff --full-index | diff - gpu/patches/${d##*/}.patch | head -60 || true
@@ -98,8 +100,6 @@ jobs:
       - name: GPU library, Metal bundle, host
         env:
           BUNDLE: ${{ steps.bundle.outputs.cache-hit != 'true' && 'bundle' || '' }}
-          # cargo says why it builds a crate again ("Dirty").
-          CARGO_TERM_VERBOSE: true
         run: JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh lib $BUNDLE host
 
       - name: Signing key
