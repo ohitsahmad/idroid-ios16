@@ -96,6 +96,9 @@ void dispatch(ucontext_t* uc) {
   }
   ILOG(kEnter, "[%d] > %s(%#llx, %#llx, %#llx, %#llx)", c.th ? c.th->host_tid : 0, bsd_name(n),
        (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3]);
+  // --log missing samples this: the last BSD call a process made, so a process that goes quiet
+  // can be named by what it was doing when it stopped.
+  proc::note_syscall(static_cast<uint32_t>(n));
   if (log_on(Log::kTrap) && log_on(Log::kCaller)) log_frames(c.th ? c.th->host_tid : 0, uc);
   Sys r = bsd(c, n, a);
   ILOG(kTrap, "[%d] %s(%#llx, %#llx, %#llx, %#llx) = %s%#llx", c.th ? c.th->host_tid : 0,

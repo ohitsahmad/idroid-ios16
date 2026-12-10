@@ -60,10 +60,12 @@ struct Activity {
   uint32_t wait_port;
   uint32_t recvs;
   uint32_t last_mig;  // the MIG routine id of its last kernel call
+  uint32_t last_sys;  // the BSD call number of its last kernel call
 };
 void note_recv_wait(uint32_t port_name);
 void note_recv_done();
 void note_mig(uint32_t id);
+void note_syscall(uint32_t nr);
 bool activity_of_pid(int32_t pid, Activity* out);
 // The host pids of the guest processes that run (up to cap). Returns how many.
 int host_pids(int32_t* out, int cap);

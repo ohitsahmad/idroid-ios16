@@ -70,6 +70,7 @@ struct Proc {
   std::atomic<uint32_t> wait_port;  // the receive this process last blocked on (0: none)
   std::atomic<uint32_t> recvs;      // messages it has received (progress, for a boot sample)
   std::atomic<uint32_t> last_mig;   // the MIG routine id of its last kernel call
+  std::atomic<uint32_t> last_sys;   // the BSD call number of its last kernel call
   uint32_t execs;                 // EVFILT_PROC: images entered (NOTE_EXEC)
   uint32_t forks;                 // children created (NOTE_FORK)
   char path[256];
@@ -812,10 +813,13 @@ bool activity_of_pid(int32_t pid, Activity* out) {
   out->wait_port = p->wait_port.load(std::memory_order_relaxed);
   out->recvs = p->recvs.load(std::memory_order_relaxed);
   out->last_mig = p->last_mig.load(std::memory_order_relaxed);
+  out->last_sys = p->last_sys.load(std::memory_order_relaxed);
   return true;
 }
 
 void note_mig(uint32_t id) { self().last_mig.store(id, std::memory_order_relaxed); }
+
+void note_syscall(uint32_t nr) { self().last_sys.store(nr, std::memory_order_relaxed); }
 
 int host_pids(int32_t* out, int cap) {
   shm::Hold h(g->lock);
