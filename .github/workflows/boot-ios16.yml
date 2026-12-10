@@ -45,10 +45,14 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 \
             tests/guest/hello.c -o build/guest/hello
           test "$(xcrun vtool -show-build build/guest/hello | awk '/minos/ {print $2}')" = 16.0
+      - name: Build the Home Screen readiness observer
+        run: scripts/build-installer.sh
       - uses: actions/upload-artifact@v7
         with:
           name: hello-ios16
-          path: build/guest/hello
+          path: |
+            build/guest/hello
+            build/guest-installer/idroid-installd
           if-no-files-found: error
 
   boot:
@@ -75,7 +79,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: hello-ios16
-          path: build/guest
+          path: build
       - name: Prepare firmware locally without archiving it
         run: |
           chmod 755 build/android/ikernel build/guest/hello
@@ -94,3 +98,40 @@ jobs:
         run: |
           timeout 60s scripts/run.sh --log load,missing /usr/local/bin/hello 2>&1 | tee /tmp/ios16-hello.log
           grep -F 'hello from iOS libSystem:' /tmp/ios16-hello.log
+      - name: Boot launchd and wait for SpringBoard startup
+        run: |
+          ulimit -c 0
+          root="$IDROID_LOCAL_DIR/root"
+          ready="$root/private/var/idroid/home-ready"
+          log="$RUNNER_TEMP/ios16-launchd.log"
+          install -m 755 build/guest-installer/idroid-installd "$root/usr/libexec/idroid-installd"
+          test ! -e "$ready"
+          setsid build/android/ikernel --root "$root" --panel-port 0 \
+            --log load,missing /sbin/launchd > "$log" 2>&1 &
+          pid=$!
+          cleanup() {
+            kill -KILL -- "-$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            tail -160 "$log"
+          }
+          trap cleanup EXIT
+          for ((i=0; i<36; i++)); do
+            if [[ -s "$ready" ]]; then
+              echo 'SpringBoard finished startup (guest home-ready marker)'
+              exit 0
+            fi
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo 'launchd exited before the guest reported Home Screen readiness'
+              exit 1
+            fi
+            sleep 5
+          done
+          echo 'Timed out waiting for the guest to report Home Screen readiness'
+          exit 1
+      - name: Keep launch logs (no firmware)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios16-boot-log
+          path: ${{ runner.temp }}/ios16-launchd.log
+          if-no-files-found: ignore
