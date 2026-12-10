@@ -1841,6 +1841,7 @@ bool fixed_kobj(const Port& p) {
 }
 
 int port_deallocate(uint32_t name) {
+  if (!name || name == kDead) return 0;
   IpcHold h;
   if (!name || name == kDead) return 0;
   Entry* e = entry(name);
@@ -1892,6 +1893,8 @@ int port_get_refs(int task, uint32_t name, uint32_t right, uint32_t* refs) {
 }
 
 int port_mod_refs(uint32_t name, uint32_t right, int32_t delta) {
+  if (right > 4) return 18;  // KERN_INVALID_VALUE
+  if (!name || name == kDead) return (right == 0 || right == 2) ? 0 : 15;
   IpcHold h;
   if (!name || (name == kDead && (right == 0 || right == 2))) return 0;
   Entry* e = entry(name);
