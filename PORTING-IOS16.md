@@ -48,9 +48,12 @@ which reads fine. Suspects, in `github.com/blacktop/go-apfs@v1.0.34/reader.go`:
 - `extentFile`'s contiguity check passes, and the extents it produces stay inside the
   container, so the failure is in the read path or in a metadata read during the walk.
 
-Fastest next step: copy the module to a writable directory, add a `replace` directive in a
-scratch build (do not commit it), print the extent list for a file that fails and the
-`ReadAt` arguments of the failing call.
+Refined with a patched copy of the module: the failing read never reaches the plain-extent
+reader. Reads of ordinary files go through `extentReader` and succeed (printed: one extent,
+correct physical address, full length). The read that fails at 0x200000 is on a file whose
+`ReaderAt` is something else — most likely `streamFile`, the data-stream reader used for
+`decmpfs`-compressed files. So the next step is the compressed-file path (which decmpfs
+variant iOS 16 uses), not the extent tree.
 
 ## Found, not yet done
 
