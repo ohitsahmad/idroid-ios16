@@ -107,8 +107,7 @@ jobs:
           install -m 755 build/guest-installer/idroid-installd "$root/usr/libexec/idroid-installd"
           test ! -e "$ready"
           setsid build/android/ikernel --root "$root" --panel-port 27042 \
-            --gpu-record gpu/record/adreno840.igdv \
-            --guest-env OS_ACTIVITY_DT_MODE=1 --guest-env _OS_ACTIVITY_DT_MODE=1 --guest-env IDROID_GUEST_STDERR=SpringBoard \
+            --guest-env OS_ACTIVITY_DT_MODE=1 --guest-env _OS_ACTIVITY_DT_MODE=1 --guest-env IDROID_GUEST_STDERR=SpringBoard,mediaserverd \
             --log load,missing,frames --only SpringBoard /sbin/launchd > "$log" 2>&1 &
           pid=$!
           capture() {

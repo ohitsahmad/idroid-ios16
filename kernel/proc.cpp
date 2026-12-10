@@ -292,16 +292,23 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
 
   ILOG(kLoad, "exec %s: fd0 %s", path_buf, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
   {
-    // -e IDROID_GUEST_STDERR=NAME: this program's stderr is the kernel's log, so a daemon's own
+    // -e IDROID_GUEST_STDERR=A,B: these programs' stderr is the kernel's log, so a daemon's own
     // os_log (with OS_ACTIVITY_DT_MODE=1) is in the boot log rather than thrown away.
     const char* want = nullptr;
     for (int i = 0; i < g_nguest_env; ++i)
       if (strncmp(g_guest_env[i], "IDROID_GUEST_STDERR=", 20) == 0) want = g_guest_env[i] + 20;
     const char* base = strrchr(path_buf, '/');
-    if (want && *want && strcmp(want, base ? base + 1 : path_buf) == 0) {
-      dup3(kLogFd, 1, 0);
-      dup3(kLogFd, 2, 0);
-      logf("ikernel: %s writes its stderr to this log", base ? base + 1 : path_buf);
+    const char* name = base ? base + 1 : path_buf;
+    for (const char* p = want; p && *p;) {
+      const char* comma = strchr(p, ',');
+      size_t n = comma ? static_cast<size_t>(comma - p) : strlen(p);
+      if (n && strlen(name) == n && strncmp(p, name, n) == 0) {
+        dup3(kLogFd, 1, 0);
+        dup3(kLogFd, 2, 0);
+        logf("ikernel: %s writes its stderr to this log", name);
+        break;
+      }
+      p = comma ? comma + 1 : nullptr;
     }
   }
   iosurface::reset();
