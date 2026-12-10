@@ -35,9 +35,10 @@ from Apple's servers onto the device. Website: [idroid.run](https://idroid.run/)
 ## Requirements
 
 - An arm64 Android device with LSE atomics and RCpc, Linux 5.13 or later, 8 GB of memory
-  and 50 GB of free storage. Where JSCVT or pointer authentication instructions are missing,
-  ikernel handles them in software when they trap. This path is experimental and can make
-  first boot considerably slower. The emulator works too, drawing on the CPU.
+  and 50 GB of free storage. JSCVT and pointer authentication (Armv8.3) are not required:
+  the shared cache's authenticated branches and loads are rewritten to plain ones when it
+  is prepared, and where the processor lacks them, ikernel does what is left of them in
+  software when they trap (experimental). The emulator works too, drawing on the CPU.
 - To build: a Mac with Xcode (the iOS SDK builds the parts that run inside iOS), the
   Android SDK (platform 36, build-tools) and NDK 29, CMake and Ninja, a JDK, Go and Python 3
   ([`uv`](https://github.com/astral-sh/uv) for `fw/isa_census.py`); for the scripts that
