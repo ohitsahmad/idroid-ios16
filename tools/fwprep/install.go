@@ -12,18 +12,68 @@ import (
 	"github.com/blacktop/go-plist"
 )
 
-// The IPSW and the members of it the app downloads, with their sizes unpacked: as in
-// FirmwareDownload.java, which changes with them (it has the device tree's packed size).
-const (
-	ipswSize       = 11435790353
-	systemImage    = "141-10327-223.dmg.aea"
-	systemSize     = 8388608000
-	cryptexImage   = "141-09773-235.dmg.aea"
-	cryptexSize    = 2415919104
-	deviceTree     = "DeviceTree.d27ap.im4p"
-	deviceTreeDir  = "Firmware/all_flash/" // in the IPSW; the download keeps the base name
-	deviceTreeSize = 51568
-)
+// A member of the IPSW: its name in the archive, its size unpacked, and whether the archive
+// stores it (so it can be read where it lies) or deflates it (so it has to be inflated
+// first). FirmwareDownload.java carries the same three, with the sizes in the archive.
+type member struct {
+	name   string
+	size   uint64
+	stored bool
+}
+
+// The firmware iDroid runs: one build, one phone. iOS 16.6.1 is the version this fork
+// targets; 27.2.1 is the one it came from, kept so a root of either can still be made.
+// Which one is in hand is decided by -version, or by which version's system image the
+// firmware directory holds.
+type firmware struct {
+	version, build, url string
+	ipswSize            int64
+	system, cryptex     member
+	tree                member // in the IPSW under Firmware/all_flash/, downloaded by base name
+}
+
+var firmwares = []firmware{
+	{
+		version: "16.6.1", build: "20G81",
+		url:      "https://updates.cdn-apple.com/2023SummerFCS/fullrestores/042-44329/17C4DE84-C4BB-492B-AE32-AA9D84354BB7/iPhone14,7_16.6.1_20G81_Restore.ipsw",
+		ipswSize: 6767482449,
+		// The OS member is UDIF here (LZFSE runs inside it), not an AEA as on 27, and it is
+		// stored: image.go opens whichever the magic says. The cryptex and the device tree
+		// are deflated, which the app inflates as it downloads them.
+		system:  member{"096-57494-082.dmg", 5228526978, true},
+		cryptex: member{"096-57564-083.dmg", 2902458368, false},
+		tree:    member{"DeviceTree.d27ap.im4p", 49769, false},
+	},
+	{
+		version: "27.2.1", build: "24B156",
+		url:      "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw",
+		ipswSize: 11435790353,
+		system:  member{"141-10327-223.dmg.aea", 8388608000, true},
+		cryptex: member{"141-09773-235.dmg.aea", 2415919104, true},
+		tree:    member{"DeviceTree.d27ap.im4p", 51568, false},
+	},
+}
+
+const deviceTreeDir = "Firmware/all_flash/" // in the IPSW; the download keeps the base name
+
+// pickFirmware is the firmware named on the command line, or else the one whose system
+// image is in dir, or else the version this fork targets.
+func pickFirmware(version, dir string) firmware {
+	if version != "" {
+		for _, fw := range firmwares {
+			if fw.version == version || fw.build == version {
+				return fw
+			}
+		}
+		return firmwares[0]
+	}
+	for _, fw := range firmwares {
+		if _, err := os.Stat(filepath.Join(dir, fw.system.name)); err == nil {
+			return fw
+		}
+	}
+	return firmwares[0]
+}
 
 // install makes a root ikernel boots out of the downloaded members, in `root`, which must
 // not exist yet or be what an interrupted install left (it is started over).
@@ -35,10 +85,12 @@ func install(args []string) error {
 	local := fl.Bool("local-ipsw", false, "read a seekable IPSW on stdin or a passed descriptor")
 	socket := fl.String("local-ipsw-socket", "", "private Unix socket for IPSW descriptor")
 	keep := fl.Bool("keep", false, "keep the images afterwards")
+	version := fl.String("version", "", "the firmware: 16.6.1 (what this fork targets) or 27.2.1; default is whichever the directory holds")
 	fl.Parse(args)
 	if *firmware == "" || *root == "" || *ikernel == "" {
 		usage()
 	}
+	fw := pickFirmware(*version, *firmware)
 	img := func(name string) string { return filepath.Join(*firmware, name) }
 	open := func(name string) (*image, error) { return openImage(img(name)) }
 	if *local {
@@ -54,7 +106,7 @@ func install(args []string) error {
 			}
 			defer source.Close()
 		}
-		archive, err := openLocalIPSW(source)
+		archive, err := openLocalIPSW(source, fw)
 		if err != nil {
 			return err
 		}
@@ -62,11 +114,13 @@ func install(args []string) error {
 		if err != nil {
 			return err
 		}
-		// Keep the tiny device tree separate; large AEA members are never copied.
-		if err := os.WriteFile(img(deviceTree)+".local", tree, 0600); err != nil {
+		// Keep the tiny device tree separate; the large images are never copied (a stored one
+		// is read where it lies, a deflated one through a temporary file).
+		if err := os.WriteFile(img(fw.tree.name)+".local", tree, 0600); err != nil {
 			return err
 		}
-		defer os.Remove(img(deviceTree) + ".local")
+		defer os.Remove(img(fw.tree.name) + ".local")
+		defer archive.cleanup()
 		open = func(name string) (*image, error) {
 			r, size, err := archive.section(name)
 			if err != nil {
@@ -81,7 +135,7 @@ func install(args []string) error {
 
 	// The System volume, with what restore leaves of the Data volume under private/var.
 	step("system")
-	im, err := open(systemImage)
+	im, err := open(fw.system.name)
 	if err != nil {
 		return err
 	}
@@ -94,7 +148,7 @@ func install(args []string) error {
 
 	// The OS cryptex, where the System volume's System/Cryptexes/OS points.
 	step("cryptex")
-	im, err = open(cryptexImage)
+	im, err = open(fw.cryptex.name)
 	if err != nil {
 		return err
 	}
@@ -111,7 +165,7 @@ func install(args []string) error {
 	}
 
 	step("registry")
-	treePath := img(deviceTree)
+	treePath := img(fw.tree.name)
 	if *local {
 		treePath += ".local"
 	}
@@ -131,7 +185,7 @@ func install(args []string) error {
 		}
 	}
 	if !*keep && !*local {
-		for _, name := range []string{systemImage, cryptexImage} {
+		for _, name := range []string{fw.system.name, fw.cryptex.name} {
 			os.Remove(img(name))
 			os.Remove(img(name) + ".key")
 		}

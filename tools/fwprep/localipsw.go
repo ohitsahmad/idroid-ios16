@@ -9,74 +9,112 @@ import (
 	"os"
 )
 
-// The members install reads, the device tree first; the images are read in place, so
-// they must be stored, not compressed.
-var localMembers = []struct {
-	name   string
-	size   uint64
-	stored bool
-}{
-	{deviceTreeDir + deviceTree, deviceTreeSize, false},
-	{cryptexImage, cryptexSize, true},
-	{systemImage, systemSize, true},
-}
-
+// localIPSW is an IPSW read where it lies: the device tree through the archive's own reader
+// (which inflates it), and an image in place when the archive stores it. iOS 16's cryptex is
+// deflated, so that one is inflated once into a temporary file beside the IPSW and read from
+// there; iOS 27's two are stored.
 type localIPSW struct {
-	source  io.ReaderAt
-	size    int64
-	members map[string]*zip.File
+	source   io.ReaderAt
+	size     int64
+	fw       firmware
+	members  map[string]*zip.File // by name in the archive
+	files    []*os.File           // the inflated members, closed by cleanup
+	inflated map[string]*os.File  // by base name
 }
 
-func openLocalIPSW(f *os.File) (*localIPSW, error) {
+func openLocalIPSW(f *os.File, fw firmware) (*localIPSW, error) {
 	size, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
 		return nil, fmt.Errorf("local IPSW must be seekable: %w", err)
 	}
-	if size != ipswSize {
-		return nil, fmt.Errorf("wrong IPSW size: %d (expected %d)", size, ipswSize)
+	if size != fw.ipswSize {
+		return nil, fmt.Errorf("wrong IPSW size: %d (expected %d, %s %s)", size, fw.ipswSize, fw.version, fw.build)
 	}
-	return parseLocalIPSW(f, size)
+	return parseLocalIPSW(f, size, fw)
 }
-func parseLocalIPSW(source io.ReaderAt, size int64) (*localIPSW, error) {
+
+// archiveName is where a member sits in the IPSW: the device tree under Firmware/all_flash/,
+// the images at the top.
+func (a *localIPSW) archiveName(base string) string {
+	if base == a.fw.tree.name {
+		return deviceTreeDir + base
+	}
+	return base
+}
+
+func parseLocalIPSW(source io.ReaderAt, size int64, fw firmware) (*localIPSW, error) {
 	z, err := zip.NewReader(source, size)
 	if err != nil {
 		return nil, err
 	}
-	a := &localIPSW{source, size, map[string]*zip.File{}}
-	for _, m := range localMembers {
+	a := &localIPSW{source: source, size: size, fw: fw, members: map[string]*zip.File{},
+		inflated: map[string]*os.File{}}
+	for _, m := range []member{fw.tree, fw.cryptex, fw.system} {
+		name := a.archiveName(m.name)
 		for _, f := range z.File {
-			if f.Name != m.name {
+			if f.Name != name {
 				continue
 			}
-			if a.members[m.name] != nil {
-				return nil, fmt.Errorf("duplicate member %s", m.name)
+			if a.members[name] != nil {
+				return nil, fmt.Errorf("duplicate member %s", name)
 			}
-			a.members[m.name] = f
+			a.members[name] = f
 		}
-		f := a.members[m.name]
+		f := a.members[name]
 		if f == nil || f.UncompressedSize64 != m.size {
-			return nil, fmt.Errorf("missing or wrong-sized member %s", m.name)
+			return nil, fmt.Errorf("missing or wrong-sized member %s", name)
 		}
 		if m.stored && (f.Method != zip.Store || f.CompressedSize64 != m.size) {
-			return nil, fmt.Errorf("%s is compressed; direct reading requires ZIP Store", m.name)
+			return nil, fmt.Errorf("%s is compressed; direct reading requires ZIP Store", name)
 		}
 	}
 	return a, nil
 }
+
 func (a *localIPSW) section(name string) (io.ReaderAt, int64, error) {
-	f := a.members[name]
-	if f == nil || f.Method != zip.Store {
-		return nil, 0, fmt.Errorf("not a stored member: %s", name)
+	f := a.members[a.archiveName(name)]
+	if f == nil {
+		return nil, 0, fmt.Errorf("not a member: %s", name)
 	}
-	off, err := f.DataOffset()
-	n := int64(f.UncompressedSize64)
-	if err != nil || off < 0 || n < 0 || off > a.size || n > a.size-off {
-		return nil, 0, fmt.Errorf("invalid member range: %s", name)
+	if f.Method == zip.Store {
+		off, err := f.DataOffset()
+		n := int64(f.UncompressedSize64)
+		if err != nil || off < 0 || n < 0 || off > a.size || n > a.size-off {
+			return nil, 0, fmt.Errorf("invalid member range: %s", name)
+		}
+		return io.NewSectionReader(a.source, off, n), n, nil
 	}
-	return io.NewSectionReader(a.source, off, n), n, nil
+	// Deflated: inflate it once, into a temporary file (the cryptex is 2.9 GB unpacked).
+	if tmp, ok := a.inflated[name]; ok {
+		return tmp, int64(f.UncompressedSize64), nil
+	}
+	tmp, err := os.CreateTemp("", "idroid-ipsw-*")
+	if err != nil {
+		return nil, 0, err
+	}
+	rc, err := f.Open()
+	if err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return nil, 0, err
+	}
+	n, err := io.Copy(tmp, rc)
+	rc.Close()
+	if err != nil || n != int64(f.UncompressedSize64) {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return nil, 0, fmt.Errorf("inflating %s: %v after %d bytes", name, err, n)
+	}
+	a.files = append(a.files, tmp)
+	a.inflated[name] = tmp
+	return tmp, n, nil
 }
+
 func (a *localIPSW) tree() ([]byte, error) {
-	f := a.members[localMembers[0].name]
+	f := a.members[a.archiveName(a.fw.tree.name)]
+	if f == nil {
+		return nil, fmt.Errorf("not a member: %s", a.fw.tree.name)
+	}
 	r, err := f.Open()
 	if err != nil {
 		return nil, err
@@ -90,4 +128,13 @@ func (a *localIPSW) tree() ([]byte, error) {
 		return nil, fmt.Errorf("device tree size mismatch")
 	}
 	return b, nil
+}
+
+// cleanup removes what the inflation left.
+func (a *localIPSW) cleanup() {
+	for _, f := range a.files {
+		f.Close()
+		os.Remove(f.Name())
+	}
+	a.files, a.inflated = nil, map[string]*os.File{}
 }

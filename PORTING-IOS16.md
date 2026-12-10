@@ -115,9 +115,20 @@ block table says those sectors belong to a stored run, not an empty one.
 - **Guest binaries** (`guest/audio`, `guest/dns`, `guest/installer`, `tests/guest`) are built
   `-miphoneos-version-min=27.0`, arm64e. They need the iOS 16 SDK (old Xcode on a macOS
   runner) and `-miphoneos-version-min=16.0`.
-- `install.go` and `FirmwareDownload.java` hardcode the iOS 27 member names and sizes, and the
-  app downloads three members by byte range: needs a per-version table, and the deflated
-  cryptex member has to be inflated on the device.
+- **The firmware table now carries 16.6.1, and the members differ in kind.** From the 20G81
+  IPSW's zip central directory: the archive is 6,767,482,449 bytes (against 27.2.1's
+  11,435,790,353), the OS member is `096-57494-082.dmg`, 5,228,526,978 bytes, **stored** (a
+  UDIF image, not an AEA, so `image.go` opens it with the DMG path), the cryptex is
+  `096-57564-083.dmg`, 1,124,023,445 bytes **deflated** and 2,902,458,368 unpacked, and the
+  device tree is 49,789 deflated / 49,769 unpacked. Both deflated members inflate to exactly
+  those sizes with the archive's CRCs (checked), and `fwprep registry` on the inflated iOS 16
+  device tree writes a 261,844-byte registry. `install.go` has a `firmware` table with both
+  versions (chosen by `-version` or by which system image the directory holds), and its local
+  IPSW path now inflates a deflated member into a temporary file instead of refusing it, which
+  iOS 16's cryptex needs. `FirmwareDownload.java` carries the same table, with the archive and
+  unpacked sizes separate, and inflates a member in a stream to a second file: the old code
+  held the whole member in a byte array and refused anything over 64 MB, which the 2.9 GB
+  cryptex is. The free-space check now counts the unpacked size.
 - `kernel/bsd_sysctl.cpp` reports 27.2.1/24B156 and `kernel/loader.cpp` writes the dyld
   dynamic region in dyld-1378's v3 layout; iOS 16 ships dyld-1042.
 

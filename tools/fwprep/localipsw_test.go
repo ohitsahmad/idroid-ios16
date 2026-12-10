@@ -6,45 +6,40 @@ import (
 	"archive/zip"
 	"bytes"
 	"io"
+	"os"
 	"testing"
 )
 
 func TestLocalIPSW(t *testing.T) {
-	old := localMembers
-	defer func() { localMembers = old }()
-	localMembers = append([]struct {
-		name   string
-		size   uint64
-		stored bool
-	}{}, old...)
-	for i := range localMembers {
-		localMembers[i].size = 3
+	fw := firmware{
+		version: "test", build: "0",
+		system:  member{"111-00001-001.dmg", 3, true},  // stored: read where it lies
+		cryptex: member{"111-00002-002.dmg", 3, false}, // deflated, as iOS 16's is
+		tree:    member{"DeviceTree.d27ap.im4p", 3, false},
 	}
-	build := func(compressed bool, duplicate bool) []byte {
+	build := func(systemMethod uint16, duplicate bool) []byte {
 		var b bytes.Buffer
 		w := zip.NewWriter(&b)
-		for i, m := range localMembers {
-			method := uint16(zip.Store)
-			if i == 0 || compressed {
-				method = zip.Deflate
-			}
-			f, e := w.CreateHeader(&zip.FileHeader{Name: m.name, Method: method})
+		add := func(name string, method uint16) {
+			f, e := w.CreateHeader(&zip.FileHeader{Name: name, Method: method})
 			if e != nil {
 				t.Fatal(e)
 			}
 			f.Write([]byte("abc"))
 		}
+		add(deviceTreeDir+fw.tree.name, zip.Deflate)
+		add(fw.cryptex.name, zip.Deflate)
+		add(fw.system.name, systemMethod)
 		if duplicate {
-			f, _ := w.Create(localMembers[0].name)
-			f.Write([]byte("abc"))
+			add(fw.system.name, zip.Store)
 		}
 		if e := w.Close(); e != nil {
 			t.Fatal(e)
 		}
 		return b.Bytes()
 	}
-	raw := build(false, false)
-	a, e := parseLocalIPSW(bytes.NewReader(raw), int64(len(raw)))
+	raw := build(zip.Store, false)
+	a, e := parseLocalIPSW(bytes.NewReader(raw), int64(len(raw)), fw)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -52,7 +47,8 @@ func TestLocalIPSW(t *testing.T) {
 	if e != nil || string(tree) != "abc" {
 		t.Fatal(tree, e)
 	}
-	r, n, e := a.section(localMembers[1].name)
+	// The stored image is read in place.
+	r, n, e := a.section(fw.system.name)
 	if e != nil || n != 3 {
 		t.Fatal(n, e)
 	}
@@ -63,15 +59,38 @@ func TestLocalIPSW(t *testing.T) {
 	if _, e = r.ReadAt(b, 3); e != io.EOF {
 		t.Fatal(e)
 	}
-	// Corrupt the device tree CRC in the central directory, not an AEA member:
-	// AEA integrity is checked by the decryptor during installation.
-	a.members[localMembers[0].name].CRC32 ^= 1
-	if _, e = a.tree(); e == nil {
+	// The deflated one is inflated into a temporary file, which cleanup removes.
+	r, n, e = a.section(fw.cryptex.name)
+	if e != nil || n != 3 {
+		t.Fatal(n, e)
+	}
+	if _, e = r.ReadAt(b, 0); e != nil || string(b) != "abc" {
+		t.Fatal(b, e)
+	}
+	tmp := a.inflated[fw.cryptex.name]
+	if tmp == nil {
+		t.Fatal("no inflated file")
+	}
+	name := tmp.Name()
+	a.cleanup()
+	if _, e = os.Stat(name); !os.IsNotExist(e) {
+		t.Fatal("inflated file left behind:", name, e)
+	}
+	// Corrupt the device tree CRC in the central directory, not an image:
+	// an image's integrity is the installer's business.
+	a2, e := parseLocalIPSW(bytes.NewReader(raw), int64(len(raw)), fw)
+	if e != nil {
+		t.Fatal(e)
+	}
+	a2.members[deviceTreeDir+fw.tree.name].CRC32 ^= 1
+	if _, e = a2.tree(); e == nil {
 		t.Fatal("device tree CRC corruption accepted")
 	}
-	for _, bad := range [][]byte{build(true, false), build(false, true)} {
-		if _, e = parseLocalIPSW(bytes.NewReader(bad), int64(len(bad))); e == nil {
-			t.Fatal("invalid archive accepted")
-		}
+	// A stored image that the archive deflates cannot be read in place.
+	if _, e = parseLocalIPSW(bytes.NewReader(build(zip.Deflate, false)), int64(len(build(zip.Deflate, false))), fw); e == nil {
+		t.Fatal("compressed system image accepted")
+	}
+	if _, e = parseLocalIPSW(bytes.NewReader(build(zip.Store, true)), int64(len(build(zip.Store, true))), fw); e == nil {
+		t.Fatal("duplicate member accepted")
 	}
 }

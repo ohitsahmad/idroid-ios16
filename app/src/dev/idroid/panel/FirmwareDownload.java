@@ -34,18 +34,22 @@ final class FirmwareDownload {
     private static final String TAG = "iDroid";
 
     /** The firmware iDroid runs (README): one build, for one phone. */
-    static final String VERSION = "27.2.1", BUILD = "24B156", DEVICE = "iPhone14,7", DEVICE_NAME = "iPhone 14";
-    static final String URL_IPSW = "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/"
-            + "iPhone14,7_27.2.1_24B156_Restore.ipsw";
-    private static final long IPSW_SIZE = 11435790353L;
+    static final String VERSION = "16.6.1", BUILD = "20G81", DEVICE = "iPhone14,7", DEVICE_NAME = "iPhone 14";
+    static final String URL_IPSW = "https://updates.cdn-apple.com/2023SummerFCS/fullrestores/042-44329/17C4DE84-C4BB-492B-AE32-AA9D84354BB7/"
+            + "iPhone14,7_16.6.1_20G81_Restore.ipsw";
+    private static final long IPSW_SIZE = 6767482449L;
     /**
-     * The members, with their sizes in the archive (a check, and the total before the archive is read).
-     * fwprep's install.go has them too, and the IPSW's size, for an IPSW on the phone.
+     * The members, with their sizes in the archive (a check, and the total before the archive is
+     * read) and unpacked (what the inflating download writes, and what the free-space check has
+     * to leave room for). On 16.6.1 the OS member is a UDIF image and stored; the cryptex is
+     * deflated, 1.1 GB in the archive and 2.9 GB unpacked. fwprep's install.go has the same
+     * table, and the IPSW's size, for an IPSW on the phone.
      */
-    static final String SYSTEM = "141-10327-223.dmg.aea", CRYPTEX = "141-09773-235.dmg.aea",
+    static final String SYSTEM = "096-57494-082.dmg", CRYPTEX = "096-57564-083.dmg",
             DEVICE_TREE = "Firmware/all_flash/DeviceTree.d27ap.im4p";
     private static final String[] MEMBERS = {DEVICE_TREE, CRYPTEX, SYSTEM};
-    private static final long[] SIZES = {51588L, 2415919104L, 8388608000L};
+    private static final long[] SIZES = {49789L, 1124023445L, 5228526978L};
+    private static final long[] UNPACKED = {49769L, 2902458368L, 5228526978L};
     static final long TOTAL = SIZES[0] + SIZES[1] + SIZES[2];
 
     enum Phase { IDLE, CONNECTING, DOWNLOADING, WAITING, VERIFYING, PAUSED, DONE, FAILED }
@@ -106,7 +110,7 @@ final class FirmwareDownload {
     }
 
     private static long sizeOf(String member) {
-        for (int i = 0; i < MEMBERS.length; i++) if (MEMBERS[i].equals(member)) return SIZES[i];
+        for (int i = 0; i < MEMBERS.length; i++) if (MEMBERS[i].equals(member)) return UNPACKED[i];
         throw new IllegalArgumentException(member);
     }
 
@@ -280,7 +284,9 @@ final class FirmwareDownload {
             have = 0;
         }
         long free = Setup.freeStorage(context);
-        if (!new File(Kernel.home(context), "setup-ignore-space").exists() && free < m.compressedSize - have + (256L << 20))
+        // A deflated member is on the disk twice while it is inflated: as it came, and unpacked.
+        long need = m.size + (m.method == 8 ? m.compressedSize : 0) - have + (256L << 20);
+        if (!new File(Kernel.home(context), "setup-ignore-space").exists() && free < need)
             throw new Failed("not enough free storage", true);
         if (have < m.compressedSize) {
             HttpURLConnection c = open(m.data + have, m.data + m.compressedSize - 1);
@@ -310,14 +316,12 @@ final class FirmwareDownload {
         }
         status.phase = Phase.VERIFYING;
         if (m.method == 8) {
-            byte[] data = inflate(readAll(part), m.size);
-            if (crc(data) != m.crc) {
-                part.delete();
-                throw new Failed(m.name + ": wrong checksum", false);
-            }
-            try (OutputStream out = new FileOutputStream(part)) {
-                out.write(data);
-            }
+            // Inflated into a second file, a megabyte at a time: the cryptex unpacks to 2.9 GB,
+            // which is not something to hold in a byte array.
+            File inflated = new File(part.getPath() + ".inflated");
+            inflateTo(part, inflated, m.size, m.crc);
+            if (!part.delete() || !inflated.renameTo(part))
+                throw new Failed("cannot replace " + part, false);
         } else if (crc(part) != m.crc) {
             status.done -= part.length();
             part.delete();
@@ -339,36 +343,46 @@ final class FirmwareDownload {
         return crc.getValue();
     }
 
-    private static long crc(byte[] data) {
+    /**
+     * Inflates a raw-deflate member from src into dst, checking the zip's CRC and the size it
+     * has to come to. Streaming, so the size of the member does not matter.
+     */
+    private void inflateTo(File src, File dst, long size, long want) throws IOException {
         CRC32 crc = new CRC32();
-        crc.update(data);
-        return crc.getValue();
-    }
-
-    private static byte[] inflate(byte[] raw, long size) throws IOException {
-        if (size > (64 << 20)) throw new Failed("deflated member of " + size + " bytes", false);
         Inflater inf = new Inflater(true);
-        try {
-            inf.setInput(raw);
-            byte[] out = new byte[(int) size];
-            int n = 0;
-            while (n < out.length && !inf.finished()) {
-                int k = inf.inflate(out, n, out.length - n);
-                if (k == 0 && (inf.needsInput() || inf.needsDictionary())) break;
-                n += k;
+        long n = 0;
+        byte[] in = new byte[1 << 20], out = new byte[1 << 20];
+        try (InputStream is = new FileInputStream(src); OutputStream os = new FileOutputStream(dst)) {
+            while (true) {
+                if (stopped) throw new Stopped();
+                int k = inf.inflate(out);
+                if (k > 0) {
+                    os.write(out, 0, k);
+                    crc.update(out, 0, k);
+                    n += k;
+                    continue;
+                }
+                if (inf.finished()) break;
+                if (inf.needsInput()) {
+                    int r = is.read(in);
+                    if (r <= 0) break;
+                    inf.setInput(in, 0, r);
+                    continue;
+                }
+                throw new Failed("bad deflated member", false);
             }
-            if (n != out.length) throw new Failed("short deflated member", false);
-            return out;
         } catch (DataFormatException e) {
             throw new Failed("bad deflated member", false);
         } finally {
             inf.end();
         }
-    }
-
-    private static byte[] readAll(File f) throws IOException {
-        try (InputStream in = new FileInputStream(f)) {
-            return readAll(in);
+        if (n != size) {
+            dst.delete();
+            throw new Failed("short deflated member", false);
+        }
+        if (crc.getValue() != want) {
+            dst.delete();
+            throw new Failed("wrong checksum", false);
         }
     }
 
