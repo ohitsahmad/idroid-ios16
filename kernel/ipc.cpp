@@ -716,6 +716,15 @@ void enqueue(uint32_t id, Msg* m) {
     }
     if (n) logf("    strings: %s", out);
   }
+  if (log_on(Log::kEnter)) {
+    // --log enter: what SpringBoard sends and to which task, so a request whose reply never
+    // arrives stands out against the receives it does get.
+    proc::Info who;
+    if (proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "SpringBoard") == 0) {
+      int32_t rp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
+      logf("sb send id %u to port %u recv pid %d task %d", m->id, id, rp, p.recv_task);
+    }
+  }
   if (log_on(Log::kLoad)) {
     for (uint32_t i = 0; i < m->ndesc; ++i)
       if ((m->descs[i].type == 0 || m->descs[i].type == 4) && m->descs[i].right == R_RECEIVE)
