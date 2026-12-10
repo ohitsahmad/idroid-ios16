@@ -107,6 +107,7 @@ jobs:
           install -m 755 build/guest-installer/idroid-installd "$root/usr/libexec/idroid-installd"
           test ! -e "$ready"
           setsid build/android/ikernel --root "$root" --panel-port 27042 \
+            --gpu-record gpu/record/adreno840.igdv \
             --log load,missing,frames /sbin/launchd > "$log" 2>&1 &
           pid=$!
           capture() {
@@ -114,6 +115,8 @@ jobs:
           }
           cleanup() {
             capture
+            echo 'notify self-test (guest file):'
+            cat "$root/private/var/idroid/notify-selftest" 2>/dev/null || true
             kill -KILL -- "-$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
             tail -160 "$log"

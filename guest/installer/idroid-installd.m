@@ -22,11 +22,13 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
 #include <notify.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -65,9 +67,18 @@ static void notifySelfTest(const char* when) {
   });
   notify_post("com.idroid.notifytest");
   for (int i = 0; i < 50 && !got; ++i) usleep(100 * 1000);
-  // stderr, not NSLog: the guest's stderr is in the kernel log the boot probe keeps.
-  fprintf(stderr, "idroid-installd: notify self-test %s: %s\n", when, got ? "delivered" : "NOT delivered");
+  // stderr, not NSLog: the guest's stderr is in the kernel log the boot probe keeps. Also a
+  // file, which the host reads whatever the stderr of a spawned process went to.
+  char line[160];
+  snprintf(line, sizeof line, "%s: %s\n", when, got ? "delivered" : "NOT delivered");
+  fprintf(stderr, "idroid-installd: notify self-test %s", line);
   fflush(stderr);
+  mkdir("/private/var/idroid", 0755);
+  int fd = open("/private/var/idroid/notify-selftest", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+  if (fd >= 0) {
+    if (write(fd, line, strlen(line)) < 0) fprintf(stderr, "idroid-installd: notify self-test: %s\n", strerror(errno));
+    close(fd);
+  }
   notify_cancel(token);
 }
 
