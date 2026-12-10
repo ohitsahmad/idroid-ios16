@@ -170,7 +170,7 @@ func applySlideV3(b []byte, m mapping) (int, error) {
 			if raw>>63 != 0 {
 				value = valueAdd + raw&0xFFFFFFFF
 			} else {
-				value = ((raw>>43)&0xFF)<<56 | raw&0x7FFFFFFFFFFF
+				value = ((raw>>43)&0xFF)<<56 | raw&((1<<43)-1)
 			}
 			le.PutUint64(b[loc:], value)
 			fixed++
@@ -390,7 +390,7 @@ func installName(b []byte, cmds [][3]uint64) string {
 func applyCodePatches(b []byte, major uint32) (int, error) {
 	done := 0
 	for _, p := range codePatches {
-		if p.major != 0 && major != 0 && p.major != major {
+		if p.major != major {
 			continue
 		}
 		for _, m := range plainMappings(b) {
@@ -562,7 +562,6 @@ func mapFile(path string, fn func(b []byte) error) error {
 	return fn(b)
 }
 
-// patchCache makes the code patches alone, in a prepared cache: for a patch added since.
 // cacheMajor is the iOS major version of the cache in dir: the main file's osVersion (the
 // subcaches' headers leave it zero). 0 where it cannot be read.
 func cacheMajor(dir string) uint32 {
@@ -572,13 +571,15 @@ func cacheMajor(dir string) uint32 {
 		return 0
 	}
 	defer f.Close()
-	if _, err := io.ReadFull(f, h); err != nil {
+	if _, err := io.ReadFull(f, h); err != nil || string(h[:7]) != "dyld_v1" || le.Uint32(h[0x10:]) < uint32(len(h)) {
 		return 0
 	}
 	return le.Uint32(h[0x16c:]) >> 16
 }
 
+// patchCache makes the code patches alone, in a prepared cache: for a patch added since.
 func patchCache(dir string) error {
+	major := cacheMajor(dir)
 	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
 	if err != nil {
 		return err
@@ -591,7 +592,7 @@ func patchCache(dir string) error {
 			if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
 				return nil
 			}
-			_, err := applyCodePatches(b, cacheMajor(dir))
+			_, err := applyCodePatches(b, major)
 			return err
 		}); err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(p), err)

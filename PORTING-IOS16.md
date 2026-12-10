@@ -54,9 +54,9 @@ resource fork is one APFS extent, its chunk table parses, and chunks 0 to 36 and
 decompress while 37 to 115 do not, because those bytes in the dump were zero. The DMG's own
 block table says those sectors belong to a stored run, not an empty one.
 
-## Found, not yet done
+## Port details
 
-- **The shared cache is split, and has no slide info.** `System/Library/Caches/com.apple.dyld/`
+- **The shared cache is split.** `System/Library/Caches/com.apple.dyld/`
   holds `dyld_shared_cache_arm64e` (393,216 bytes: a header, one mapping, and the subcache
   table) plus 44 numbered subcaches `.01` to `.44`, three named ones (`.27.dylddata`,
   `.28.dyldlinkedit`, `.44.dyldlinkedit`) and `.symbols`, 3.3 GB together. Every one of them, main file and subcache
@@ -76,7 +76,7 @@ block table says those sectors belong to a stored run, not an empty one.
   8-byte pointers: `page_starts[page]` is the first one's offset **in bytes** (0xFFFF for a
   page with none), each later step's `offsetToNextPointer` counts pointers, an authenticated
   pointer's target is `auth_value_add + its low 32 bits`, and a plain one is
-  `((raw >> 43) & 0xFF) << 56 | raw & 0x7FFFFFFFFFFF`. That is `dyld/SharedCacheRuntime.cpp`'s
+  `((raw >> 43) & 0xFF) << 56 | raw & ((1 << 43) - 1)`. That is `dyld/SharedCacheRuntime.cpp`'s
   own v3 walk ("initial offset is byte based"), and `applySlideV3` in `cache.go` does it with
   slide 0. On the whole `.27.dylddata` it rewrote 12,677,032 slots and every one is a cache
   address afterwards; 11,654 of them keep a nonzero top byte, which is the format's high8 and
@@ -114,9 +114,9 @@ block table says those sectors belong to a stored run, not an empty one.
   4825 with a comment instead of the generated name. (An earlier note here claimed 55 of 58
   `task` ids and 14 of 28 `mach_vm` ids moved; that came from diffing the .defs text, not the
   ids, and is wrong.)
-- **Guest binaries** (`guest/audio`, `guest/dns`, `guest/installer`, `tests/guest`) are built
-  `-miphoneos-version-min=27.0`, arm64e. They need the iOS 16 SDK (old Xcode on a macOS
-  runner) and `-miphoneos-version-min=16.0`.
+- **Guest binaries** (`guest/audio`, `guest/dns`, `guest/installer`, `tests/guest`) build
+  on `macos-15` using the runner's iOS SDK and a 16.0 deployment target. The guest workflow
+  verifies minos 16.0 in each Mach-O. Runtime compatibility still needs the boot tests.
 - **The firmware table now carries 16.6.1, and the members differ in kind.** From the 20G81
   IPSW's zip central directory: the archive is 6,767,482,449 bytes (against 27.2.1's
   11,435,790,353), the OS member is `096-57494-082.dmg`, 5,228,526,978 bytes, **stored** (a
@@ -131,8 +131,11 @@ block table says those sectors belong to a stored run, not an empty one.
   unpacked sizes separate, and inflates a member in a stream to a second file: the old code
   held the whole member in a byte array and refused anything over 64 MB, which the 2.9 GB
   cryptex is. The free-space check now counts the unpacked size.
-- `kernel/bsd_sysctl.cpp` reports 27.2.1/24B156 and `kernel/loader.cpp` writes the dyld
-  dynamic region in dyld-1378's v3 layout; iOS 16 ships dyld-1042.
+- **Dynamic region:** `kernel/loader.cpp` emits dyld-1042's v0 header (magic, filesystem ID,
+  object ID) for the iOS 16 cache, retaining v3 for the newer cache. The addresses and
+  sizes are the cache header's own. The manual `Boot smoke test (iOS 16)` workflow builds
+  the ARM64 Android kernel, downloads the IPSW product on an ARM64 Linux runner, and
+  attempts a minimal iOS libSystem program. It does not establish a SpringBoard or device boot.
 
 ## Rules for this fork
 

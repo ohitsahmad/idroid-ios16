@@ -217,3 +217,48 @@ func TestRewritePauthKeepsCorecrypto(t *testing.T) {
 		t.Errorf("rewrote %d in corecrypto, whose FIPS self-test hashes its code", n)
 	}
 }
+
+func TestSlideV3(t *testing.T) {
+	const base, pageSize, slideOff = 0x180000000, 0x1000, 0x2000
+	b := make([]byte, slideOff+28)
+	s := b[slideOff:]
+	le.PutUint32(s, 3)
+	le.PutUint32(s[4:], pageSize)
+	le.PutUint32(s[8:], 2)
+	le.PutUint64(s[16:], base)
+	le.PutUint16(s[24:], 0x18)
+	le.PutUint16(s[26:], pageAttrNoRebase)
+	le.PutUint64(b[0x18:], 1<<63|2<<51|0x1234)
+	le.PutUint64(b[0x28:], 0xAB<<43|(base+0x2340))
+	n, err := applySlideV3(b, mapping{addr: base, size: slideOff, sfoff: slideOff, sfsize: uint64(len(s))})
+	if err != nil || n != 2 {
+		t.Fatalf("rebased %d pointers: %v", n, err)
+	}
+	if got := le.Uint64(b[0x18:]); got != base+0x1234 {
+		t.Errorf("authenticated pointer: %#x", got)
+	}
+	if got := le.Uint64(b[0x28:]); got != 0xAB<<56|(base+0x2340) {
+		t.Errorf("tagged pointer: %#x", got)
+	}
+}
+
+func TestVersionedCodePatches(t *testing.T) {
+	const addr = 0x18865C6F8
+	for _, major := range []uint32{0, 16, 27} {
+		b := make([]byte, 0x208)
+		le.PutUint32(b[0x10:], 0x180)
+		le.PutUint32(b[0x14:], 1)
+		le.PutUint64(b[0x180:], addr)
+		le.PutUint64(b[0x188:], 8)
+		le.PutUint64(b[0x190:], 0x200)
+		le.PutUint64(b[0x200:], 0xA9BE4FF4D503237F)
+		n, err := applyCodePatches(b, major)
+		wantN, want := 0, uint64(0xA9BE4FF4D503237F)
+		if major == 16 {
+			wantN, want = 1, 0xD65F03C0D2800000
+		}
+		if err != nil || n != wantN || le.Uint64(b[0x200:]) != want {
+			t.Errorf("version %d: %d patches, words %#x, err %v", major, n, le.Uint64(b[0x200:]), err)
+		}
+	}
+}
