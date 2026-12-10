@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Boot smoke test (iOS 16)
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NDK_VERSION: 29.0.14206865
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build ikernel with the Android NDK
+        run: |
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -d "$NDK" ]; then
+            (set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION")
+          fi
+          ANDROID_NDK="$NDK" scripts/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ikernel-arm64
+          path: build/android/ikernel
+          if-no-files-found: error
+
+  guest:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build a minimal iOS 16 guest program
+        run: |
+          mkdir -p build/guest
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 \
+            tests/guest/hello.c -o build/guest/hello
+          test "$(xcrun vtool -show-build build/guest/hello | awk '/minos/ {print $2}')" = 16.0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hello-ios16
+          path: build/guest/hello
+          if-no-files-found: error
+
+  boot:
+    needs: [kernel, guest]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      IDROID_TARGET: local
+      IDROID_LOCAL_DIR: ${{ github.workspace }}/work/local
+      IPSW_URL: https://updates.cdn-apple.com/2023SummerFCS/fullrestores/042-44329/17C4DE84-C4BB-492B-AE32-AA9D84354BB7/iPhone14,7_16.6.1_20G81_Restore.ipsw
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+      - uses: actions/download-artifact@v8
+        with:
+          name: ikernel-arm64
+          path: build/android
+      - uses: actions/download-artifact@v8
+        with:
+          name: hello-ios16
+          path: build/guest
+      - name: Prepare firmware locally without archiving it
+        run: |
+          chmod 755 build/android/ikernel build/guest/hello
+          scripts/build-fwprep.sh host
+          mkdir -p "$IDROID_LOCAL_DIR"
+          df -h "$IDROID_LOCAL_DIR"
+          curl -fsSL --retry 3 --retry-all-errors -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
+          test "$(stat -c %s "$IDROID_LOCAL_DIR/fw.ipsw")" = 6767482449
+          timeout 20m build/host/fwprep install -local-ipsw -version 16.6.1 \
+            -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" \
+            -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 |
+            awk '!/^progress / { print; fflush() }'
+          rm "$IDROID_LOCAL_DIR/fw.ipsw"
+      - name: Run the iOS 16 libSystem hello test
+        run: |
+          timeout 60s scripts/run.sh --log load,missing /usr/local/bin/hello 2>&1 | tee /tmp/ios16-hello.log
+          grep -F 'hello from iOS libSystem:' /tmp/ios16-hello.log

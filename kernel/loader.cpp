@@ -136,6 +136,7 @@ void map_cache_file(const char* host_path, bool first) {
     g_cache.dyld_mh = rd<uint64_t>(hdr + 0x78);
     g_cache.dyld_entry = rd<uint64_t>(hdr + 0x80);
     g_cache.size = rd<uint64_t>(hdr + 0xE8);  // sharedRegionSize
+    if (moff >= 0x170) g_cache.os_version = rd<uint32_t>(hdr + 0x16C);
     g_cache.dynamic_offset = rd<uint64_t>(hdr + 0x1F0);
     g_cache.dynamic_size = rd<uint64_t>(hdr + 0x1F8);
     struct stat st;
@@ -148,7 +149,8 @@ void map_cache_file(const char* host_path, bool first) {
 }
 
 // The cache's dynamic region: on iOS launchd's dyld builds it and the kernel copies it
-// next to the cache. Layout (dyld-1378 DynamicRegion, v3): magic[16], FileIdTuple
+// next to the cache. dyld-1042 uses v0: magic[16], u64 fsId, u64 fsObjId.
+// dyld-1378 uses v3: magic[16], FileIdTuple
 // {fsid_t, fsobj_id_t}, u32 osCryptexPathOffset, u32 cachePathOffset, u64 pad,
 // u128 systemWideFunctionVariantFlags, u128 processorFunctionVariantFlags; strings after.
 void make_dynamic_region(const char* guest_dir) {
@@ -160,18 +162,21 @@ void make_dynamic_region(const char* guest_dir) {
     fatal("dynamic region: %s", strerror(errno));
   vm::mark(addr, len, true);
   auto* p = reinterpret_cast<uint8_t*>(addr);
-  memcpy(p, "dyld_data    v3", 16);
+  const bool v0 = (g_cache.os_version >> 16) == 16;
+  memcpy(p, v0 ? "dyld_data    v0" : "dyld_data    v3", 16);
   uint32_t fsid[2] = {static_cast<uint32_t>(g_cache.dev), 0};
   uint32_t objid[2] = {static_cast<uint32_t>(g_cache.ino), static_cast<uint32_t>(g_cache.ino >> 32)};
   memcpy(p + 16, fsid, 8);
   memcpy(p + 24, objid, 8);
-  uint32_t cryptex_off = 80;
-  memcpy(p + 32, &cryptex_off, 4);
-  strcpy(reinterpret_cast<char*>(p + cryptex_off), "/System/Cryptexes/OS");
-  uint32_t cache_off = 256;
-  memcpy(p + 36, &cache_off, 4);
-  strcpy(reinterpret_cast<char*>(p + cache_off),
-         "/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e");
+  if (!v0) {
+    uint32_t cryptex_off = 80;
+    memcpy(p + 32, &cryptex_off, 4);
+    strcpy(reinterpret_cast<char*>(p + cryptex_off), "/System/Cryptexes/OS");
+    uint32_t cache_off = 256;
+    memcpy(p + 36, &cache_off, 4);
+    strcpy(reinterpret_cast<char*>(p + cache_off),
+           "/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e");
+  }
   mprotect(p, len, PROT_READ);
   register_file(g_cache.dev, g_cache.ino, "/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e");
   (void)guest_dir;

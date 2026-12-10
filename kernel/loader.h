@@ -14,6 +14,7 @@ struct SharedCache {
   uint64_t dyld_entry = 0;  // dyldInCacheEntry
   uint64_t dyld_mh = 0;     // dyldInCacheMH
   uint64_t dev = 0, ino = 0;
+  uint32_t os_version = 0;  // packed version from the main cache header
   uint64_t dynamic_offset = 0, dynamic_size = 0;
 };
 extern SharedCache g_cache;
