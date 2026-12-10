@@ -174,17 +174,24 @@ public final class SetupActivity extends Activity {
         text(body, getText(R.string.device_body), 16, WHITE);
         boolean ok = true;
 
-        String missing = Setup.missingCpuFeatures();
+        Setup.CpuCheck cpu = Setup.checkCpu();
+        String missing = cpu.missingRequired;
         ok &= missing == null;
-        item(R.string.device_cpu, missing == null ? getString(R.string.device_cpu_ok)
-                : missing.isEmpty() ? getString(R.string.device_cpu_not64)
-                : getString(R.string.device_cpu_bad, missing), missing == null ? GREEN : RED);
+        if (missing != null) {
+            item(R.string.device_cpu, missing.isEmpty() ? getString(R.string.device_cpu_not64)
+                    : getString(R.string.device_cpu_bad, missing), RED);
+        } else if (cpu.emulated != null) {
+            item(R.string.device_cpu, getString(R.string.device_cpu_emulated, cpu.emulated), AMBER);
+        } else {
+            item(R.string.device_cpu, getString(R.string.device_cpu_ok), GREEN);
+        }
 
-        boolean kernel = Setup.kernelOk();
+        boolean kernel = Setup.kernelOk(cpu.pauth);
         ok &= kernel;
         String release = Setup.kernelRelease();
         String shortRelease = release.split("-")[0];
-        item(R.string.device_kernel, getString(kernel ? R.string.device_kernel_ok : R.string.device_kernel_bad, shortRelease),
+        item(R.string.device_kernel, kernel ? getString(R.string.device_kernel_ok, shortRelease)
+                : getString(R.string.device_kernel_bad, shortRelease, "5." + Setup.kernelMinor(cpu.pauth)),
                 kernel ? GREEN : RED);
 
         long mem = Setup.totalMemory(this);

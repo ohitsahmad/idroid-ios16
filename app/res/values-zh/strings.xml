@@ -18,11 +18,12 @@
     <string name="device_body">iOS 直接在这台设备的处理器上运行，需要：</string>
     <string name="device_cpu">处理器</string>
     <string name="device_cpu_ok">64 位 ARM，支持 iOS 用到的指令</string>
+    <string name="device_cpu_emulated">缺少 %1$s，由软件代为执行，iOS 启动可能会慢一些。</string>
     <string name="device_cpu_bad">缺少：%1$s。iOS 无法在这个处理器上运行。</string>
     <string name="device_cpu_not64">不是 64 位 ARM 处理器，iOS 无法运行。</string>
     <string name="device_kernel">Linux 内核</string>
     <string name="device_kernel_ok">%1$s</string>
-    <string name="device_kernel_bad">%1$s：需要 5.13 或更新。系统更新也许能带来新内核。</string>
+    <string name="device_kernel_bad">%1$s：需要 %2$s 或更新。系统更新也许能带来新内核。</string>
     <string name="device_memory">内存</string>
     <string name="device_memory_ok">%1$s</string>
     <string name="device_memory_low">%1$s：建议 8 GB。iOS 可能较慢，或被 Android 结束。</string>
