@@ -47,6 +47,12 @@
             android:exported="false"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:screenOrientation="portrait" />
+        <!-- The logs' archives, to the app they are shared with (LogShare). -->
+        <provider
+            android:name=".LogProvider"
+            android:authorities="dev.idroid.panel.logs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <service
             android:name=".DownloadService"
             android:exported="false"

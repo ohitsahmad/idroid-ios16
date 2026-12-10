@@ -44,8 +44,8 @@ public final class SettingsActivity extends Activity {
     private TextView back, title;
     private LinearLayout body;
     private ScrollView scroll;
-    private TextView updateDetail;
-    private boolean checking;
+    private TextView updateDetail, logsDetail;
+    private boolean checking, collecting;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -124,7 +124,7 @@ public final class SettingsActivity extends Activity {
 
     private void render() {
         body.removeAllViews();
-        updateDetail = null;
+        updateDetail = logsDetail = null;
         switch (page) {
             case MAIN: main(); break;
             case ABOUT: about(); break;
@@ -142,6 +142,8 @@ public final class SettingsActivity extends Activity {
         if (checking) updateDetail.setText(R.string.update_checking);
         g = group(null);
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
+        logsDetail = row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail), v -> shareLogs());
+        if (collecting) logsDetail.setText(R.string.logs_collecting);
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
@@ -253,14 +255,46 @@ public final class SettingsActivity extends Activity {
     }
 
     /** A new issue on GitHub, its text started with this device's facts. */
+    /** The logs in an archive (LogShare), made on a thread of its own, then the share sheet. */
+    private void shareLogs() {
+        if (collecting) return;
+        collecting = true;
+        if (logsDetail != null) {
+            logsDetail.setText(R.string.logs_collecting);
+            logsDetail.setTextColor(GREY);
+        }
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            java.io.File zip = null;
+            String error = null;
+            try {
+                zip = LogShare.collect(app);
+            } catch (IOException | RuntimeException e) {
+                error = String.valueOf(e.getMessage());
+            }
+            final java.io.File z = zip;
+            final String err = error;
+            runOnUiThread(() -> {
+                collecting = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (logsDetail != null) {
+                    logsDetail.setText(z != null ? getString(R.string.settings_logs_detail) : getString(R.string.logs_failed, err));
+                    logsDetail.setTextColor(z != null ? GREY : RED);
+                }
+                if (z != null) LogShare.share(this, z);
+            });
+        }, "logs").start();
+    }
+
     private void feedback() {
-        String issue = getString(R.string.feedback_template, version(), device());
+        String issue = getString(R.string.feedback_template, version(), device(this));
         UpdateCheck.open(this, SOURCE + "/issues/new?body=" + Uri.encode(issue));
     }
 
-    private String device() {
+    /** This device and app, as a Markdown list: a new issue's text, the logs' device.txt. */
+    static String device(android.content.Context c) {
         StringBuilder s = new StringBuilder();
-        s.append("- iDroid: ").append(version()).append('\n');
+        s.append("- iDroid: ").append(UpdateCheck.currentVersion(c)).append('\n');
         s.append("- Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
                 .append(" (").append(Build.DEVICE).append(")\n");
         if (Build.VERSION.SDK_INT >= 31) s.append("- SoC: ").append(Build.SOC_MANUFACTURER).append(' ').append(Build.SOC_MODEL).append('\n');
@@ -268,11 +302,11 @@ public final class SettingsActivity extends Activity {
         s.append("- Android: ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
         s.append("- ROM: ").append(Build.DISPLAY).append('\n');
         s.append("- Kernel: ").append(Setup.kernelRelease()).append('\n');
-        s.append("- Memory: ").append(Setup.bytes(Setup.totalMemory(this))).append('\n');
+        s.append("- Memory: ").append(Setup.bytes(Setup.totalMemory(c))).append('\n');
         String missing = Setup.missingCpuFeatures();
         s.append("- CPU: ").append(missing == null ? "ok" : missing.isEmpty() ? "not arm64" : "missing " + missing).append('\n');
-        s.append("- Setup: ").append(Setup.needed(this) ? "not done" : "done")
-                .append(", firmware ").append(Kernel.hasFirmware(this) ? "installed" : "not installed").append('\n');
+        s.append("- Setup: ").append(Setup.needed(c) ? "not done" : "done")
+                .append(", firmware ").append(Kernel.hasFirmware(c) ? "installed" : "not installed").append('\n');
         return s.toString();
     }
 
