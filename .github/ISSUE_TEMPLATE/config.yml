@@ -1,0 +1,13 @@
+# New issues come only from the forms beside this file (bug.yml). Questions, requests for a
+# device and ideas go to Discussions, so the issues stay problems with their logs.
+blank_issues_enabled: false
+contact_links:
+  - name: 已知问题与设备要求 / Known issues and requirements
+    url: https://github.com/tiann/iDroid/blob/main/KNOWN-ISSUES.md
+    about: "卡在首次启动、GPU 不支持、处理器或内核不满足要求：请先看这里。 / A stuck first boot, an unsupported GPU, a processor or kernel below the requirements: look here first."
+  - name: 提问 / Questions
+    url: https://github.com/tiann/iDroid/discussions/categories/q-a
+    about: "怎么用、要多久、某个机型能不能用。 / How to use it, how long it takes, whether a phone can run it."
+  - name: 功能建议与机型适配 / Ideas and requests for a device
+    url: https://github.com/tiann/iDroid/discussions/categories/ideas
+    about: "新功能、希望支持的 GPU 或处理器。 / New features, a GPU or processor you would like supported."
