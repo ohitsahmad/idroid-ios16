@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: APK (iOS 16 CPU test build)
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  guest:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build iOS guest components
+        run: |
+          scripts/build-audio.sh
+          scripts/build-dns.sh
+          scripts/build-installer.sh
+          for p in build/guest-audio/iDroidAudio.driver/iDroidAudio build/guest-dns/idroid-dns build/guest-installer/idroid-installd; do
+            test "$(xcrun vtool -show-build "$p" | awk '/minos/ {print $2}')" = 16.0
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk-guest-ios16
+          path: |
+            build/guest-audio
+            build/guest-dns
+            build/guest-installer
+          if-no-files-found: error
+
+  apk:
+    needs: guest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      NDK_VERSION: 29.0.14206865
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+      - uses: actions/download-artifact@v8
+        with:
+          name: apk-guest-ios16
+          path: build
+      - name: Android toolchain
+        run: |
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -d "$NDK" ] || [ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" ]; then
+            (set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" 'platforms;android-36')
+          fi
+          echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
+      - name: Build and verify the CPU-only APK
+        run: |
+          chmod 755 build/guest-dns/idroid-dns build/guest-installer/idroid-installd build/guest-audio/iDroidAudio.driver/iDroidAudio
+          scripts/build.sh
+          scripts/build-apk.sh
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$BT/apksigner" verify build/apk/idroid.apk
+          mkdir -p out
+          name="iDroid-ios16-cpu-$(git rev-parse --short HEAD).apk"
+          cp build/apk/idroid.apk "out/$name"
+          (cd out && sha256sum "$name" > "$name.sha256")
+      - uses: actions/upload-artifact@v7
+        with:
+          name: iDroid-ios16-cpu
+          path: out/
+          if-no-files-found: error

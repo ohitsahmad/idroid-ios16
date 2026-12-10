@@ -24,7 +24,7 @@ import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
 
 /**
- * The firmware, from Apple's servers: of the IPSW (a zip archive, 11.4 GB) only the members
+ * The firmware, from Apple's servers: of the IPSW (a zip archive, 6.8 GB) only the members
  * iDroid uses, read with byte ranges: the System volume's image, the OS cryptex's (the
  * shared cache) and the phone's device tree. Each goes to files/firmware/NAME.part, from
  * where it stopped, until it is whole; then its CRC (the zip's) is checked and it is
@@ -96,7 +96,10 @@ final class FirmwareDownload {
     /** How much is on the device: what the guide shows before a download starts again. */
     static long have(Context c) {
         long n = 0;
-        for (String m : MEMBERS) n += file(c, m).exists() ? sizeOf(m) : part(c, m).length();
+        for (int i = 0; i < MEMBERS.length; i++) {
+            String m = MEMBERS[i];
+            n += file(c, m).exists() ? SIZES[i] : Math.min(part(c, m).length(), SIZES[i]);
+        }
         return n;
     }
 
@@ -104,14 +107,10 @@ final class FirmwareDownload {
         for (String m : MEMBERS) {
             file(c, m).delete();
             part(c, m).delete();
+            new File(part(c, m).getPath() + ".inflated").delete();
         }
         status.phase = Phase.IDLE;
         status.done = 0;
-    }
-
-    private static long sizeOf(String member) {
-        for (int i = 0; i < MEMBERS.length; i++) if (MEMBERS[i].equals(member)) return UNPACKED[i];
-        throw new IllegalArgumentException(member);
     }
 
     /** Ends the download where it is (from any thread); run() returns with PAUSED. */
@@ -257,7 +256,8 @@ final class FirmwareDownload {
             }
             for (int i = 0; i < MEMBERS.length; i++)
                 if (MEMBERS[i].equals(m.name)) {
-                    if (m.compressedSize != SIZES[i] || (m.method != 0 && m.method != 8))
+                    if (m.compressedSize != SIZES[i] || m.size != UNPACKED[i]
+                            || m.method != (SIZES[i] == UNPACKED[i] ? 0 : 8))
                         throw new Failed(m.name + " is not as expected", false);
                     plan.add(m);
                 }
@@ -319,15 +319,20 @@ final class FirmwareDownload {
             // Inflated into a second file, a megabyte at a time: the cryptex unpacks to 2.9 GB,
             // which is not something to hold in a byte array.
             File inflated = new File(part.getPath() + ".inflated");
-            inflateTo(part, inflated, m.size, m.crc);
-            if (!part.delete() || !inflated.renameTo(part))
-                throw new Failed("cannot replace " + part, false);
+            if (inflated.exists() && !inflated.delete()) throw new Failed("cannot clear " + inflated, false);
+            try {
+                inflateTo(part, inflated, m.size, m.crc);
+                if (!inflated.renameTo(whole)) throw new Failed("cannot rename " + inflated, false);
+            } finally {
+                inflated.delete();
+            }
+            part.delete();
         } else if (crc(part) != m.crc) {
             status.done -= part.length();
             part.delete();
             throw new IOException(m.name + ": wrong checksum, downloading it again");
         }
-        if (!part.renameTo(whole)) throw new Failed("cannot rename " + part, false);
+        if (m.method == 0 && !part.renameTo(whole)) throw new Failed("cannot rename " + part, false);
         Log.i(TAG, "firmware: " + m.name + " downloaded");
     }
 
@@ -351,18 +356,23 @@ final class FirmwareDownload {
         CRC32 crc = new CRC32();
         Inflater inf = new Inflater(true);
         long n = 0;
+        boolean complete = false;
         byte[] in = new byte[1 << 20], out = new byte[1 << 20];
         try (InputStream is = new FileInputStream(src); OutputStream os = new FileOutputStream(dst)) {
             while (true) {
                 if (stopped) throw new Stopped();
                 int k = inf.inflate(out);
                 if (k > 0) {
+                    if (k > size - n) throw new Failed("oversized deflated member", false);
                     os.write(out, 0, k);
                     crc.update(out, 0, k);
                     n += k;
                     continue;
                 }
-                if (inf.finished()) break;
+                if (inf.finished()) {
+                    complete = true;
+                    break;
+                }
                 if (inf.needsInput()) {
                     int r = is.read(in);
                     if (r <= 0) break;
@@ -376,7 +386,7 @@ final class FirmwareDownload {
         } finally {
             inf.end();
         }
-        if (n != size) {
+        if (!complete || n != size) {
             dst.delete();
             throw new Failed("short deflated member", false);
         }
