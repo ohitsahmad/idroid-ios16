@@ -42,7 +42,10 @@ jobs:
 
   guest:
     runs-on: macos-15
-    timeout-minutes: 15
+    # The macOS pool can sit for 15 minutes before it hands out a machine, and GitHub counts
+    # that wait against this timeout: a 15-minute limit cancelled the job while it was still
+    # queued. The build itself takes about a minute.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - name: Build a minimal iOS 16 guest program
