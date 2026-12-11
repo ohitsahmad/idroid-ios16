@@ -14,7 +14,6 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
-#include <map>
 #include <mutex>
 #include <new>
 #include <string>
@@ -1542,22 +1541,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // comes up, and the line alone does not say who wanted it.
         proc::Info who;
         const bool known = proc::info_of_pid(proc::self_pid(), &who);
-        // A program polling for hardware that is not in the device tree asks again forever:
-        // BlueTool asked for AppleBCMWLANBusInterfacePCIe 1,200 times in one boot, which was 2% of
-        // the whole log and no information after the first line. Keep the first three asks per
-        // program and pattern, then one in every 500, each with the running count so the line still
-        // says how hard the program is polling.
-        static std::mutex asked_lock;
-        static std::map<std::string, uint64_t> asked_by;
-        const std::string pattern = describe(m);
-        uint64_t asked = 0;
-        {
-          std::lock_guard<std::mutex> hold(asked_lock);
-          asked = ++asked_by[std::to_string(proc::self_pid()) + "|" + pattern];
-        }
-        if (asked <= 3 || asked % 500 == 0)
-          ILOG(kMissing, "IOKit match %s -> %zu (pid %d %s, ask %llu)", pattern.c_str(), found.size(),
-               proc::self_pid(), known ? who.comm : "?", static_cast<unsigned long long>(asked));
+        ILOG(kMissing, "IOKit match %s -> %zu (pid %d %s)", describe(m).c_str(), found.size(), proc::self_pid(),
+             known ? who.comm : "?");
       }
       if (rq.id == 2873 || rq.id == 2880) out.ports.push_back(object_port(found.empty() ? -1 : found[0]));
       else out.ports.push_back(iterator_port(found));

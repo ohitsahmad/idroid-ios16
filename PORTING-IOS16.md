@@ -315,3 +315,14 @@ Two things the same boot settled:
   line. The line is now rate-limited per program and pattern (first three, then one in 500, always
   with the running count). The asks arrive about 1.6 times a second, so this was a log problem
   rather than a CPU one.
+
+## A dead kernel looked alive for ten minutes (2026-12-11)
+
+The boot step decided "the guest is still running" with `kill -0 $pid`, which succeeds on a zombie:
+a kernel that died at the very start of a boot was indistinguishable from a guest that stalled, and
+the step waited out its whole ten-minute window before saying "timed out". It now also asks the
+process state and reports the exit status it died with, so a crash names itself. That boot (754dd58)
+stopped after 1,500 log lines at SpringBoard's first bootstrap request to launchd, against 62,761
+lines for the boot before it, and the panel never came up. It also carried the one new kernel change:
+a static mutex and map in the IOKit match path to rate-limit a polling program's log line. That is
+reverted here, since it is the only thing between the two boots that touches every guest.
