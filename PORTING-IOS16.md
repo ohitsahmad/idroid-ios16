@@ -400,3 +400,45 @@ resolves to, so the log says whether the name launchd waits on is still the port
 This boot also got less far than 42f5ddb (6,061 lines against 9,169, four host processes at the
 end, no panel frame), so its stalls are not all the same length, but the launchd signature is the
 same one.
+
+## Cycle log, night of 2026-12-11 (one change, one boot, each line what it killed)
+
+- d963072, run 48803205363: the kernel exit status finally prints ("ikernel exit status 137
+  (pgid 4747, shell pgid 2015)", "ikernel still alive after the kill: no"). Killed the question of
+  whether the kernel dies during a boot: it does not, it is alive when the window expires. 77,156
+  lines, 49 processes, panel frame captured.
+- 5b40847, run 48805771797: asked which ports mach_port_is_connection_for_service is given. The
+  logging printed nothing at all, which killed the assumption that the ports arrive as message
+  descriptors. 77,296 lines, 49 processes, panel frame captured.
+- e5852a1, run 48809058479: read the ports from the body as well. Killed the
+  is_connection_for_service lead: SpringBoard asks about two ports it owns itself ("owner pid 24,
+  queued 1" and "owner pid 24, queued 0"), once in the whole boot, and the routine is a check
+  rather than the thing it waits for. 7.27 MB log, panel frame captured.
+- 18557b3, run 48811864663: the receive-entry line now covers SpringBoard as well as launchd (name,
+  port or set, owner pid, queue, timeout), which is what should name the port it actually parks in.
+- 18557b3, run 48811864663: SpringBoard's own receives are logged. Killed the guess about where it
+  parks: every receive it makes is on a port it owns itself, and the one it ends the boot in is
+  "ipc wait: SpringBoard pid 24 receive on name 0x3103: known, a port, owner pid 24, queued 0, no
+  timeout". 7.28 MB log, panel frame captured, kernel alive and killed by cleanup ("ikernel exit
+  status 137 (pgid 4778, shell pgid 1995)").
+
+## State at the pause, 2026-12-11 evening (read this first at the morning restart)
+
+Head: 18557b3cc233c897ae4ee2321311bb008c30ab5e on ios16, working tree clean, nothing unpushed.
+
+Where the port stands: the boot brings up 49 guest processes every time, launchd drains its
+bootstrap port (523 takes on port 665 in the last boot, backlog reaching 8 in bursts), bluetoothd
+and BlueTool stay alive, and the panel captures a frame: the Apple logo on black, no Home Screen.
+The kernel never dies on its own; every run so far ends because the ten-minute window expires and
+the step kills it.
+
+The open question, narrowed: SpringBoard's last work in the boot is a mach_msg to launchd
+("sb send id 1073742536 to port 664 recv launchd pid 1"), then its reply port 0x3103 returns
+MACH_RCV_TOO_LARGE ("ikernel: pid 24 receive on 0x3103: 0x10004004"), then the retry parks on that
+port with an empty queue and never returns. So the reply it was waiting for is either too large for
+the buffer it passed or gone from the queue between the two calls, and that is the thing to settle.
+
+The next change, one commit: log SpringBoard's takes as well as launchd's (same line, one per
+dequeue, message id and sender pid), and log at the TOO_LARGE which message was refused and how big
+it was against the buffer offered. That names the request that never gets an answer instead of
+leaving it to inference.
