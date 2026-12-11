@@ -62,6 +62,8 @@ struct Activity {
   uint32_t last_mig;  // the MIG routine id of its last kernel call
   uint32_t last_sys;  // the BSD call number of its last kernel call
   uint32_t last_trap; // the Mach trap number of its last kernel call
+  uint32_t rcv_name;  // the receive port or set its last mach_msg asked on
+  uint64_t rcv_options;
   // The last eight MIG routine ids it called, oldest first: what a program that stopped
   // did just before it stopped.
   uint32_t mig_hist[8];
@@ -71,6 +73,9 @@ void note_recv_done();
 void note_mig(uint32_t id);
 void note_syscall(uint32_t nr);
 void note_trap(uint32_t nr);
+// The receive a process last asked for (name and options), recorded at entry: a process
+// parked in mach_msg keeps its last request even after the call returns.
+void note_recv_request(uint32_t name, uint64_t options);
 bool activity_of_pid(int32_t pid, Activity* out);
 // The host pids of the guest processes that run (up to cap). Returns how many.
 int host_pids(int32_t* out, int cap);

@@ -2475,6 +2475,7 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
     }
   }
   if (a.options & 2) {
+    proc::note_recv_request(a.rcv_name, a.options);
     int64_t timeout = (a.options & 0x100) ? static_cast<int64_t>(a.timeout_ms) : -1;
     uint32_t out_size = 0;
     uint64_t r = receive(a.rcv_name, a.options, reinterpret_cast<uint8_t*>(a.buf), a.rcv_size, timeout, &out_size);

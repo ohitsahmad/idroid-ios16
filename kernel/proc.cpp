@@ -74,6 +74,8 @@ struct Proc {
   std::atomic<uint32_t> mig_at;       // how many MIG calls it has made
   std::atomic<uint32_t> last_sys;   // the BSD call number of its last kernel call
   std::atomic<uint32_t> last_trap;  // the Mach trap number of its last kernel call
+  std::atomic<uint32_t> rcv_name;   // the receive port or set its last mach_msg asked on
+  std::atomic<uint64_t> rcv_options;
   uint32_t execs;                 // EVFILT_PROC: images entered (NOTE_EXEC)
   uint32_t forks;                 // children created (NOTE_FORK)
   char path[256];
@@ -838,6 +840,8 @@ bool activity_of_pid(int32_t pid, Activity* out) {
   out->last_mig = p->last_mig.load(std::memory_order_relaxed);
   out->last_sys = p->last_sys.load(std::memory_order_relaxed);
   out->last_trap = p->last_trap.load(std::memory_order_relaxed);
+  out->rcv_name = p->rcv_name.load(std::memory_order_relaxed);
+  out->rcv_options = p->rcv_options.load(std::memory_order_relaxed);
   const uint32_t at = p->mig_at.load(std::memory_order_relaxed);
   for (int k = 0; k < 8; ++k)
     out->mig_hist[k] = p->mig_hist[(at + static_cast<uint32_t>(k)) & 7u].load(std::memory_order_relaxed);
@@ -854,6 +858,12 @@ void note_mig(uint32_t id) {
 void note_syscall(uint32_t nr) { self().last_sys.store(nr, std::memory_order_relaxed); }
 
 void note_trap(uint32_t nr) { self().last_trap.store(nr, std::memory_order_relaxed); }
+
+void note_recv_request(uint32_t name, uint64_t options) {
+  Proc& p = self();
+  p.rcv_name.store(name, std::memory_order_relaxed);
+  p.rcv_options.store(options, std::memory_order_relaxed);
+}
 
 int host_pids(int32_t* out, int cap) {
   shm::Hold h(g->lock);

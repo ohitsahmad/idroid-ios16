@@ -235,11 +235,15 @@ longer knew - a peer that had ended - and libxpc asserts rather than tolerate it
 for the calling process. The boot after it: one `bluetoothd`, zero aborts, no `guest fault` or
 `guest breakpoint` lines at all, 49 processes.
 
-Where it stands now: nothing is crashing and SpringBoard still stops. Its last exchanges are with
-`bluetoothd`, its receive count sits still at 1556, its last kernel call is again
-`mach_port_is_connection_for_service`, and it is in `mach_msg2_trap` with no wait port recorded -
-so the next question is whether it is waiting or spinning, which the boot sample now answers by
-printing its CPU time alongside its state.
+Where it stands now: SpringBoard still stops. Its last exchanges are with `bluetoothd`, its
+receive count creeps to 1557 and stops, its last kernel call is again
+`mach_port_is_connection_for_service`, and it sits in `mach_msg2_trap`. Its CPU time is flat at
+14 ticks for the whole window, so it is waiting, not spinning. `bluetoothd` is not reliably fixed
+either: one boot had zero aborts, the next had four across three instances.
+
+The next question is which port it is waiting on. The boot sample now prints the receive a process
+last asked for (port or set name and options), recorded when the call is made rather than when it
+blocks, because the parked process's own record of the receive was already cleared.
 
 If audio turns out not to be the gate, the SpringBoard-side work is, cheapest first:
 

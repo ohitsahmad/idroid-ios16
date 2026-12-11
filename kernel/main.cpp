@@ -90,7 +90,9 @@ void* boot_status(void*) {
           }
           fclose(f);
         }
-        at2 += snprintf(waits + at2, sizeof waits - at2, " t %s", trap::mach_name(static_cast<int>(act.last_trap)));
+        at2 += snprintf(waits + at2, sizeof waits - at2, " t %s rcv %#x/%#llx",
+                        trap::mach_name(static_cast<int>(act.last_trap)), act.rcv_name,
+                        (unsigned long long)act.rcv_options);
         at2 += snprintf(waits + at2, sizeof waits - at2, " h");
         for (int j = 0; j < 8; ++j)
           at2 += snprintf(waits + at2, sizeof waits - at2, " %u(%s)", act.mig_hist[j],
