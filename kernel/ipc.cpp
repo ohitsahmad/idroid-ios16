@@ -735,7 +735,27 @@ void enqueue(uint32_t id, Msg* m) {
     proc::Info who;
     if (proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "SpringBoard") == 0) {
       int32_t rp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
-      logf("sb send id %u to port %u recv pid %d task %d", m->id, id, rp, p.recv_task);
+      // With the strings: a notify name or an XPC service name says what the message is for.
+      char names[400];
+      int at3 = 0;
+      if (m->body && m->body_len) {
+        uint32_t run = 0;
+        for (uint32_t i = 0; i < m->body_len && at3 < 320; ++i) {
+          const uint8_t ch = m->body[i];
+          const bool pr = ch >= 0x20 && ch < 0x7f;
+          if (pr) ++run;
+          if (!pr || i + 1 == m->body_len) {
+            const uint32_t end = pr ? i + 1 : i;
+            if (run >= 4) {
+              const uint32_t len = run < 60 ? run : 60;
+              at3 += snprintf(names + at3, sizeof names - at3, "%s%.*s", at3 ? "|" : "",
+                              static_cast<int>(len), reinterpret_cast<const char*>(m->body + end - run));
+            }
+            run = 0;
+          }
+        }
+      }
+      logf("sb send id %u to port %u recv pid %d task %d %s", m->id, id, rp, p.recv_task, names);
     }
   }
   if (log_on(Log::kLoad)) {
