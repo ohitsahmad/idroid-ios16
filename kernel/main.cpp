@@ -77,7 +77,7 @@ void* boot_status(void*) {
         // Its CPU time: a number that climbs is a process spinning, one that stays still is a
         // process waiting, and the difference decides where to look next.
         char st[64] = {0};
-        snprintf(st, sizeof st, "/proc/%d/stat", info.host_pid);
+        snprintf(st, sizeof st, "/proc/%d/stat", proc::host_pid_of(pids[k]));
         if (FILE* f = fopen(st, "r")) {
           char buf[1024];
           if (fgets(buf, sizeof buf, f)) {
