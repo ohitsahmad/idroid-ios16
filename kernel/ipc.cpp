@@ -1382,10 +1382,11 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
     if (deadline.tv_nsec >= 1000000000) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000; }
   }
   {
-    // What launchd asks to receive on, and which port that name resolves to right now: its
-    // bootstrap port collects messages nobody takes, so the question is whether the name still
-    // points at the port the senders fill. Inside the lock the receive path itself takes, and once
-    // per name per thread rather than per call, so it cannot race a sender or slow the loop.
+    // What a start that parks is waiting on: launchd's bootstrap port collects messages nobody
+    // takes, and SpringBoard ends every boot sitting in a receive, so both say which name they
+    // wait on, who holds that port's receive right and what is queued on it. Inside the lock the
+    // receive path itself takes, once per name per thread, so it neither races a sender nor slows
+    // the loop.
     static thread_local char me_comm[20];
     static thread_local int32_t me_pid = -1;
     if (me_pid != proc::self_pid()) {
@@ -1393,17 +1394,17 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
       proc::Info me;
       snprintf(me_comm, sizeof me_comm, "%s", proc::info_of_pid(me_pid, &me) ? me.comm : "?");
     }
-    if (strcmp(me_comm, "launchd") == 0) {
-      IpcHold h;
-      static thread_local uint32_t last_port = 0xffffffffu;
-      Entry* e = entry(name);
-      const uint32_t port = e ? e->port : 0;
-      if (port != last_port) {
-        last_port = port;
-        logf("ipc launchd: launchd pid %d receive on name %#x: %s, %s, port %u queue %u", proc::self_pid(), name,
-             !e ? "no such name" : (e->pset ? "a port set" : "a port"),
-             (options & 0x100) ? "with a timeout" : "no timeout", port,
-             (e && port_alive(port, e->port_gen)) ? g->ports[port].count : 0);
+    if (strcmp(me_comm, "launchd") == 0 || strcmp(me_comm, "SpringBoard") == 0) {
+      static thread_local uint32_t last_name = 0xffffffffu;
+      if (name != last_name) {
+        last_name = name;
+        int32_t owner = -1;
+        bool is_set = false;
+        uint32_t queued = 0;
+        const bool known = describe_name(name, &owner, &is_set, &queued);
+        logf("ipc wait: %s pid %d receive on name %#x: %s, %s, owner pid %d, queued %u, %s", me_comm,
+             proc::self_pid(), name, known ? "known" : "no such name", is_set ? "a port set" : "a port", owner,
+             queued, (options & 0x100) ? "with a timeout" : "no timeout");
       }
     }
   }
