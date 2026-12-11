@@ -174,8 +174,10 @@ jobs:
               kill -KILL -- "-$group" 2>/dev/null || true
             fi
             kill -KILL "$pid" 2>/dev/null || true
-            wait "$pid" 2>/dev/null
-            status=$?
+            # bash -e ends the step on wait's non-zero exit, so the status has to be captured
+            # with || rather than read from $? on the next line.
+            status=0
+            wait "$pid" 2>/dev/null || status=$?
             echo "ikernel exit status $status (pgid $group, shell pgid $mine)"
             echo "ikernel still alive after the kill: $(ps -o stat= -p "$pid" 2>/dev/null || echo no)"
             tail -160 "$log"
@@ -192,8 +194,9 @@ jobs:
             # kill -0 succeeds on a zombie, so a kernel that died looks alive and this waits out
             # the whole window. Ask the process state too, and say the status it died with.
             if ! kill -0 "$pid" 2>/dev/null || [[ "$(ps -o stat= -p "$pid" 2>/dev/null)" == Z* ]]; then
-              wait "$pid" 2>/dev/null
-              echo "ikernel died before the guest reported Home Screen readiness (status $?)"
+              status=0
+              wait "$pid" 2>/dev/null || status=$?
+              echo "ikernel died before the guest reported Home Screen readiness (status $status)"
               exit 1
             fi
             if grep -q 'kernel panic' "$log" 2>/dev/null || grep -q 'panic(cpu' "$log" 2>/dev/null; then
