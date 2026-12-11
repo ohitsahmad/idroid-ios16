@@ -57,9 +57,9 @@ void* boot_status(void*) {
     logf("%s", line);
     // What the programs a start waits on are doing: a receive they are stuck in, and how many
     // messages they have taken (a number that stops moving is a process that stopped).
-    char waits[600];
+    char waits[1200];
     int at2 = snprintf(waits, sizeof waits, "boot: waits");
-    for (int k = 0; k < n && at2 < 520; ++k) {
+    for (int k = 0; k < n && at2 < 1000; ++k) {
       proc::Info info;
       proc::Activity act;
       if (!proc::info_of_pid(pids[k], &info)) continue;
@@ -71,6 +71,14 @@ void* boot_status(void*) {
       at2 += snprintf(waits + at2, sizeof waits - at2, " %d:%s w %u r %u m %s s %s", pids[k], info.comm,
                       act.wait_port, act.recvs, mig::name_of_routine(act.last_mig),
                       trap::bsd_name(static_cast<int>(act.last_sys)));
+      // SpringBoard, in full: the last eight kernel calls it made, oldest first, so a
+      // startup that parks says what it parked after.
+      if (strcmp(info.comm, "SpringBoard") == 0) {
+        at2 += snprintf(waits + at2, sizeof waits - at2, " h");
+        for (int j = 0; j < 8; ++j)
+          at2 += snprintf(waits + at2, sizeof waits - at2, " %u(%s)", act.mig_hist[j],
+                          mig::name_of_routine(act.mig_hist[j]));
+      }
     }
     logf("%s", waits);
   }

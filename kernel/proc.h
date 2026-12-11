@@ -61,6 +61,9 @@ struct Activity {
   uint32_t recvs;
   uint32_t last_mig;  // the MIG routine id of its last kernel call
   uint32_t last_sys;  // the BSD call number of its last kernel call
+  // The last eight MIG routine ids it called, oldest first: what a program that stopped
+  // did just before it stopped.
+  uint32_t mig_hist[8];
 };
 void note_recv_wait(uint32_t port_name);
 void note_recv_done();
