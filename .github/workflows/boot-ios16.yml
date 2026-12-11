@@ -5,6 +5,12 @@ on:
   workflow_dispatch:
   push:
     branches: ['ci/ios16-smoke']
+    # A docs-only push cannot change a boot. Skipping it saves a whole run's minutes.
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - 'TRADEMARKS.md'
 
 concurrency:
   group: ios16-smoke-${{ github.ref }}
@@ -129,6 +135,9 @@ jobs:
             tail -160 "$log"
           }
           trap cleanup EXIT
+          # Exit as soon as the outcome is decided rather than always burning the window.
+          # The window stays at 10 minutes: no boot has reached the Home Screen here, so we
+          # do not know how long a good one takes and a short cap could kill it.
           for ((i=0; i<120; i++)); do
             if [[ -s "$ready" ]]; then
               echo 'SpringBoard finished startup (guest home-ready marker)'
@@ -136,6 +145,15 @@ jobs:
             fi
             if ! kill -0 "$pid" 2>/dev/null; then
               echo 'launchd exited before the guest reported Home Screen readiness'
+              exit 1
+            fi
+            if grep -q 'kernel panic' "$log" 2>/dev/null || grep -q 'panic(cpu' "$log" 2>/dev/null; then
+              echo 'guest kernel panic in the log; stopping early'
+              exit 1
+            fi
+            crashes=$(grep -c 'guest fault (/usr/libexec/backboardd' "$log" 2>/dev/null || true)
+            if [[ "${crashes:-0}" -ge 3 ]]; then
+              echo "backboardd crashed ${crashes} times; nothing here recovers from that, stopping early"
               exit 1
             fi
             sleep 5
