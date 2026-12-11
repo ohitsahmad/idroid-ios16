@@ -1789,6 +1789,12 @@ void kobject_destroy(uint32_t name) {
   if (!e || e->dead_urefs || e->port == kDead) return;
   Port& p = g->ports[e->port];
   if (p.kind != Kind::kKobj || p.owner_task != g_task) return;
+  if (p.kobj == mig::Kobj::kSemaphore && log_on(Log::kMissing)) {
+    proc::Info who;
+    int pid = proc::self_pid();
+    logf("ikernel: pid %d (%s) kills semaphore port %u (name %u)", pid,
+         proc::info_of_pid(pid, &who) ? who.comm : "?", e->port, name);
+  }
   kill_port(e->port);
 }
 
@@ -1810,7 +1816,9 @@ uint32_t semaphore_create(int32_t value) {
 
 static Port* semaphore_port(uint32_t name) {
   Entry* e = entry(name);
-  if (!e || !e->send_urefs || e->port == kDead) return nullptr;
+  // A name the task holds only as a receive right is still its semaphore: semaphore_create
+  // hands out a receive right, and libdispatch waits on exactly that name.
+  if (!e || e->port == kDead) return nullptr;
   Port& p = g->ports[e->port];
   return p.used && p.alive && p.kind == Kind::kKobj && p.kobj == mig::Kobj::kSemaphore ? &p : nullptr;
 }
@@ -1818,7 +1826,16 @@ static Port* semaphore_port(uint32_t name) {
 uint64_t semaphore_destroy(uint32_t name) {
   IpcHold h;
   Port* p = semaphore_port(name);
-  if (!p || p->owner_task != g_task) return 15;
+  if (!p || p->owner_task != g_task) {
+    if (log_on(Log::kMissing)) log_sema_miss("semaphore_destroy", name, 15);
+    return 15;
+  }
+  if (log_on(Log::kMissing)) {
+    proc::Info who;
+    int pid = proc::self_pid();
+    logf("ikernel: pid %d (%s) semaphore_destroy %u (port %u)", pid,
+         proc::info_of_pid(pid, &who) ? who.comm : "?", name, static_cast<uint32_t>(p - g->ports));
+  }
   kill_port(static_cast<uint32_t>(p - g->ports));
   // The request moves the caller's send right (now a dead name after kill_port).
   Entry* e = entry(name);
