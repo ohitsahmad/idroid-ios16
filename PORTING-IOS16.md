@@ -141,3 +141,46 @@ block table says those sectors belong to a stored run, not an empty one.
 
 Private repo, free CI where it works (paid minutes approved for macOS if needed). Upstream's
 license and DCO sign-off apply; new files carry `SPDX-License-Identifier: GPL-3.0-or-later`.
+
+## Where the boot stands, and the SpringBoard-side plan
+
+The guest system starts on CI: 48 processes, notify proven end to end, backboardd runs the
+render server and swaps the display six times, and SpringBoard registers with backboardd, takes
+RunningBoard assertions, answers other processes' display queries (1170x2532 at scale 3) and
+then goes idle in its own main queue. It never opens IOMobileFramebufferShim, never creates an
+IOSurface, and never posts `finishedstartup`, so the render server has nothing to composite.
+
+What it does *not* look like is a blocked call: it sends 1506 messages and receives 1499, every
+request it makes is answered, and a 25-minute window with almost no logging ends in the same
+state as a 5-minute one. So SpringBoard is waiting for an event, not for a reply.
+
+The one repeated failure in the boot is mediaserverd: it aborts every ~90 s on
+`BUG IN LIBDISPATCH: mach semaphore API failure` because about a thousand `semaphore_wait` calls
+per instance return `KERN_INVALID_NAME` from this kernel. That is a kernel bug (a semaphore must
+outlive its names while threads wait on it) and is worth fixing on its own; whether it is what
+holds SpringBoard is unproven.
+
+If audio turns out not to be the gate, the SpringBoard-side work is, cheapest first:
+
+1. **What it registered for and never got.** Log every notify registration (process, name,
+   token) and every post, then diff: a name SpringBoard subscribed to that nothing ever posts
+   is the event it waits for. One small kernel patch, one short run.
+2. **Name the function it stopped in.** Take the caller frames of SpringBoard's last few hundred
+   traps (the `trap,caller` log already does this) and symbolize them against the iOS 16 shared
+   cache. The first attempt landed in LaunchServices app enumeration and Control Center module
+   metadata, which is ordinary startup work; the symbolizer needs its image-name lookup fixed to
+   go further into SpringBoard's own frames.
+3. **The scene handshake.** Log every message between SpringBoard and runningboardd/backboardd
+   with its id and payload strings. If no scene-create message ever reaches SpringBoard, the gap
+   is on runningboardd's side and the same instrumentation moves there.
+4. **logd's store.** SpringBoard's info-level log lives in the guest's
+   `/private/var/db/diagnostics`; upload that directory as an artifact, or run the guest's own
+   `/usr/bin/log show` as a second guest program, and read the startup narrative directly. This
+   is the only route that shows the log levels the stderr trick cannot.
+5. **Independent of SpringBoard:** a guest test program that opens IOMobileFramebufferShim,
+   creates an IOSurface, sets it as a layer and swaps. If the panel then shows it, the display
+   path works end to end and the remaining question is only why SpringBoard does not use it.
+
+Note for the phone: the boot currently reports a 1170x2532 display rather than the target device's
+720x1600 panel, so the device description needs the real geometry before a device boot is
+meaningful.
