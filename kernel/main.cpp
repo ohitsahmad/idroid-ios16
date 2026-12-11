@@ -74,6 +74,22 @@ void* boot_status(void*) {
       // SpringBoard, in full: the last eight kernel calls it made, oldest first, so a
       // startup that parks says what it parked after.
       if (strcmp(info.comm, "SpringBoard") == 0) {
+        // Its CPU time: a number that climbs is a process spinning, one that stays still is a
+        // process waiting, and the difference decides where to look next.
+        char st[64] = {0};
+        snprintf(st, sizeof st, "/proc/%d/stat", info.host_pid);
+        if (FILE* f = fopen(st, "r")) {
+          char buf[1024];
+          if (fgets(buf, sizeof buf, f)) {
+            // fields 14 and 15 are utime and stime, counted from after the comm field's ')'
+            if (char* p2 = strrchr(buf, ')')) {
+              unsigned long ut = 0, stt = 0;
+              if (sscanf(p2 + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu", &ut, &stt) == 2)
+                at2 += snprintf(waits + at2, sizeof waits - at2, " cpu %lu", ut + stt);
+            }
+          }
+          fclose(f);
+        }
         at2 += snprintf(waits + at2, sizeof waits - at2, " t %s", trap::mach_name(static_cast<int>(act.last_trap)));
         at2 += snprintf(waits + at2, sizeof waits - at2, " h");
         for (int j = 0; j < 8; ++j)

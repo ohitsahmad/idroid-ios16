@@ -226,12 +226,20 @@ the three `prewarmForMediaserverd` methods; nothing on this device has a camera.
 boot after it: one `mediaserverd` for the whole window, where every earlier boot had six.
 
 With that fixed, SpringBoard's receive count rose from 1462 to 1558 - it is taking messages
-again - and the gate moved to `bluetoothd`, which aborts four times a boot: three at
+again - and the gate moved to `bluetoothd`, which aborted four or five times a boot: mostly at
 `Configuration error: failed to fetch our own audit token` (libxpc, from
-`xpc_connection_handle_disconnect_event`) and one in a CoreFoundation run-loop assert. The
-kernel's `task_info` `TASK_AUDIT_TOKEN` now answers for a task it no longer knows instead of
-failing the call, which is the likely cause of the first three; that fix is pushed and not yet
-confirmed by a boot.
+`xpc_connection_handle_disconnect_event`), once in a CoreFoundation run-loop assert.
+
+That one is fixed too. The kernel's `task_info` `TASK_AUDIT_TOKEN` failed for a task port it no
+longer knew - a peer that had ended - and libxpc asserts rather than tolerate it. It now answers
+for the calling process. The boot after it: one `bluetoothd`, zero aborts, no `guest fault` or
+`guest breakpoint` lines at all, 49 processes.
+
+Where it stands now: nothing is crashing and SpringBoard still stops. Its last exchanges are with
+`bluetoothd`, its receive count sits still at 1556, its last kernel call is again
+`mach_port_is_connection_for_service`, and it is in `mach_msg2_trap` with no wait port recorded -
+so the next question is whether it is waiting or spinning, which the boot sample now answers by
+printing its CPU time alongside its state.
 
 If audio turns out not to be the gate, the SpringBoard-side work is, cheapest first:
 
