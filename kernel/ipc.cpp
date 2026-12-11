@@ -1358,6 +1358,7 @@ uint32_t ready_port(uint32_t name, bool* bad) {
   *bad = false;
   Entry* e = entry(name);
   if (!e) { *bad = true; return 0; }
+  if (!port_alive(e->port, e->port_gen)) { *bad = true; return 0; }  // the port id was reused
   if (e->pset) {
     Port& s = g->ports[e->port];
     for (uint32_t i = 0; i < s.nmembers; ++i)
@@ -1593,12 +1594,12 @@ int new_task(int32_t pid) {
   for (int t = 0; t < kMaxTasks; ++t) {
     Task& tk = g->tasks[t];
     if (tk.used) continue;
-    // Fresh slots come zero-initialized from memfd; reused slots were cleared by
-    // task_destroy(), so only reclaim memfd pages if the prior task grew very large.
-    if (tk.ever_used && tk.name_hi > 4096) {
-      shm::zero(names(t), sizeof(Entry) * tk.name_hi);
-    }
     const uint32_t gen = tk.gen + 1;  // survives the memset: a reused slot is a new task
+    // Upstream clears the whole name space and the reverse table for a reused slot; ours used
+    // to clear them only when the previous task grew large, which left a new process able to
+    // inherit a name for a port id that now belongs to someone else.
+    shm::zero(names(t), sizeof(Entry) * kMaxNames);
+    shm::zero(rev(t), sizeof(uint32_t) * kMaxPorts);
     memset(static_cast<void*>(&tk), 0, sizeof tk);
     tk.used = true;
     tk.ever_used = true;
