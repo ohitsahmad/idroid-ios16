@@ -1823,6 +1823,15 @@ static Port* semaphore_port(uint32_t name) {
   return p.used && p.alive && p.kind == Kind::kKobj && p.kobj == mig::Kobj::kSemaphore ? &p : nullptr;
 }
 
+// A semaphore call that cannot find its port is worth naming: libdispatch treats an
+// unexpected return as a bug and kills the process that made the call.
+static void log_sema_miss(const char* what, uint32_t name, uint64_t kr) {
+  proc::Info who;
+  int pid = proc::self_pid();
+  if (proc::info_of_pid(pid, &who)) logf("ikernel: pid %d (%s) %s %u -> %llu", pid, who.comm, what, name, static_cast<unsigned long long>(kr));
+  else logf("ikernel: pid %d %s %u -> %llu", pid, what, name, static_cast<unsigned long long>(kr));
+}
+
 uint64_t semaphore_destroy(uint32_t name) {
   IpcHold h;
   Port* p = semaphore_port(name);
@@ -1841,15 +1850,6 @@ uint64_t semaphore_destroy(uint32_t name) {
   Entry* e = entry(name);
   if (e && e->dead_urefs && --e->dead_urefs == 0) free_name(name);
   return 0;
-}
-
-// A semaphore call that cannot find its port is worth naming: libdispatch treats an
-// unexpected return as a bug and kills the process that made the call.
-static void log_sema_miss(const char* what, uint32_t name, uint64_t kr) {
-  proc::Info who;
-  int pid = proc::self_pid();
-  if (proc::info_of_pid(pid, &who)) logf("ikernel: pid %d (%s) %s %u -> %llu", pid, who.comm, what, name, static_cast<unsigned long long>(kr));
-  else logf("ikernel: pid %d %s %u -> %llu", pid, what, name, static_cast<unsigned long long>(kr));
 }
 
 uint64_t semaphore_signal(uint32_t name, bool all) {
