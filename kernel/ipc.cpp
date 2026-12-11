@@ -1845,10 +1845,9 @@ uint64_t semaphore_destroy(uint32_t name) {
     logf("ikernel: pid %d (%s) semaphore_destroy %u (port %u)", pid,
          proc::info_of_pid(pid, &who) ? who.comm : "?", name, static_cast<uint32_t>(p - g->ports));
   }
-  kill_port(static_cast<uint32_t>(p - g->ports));
-  // The request moves the caller's send right (now a dead name after kill_port).
-  Entry* e = entry(name);
-  if (e && e->dead_urefs && --e->dead_urefs == 0) free_name(name);
+  // Mach drops only the caller's reference: the semaphore lives while other threads hold it
+  // or wait on it. Killing the port here breaks every waiter, and libdispatch treats the
+  // error it then gets as a bug and kills the process (mediaserverd died every 90 s on it).
   return 0;
 }
 
