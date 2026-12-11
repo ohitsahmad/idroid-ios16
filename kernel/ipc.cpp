@@ -2477,7 +2477,13 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
   if (a.options & 2) {
     int64_t timeout = (a.options & 0x100) ? static_cast<int64_t>(a.timeout_ms) : -1;
     uint32_t out_size = 0;
-    return receive(a.rcv_name, a.options, reinterpret_cast<uint8_t*>(a.buf), a.rcv_size, timeout, &out_size);
+    uint64_t r = receive(a.rcv_name, a.options, reinterpret_cast<uint8_t*>(a.buf), a.rcv_size, timeout, &out_size);
+    // A receive that ends in an error other than a timeout is what makes CoreFoundation's
+    // run loop assert and take the process with it, so say which error and on which port.
+    if (r && r != MACH_RCV_TIMED_OUT)
+      ILOG(kMissing, "ikernel: pid %d receive on %#x: %#llx", g->tasks[g_task].pid, a.rcv_name,
+           (unsigned long long)r);
+    return r;
   }
   return MACH_MSG_SUCCESS;
 }
