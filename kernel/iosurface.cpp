@@ -282,37 +282,44 @@ void reply(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& ou
   auto u64 = [&](size_t off, uint64_t v) { memcpy(b + off, &v, 8); };
   auto u32 = [&](size_t off, uint32_t v) { memcpy(b + off, &v, 4); };
   auto u16 = [&](size_t off, uint16_t v) { memcpy(b + off, &v, 2); };
-  u64(0x00, l.addr + kStatePage);
+  u64(0x00, l.addr + kStatePage);  // the pixels, which is what a client maps
   u64(0x08, l.addr);
   u64(0x10, l.addr + kState2);
-  // 0x38 is the surface id on iOS 16: the framework releases with it when a create fails
-  // and sizes its client from it. It used to hold the row stride, which is what made the
-  // client allocation and copy enormous.
-  u32(0x38, id);
+  // iOS 16 packs these as 32-bit values after the id, where iOS 27 used 64-bit ones: the
+  // id at 0x18 (the framework releases with it when a create fails), the plane count at
+  // 0x38 (it walks the plane records by it), and the geometry in between.
   u32(0x18, id);
-  u64(0x20, p.alloc_size);
-  u64(0x28, p.width);
-  u64(0x30, p.height);
-  u64(0x70, p.bytes_per_row);
-  u64(0x40, 0);  // offset
-  u32(0x48, p.pixel_format);
-  u32(0x58, p.plane_count);
-  u16(0x60, p.bytes_per_element);
-  b[0x62] = p.element_width;
-  b[0x63] = p.element_height;
-  u32(0x64, p.cache_mode);
-  u64(0x78, 0x100001000ull + id);  // trace id
-  for (uint32_t i = 0; i < p.plane_count; ++i) {
-    size_t o = 0x88 + i * 0x98ull;
+  u32(0x20, static_cast<uint32_t>(p.alloc_size));
+  u32(0x28, static_cast<uint32_t>(p.width));
+  u32(0x2c, static_cast<uint32_t>(p.height));
+  u32(0x30, static_cast<uint32_t>(p.bytes_per_row));
+  u16(0x34, p.bytes_per_element);
+  u32(0x38, p.plane_count);
+  u32(0x40, p.pixel_format);
+  u32(0x44, p.cache_mode);
+  u32(0x48, 0);  // plane offset
+  // Plane records start at 0xBC, 0x80 bytes apart, and a plane is in use when the first
+  // byte is 1 (the client walks them exactly that way).
+  for (uint32_t i = 0; i < p.plane_count && i < 4; ++i) {
+    size_t o = 0xBC + i * 0x80ull;
     const Plane& pl = p.planes[i];
-    u64(o + 0x00, pl.width);
-    u64(o + 0x08, pl.height);
-    u64(o + 0x18, pl.offset);
-    u64(o + 0x20, pl.bytes_per_row);
-    u64(o + 0x28, pl.size);
-    u16(o + 0x30, pl.bytes_per_element);
-    b[o + 0x32] = pl.element_width;
-    b[o + 0x33] = pl.element_height;
+    b[o] = 1;
+    u32(o + 0x04, static_cast<uint32_t>(pl.width));
+    u32(o + 0x08, static_cast<uint32_t>(pl.height));
+    u32(o + 0x0c, static_cast<uint32_t>(pl.bytes_per_row));
+    u32(o + 0x10, static_cast<uint32_t>(pl.size));
+    u32(o + 0x14, static_cast<uint32_t>(pl.offset));
+    u16(o + 0x18, pl.bytes_per_element);
+    b[o + 0x1a] = pl.element_width;
+    b[o + 0x1b] = pl.element_height;
+  }
+  // The first few replies, so the log shows exactly what the framework is handed.
+  static int logged = 0;
+  if (logged < 3) {
+    ++logged;
+    char hex[3 * 40 + 1] = {};
+    for (int i = 0; i < 40; ++i) snprintf(hex + 3 * i, 4, "%02x ", b[i]);
+    logf("ikernel: IOSurface %u lock result: %s", id, hex);
   }
 }
 
