@@ -117,7 +117,8 @@ jobs:
             --log frames,missing /sbin/launchd > "$log" 2>&1 &
           pid=$!
           capture() {
-            timeout 8s python3 tools/panel.py shot "$RUNNER_TEMP/ios16-screen.png" || true
+            timeout 20s python3 tools/panel.py shot "$RUNNER_TEMP/ios16-screen.png" || echo 'panel capture failed'
+            ls -l "$RUNNER_TEMP/ios16-screen.png" || echo 'no screenshot file'
           }
           cleanup() {
             capture

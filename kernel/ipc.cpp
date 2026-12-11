@@ -1784,7 +1784,14 @@ uint32_t kobject_port(mig::Kobj kind, uint64_t data) {
   g->ports[id].srights = 1;
   if (kind == mig::Kobj::kThread || kind == mig::Kobj::kSemaphore)
     owner_link(g_task, id);
-  return insert(id, R_SEND);
+  uint32_t name = insert(id, R_SEND);
+  if (kind == mig::Kobj::kSemaphore) {
+    proc::Info who;
+    int pid = proc::self_pid();
+    logf("ikernel: pid %d (%s) semaphore_create port %u name %u value %llu", pid,
+         proc::info_of_pid(pid, &who) ? who.comm : "?", id, name, static_cast<unsigned long long>(data));
+  }
+  return name;
 }
 
 // The kernel object `name` stands for is gone (a thread ended, a semaphore was destroyed):
