@@ -51,7 +51,18 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+      # The binaries depend on nothing but these sources, so a cache hit skips the macOS build
+      # entirely and the loop stops depending on a contended pool.
+      - name: The guest binaries from an earlier run, if the sources are the same
+        id: guest-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/guest/hello
+            build/guest/iosurf
+          key: guest-ios16-${{ hashFiles('tests/guest/hello.c', 'tests/guest/iosurf.c', 'scripts/build-guest.sh', '.github/workflows/boot-ios16.yml') }}
       - name: Build a minimal iOS 16 guest program
+        if: steps.guest-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p build/guest
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 \
