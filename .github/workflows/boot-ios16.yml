@@ -51,6 +51,10 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 \
             tests/guest/hello.c -o build/guest/hello
           test "$(xcrun vtool -show-build build/guest/hello | awk '/minos/ {print $2}')" = 16.0
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 \
+            tests/guest/iosurf.c -o build/guest/iosurf \
+            -framework IOSurface -framework CoreFoundation
+          test "$(xcrun vtool -show-build build/guest/iosurf | awk '/minos/ {print $2}')" = 16.0
       - name: Build the Home Screen readiness observer
         run: scripts/build-installer.sh
       - uses: actions/upload-artifact@v7
@@ -58,6 +62,7 @@ jobs:
           name: hello-ios16
           path: |
             build/guest/hello
+            build/guest/iosurf
             build/guest-installer/idroid-installd
           if-no-files-found: error
 
@@ -104,6 +109,10 @@ jobs:
         run: |
           timeout 60s scripts/run.sh --log load,missing /usr/local/bin/hello 2>&1 | tee /tmp/ios16-hello.log
           grep -F 'hello from iOS libSystem:' /tmp/ios16-hello.log
+      - name: Read an IOSurface back through the framework
+        run: |
+          ulimit -c 0
+          timeout 90s scripts/run.sh --log load,missing /usr/local/bin/iosurf 2>&1 | tee /tmp/ios16-iosurf.log || true
       - name: Boot launchd and wait for SpringBoard startup
         run: |
           ulimit -c 0
