@@ -64,6 +64,10 @@ struct Activity {
   uint32_t last_trap; // the Mach trap number of its last kernel call
   uint32_t rcv_name;  // the receive port or set its last mach_msg asked on
   uint64_t rcv_options;
+  // The threads blocked in a receive right now: tid and the port or set each waits on.
+  int blocked;
+  uint32_t blocked_tid[8];
+  uint32_t blocked_port[8];
   // The last eight MIG routine ids it called, oldest first: what a program that stopped
   // did just before it stopped.
   uint32_t mig_hist[8];

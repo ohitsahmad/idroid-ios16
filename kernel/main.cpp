@@ -57,9 +57,9 @@ void* boot_status(void*) {
     logf("%s", line);
     // What the programs a start waits on are doing: a receive they are stuck in, and how many
     // messages they have taken (a number that stops moving is a process that stopped).
-    char waits[1200];
+    char waits[1600];
     int at2 = snprintf(waits, sizeof waits, "boot: waits");
-    for (int k = 0; k < n && at2 < 1000; ++k) {
+    for (int k = 0; k < n && at2 < 1400; ++k) {
       proc::Info info;
       proc::Activity act;
       if (!proc::info_of_pid(pids[k], &info)) continue;
@@ -93,6 +93,10 @@ void* boot_status(void*) {
         at2 += snprintf(waits + at2, sizeof waits - at2, " t %s rcv %#x/%#llx",
                         trap::mach_name(static_cast<int>(act.last_trap)), act.rcv_name,
                         (unsigned long long)act.rcv_options);
+        at2 += snprintf(waits + at2, sizeof waits - at2, " blk %d", act.blocked);
+        for (int j = 0; j < act.blocked && j < 8; ++j)
+          at2 += snprintf(waits + at2, sizeof waits - at2, " %u@%#x", act.blocked_tid[j],
+                          act.blocked_port[j]);
         at2 += snprintf(waits + at2, sizeof waits - at2, " h");
         for (int j = 0; j < 8; ++j)
           at2 += snprintf(waits + at2, sizeof waits - at2, " %u(%s)", act.mig_hist[j],

@@ -76,6 +76,11 @@ struct Proc {
   std::atomic<uint32_t> last_trap;  // the Mach trap number of its last kernel call
   std::atomic<uint32_t> rcv_name;   // the receive port or set its last mach_msg asked on
   std::atomic<uint64_t> rcv_options;
+  // Every thread of this process blocked in a receive right now: its Linux tid and the guest
+  // port or set it waits on. A process's "last receive" is whichever thread called most
+  // recently, which is not necessarily the thread that is parked.
+  std::atomic<uint32_t> blocked_tid[16];
+  std::atomic<uint32_t> blocked_port[16];
   uint32_t execs;                 // EVFILT_PROC: images entered (NOTE_EXEC)
   uint32_t forks;                 // children created (NOTE_FORK)
   char path[256];
@@ -821,12 +826,21 @@ int guest_pids(int32_t* out, int cap) {
 
 // Diagnostic: the receive this process is blocked on, and how many it has taken. A boot sample
 // reads them to tell a process waiting on something from one that is busy.
+// The slot this thread uses in its process's blocked table (one per Linux thread).
+static thread_local int t_blocked_slot = -1;
+
 void note_recv_wait(uint32_t port_name) {
-  self().wait_port.store(port_name, std::memory_order_relaxed);
+  Proc& p = self();
+  p.wait_port.store(port_name, std::memory_order_relaxed);
+  static thread_local uint32_t next_slot = 0;
+  if (t_blocked_slot < 0) t_blocked_slot = static_cast<int>(next_slot++ % 16);
+  p.blocked_tid[t_blocked_slot].store(static_cast<uint32_t>(gettid()), std::memory_order_relaxed);
+  p.blocked_port[t_blocked_slot].store(port_name, std::memory_order_relaxed);
 }
 
 void note_recv_done() {
   Proc& p = self();
+  if (t_blocked_slot >= 0) p.blocked_port[t_blocked_slot].store(0, std::memory_order_relaxed);
   p.wait_port.store(0, std::memory_order_relaxed);
   p.recvs.store(p.recvs.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 }
@@ -842,6 +856,16 @@ bool activity_of_pid(int32_t pid, Activity* out) {
   out->last_trap = p->last_trap.load(std::memory_order_relaxed);
   out->rcv_name = p->rcv_name.load(std::memory_order_relaxed);
   out->rcv_options = p->rcv_options.load(std::memory_order_relaxed);
+  out->blocked = 0;
+  for (int k = 0; k < 16; ++k) {
+    const uint32_t port = p->blocked_port[k].load(std::memory_order_relaxed);
+    if (!port) continue;
+    if (out->blocked < 8) {
+      out->blocked_tid[out->blocked] = p->blocked_tid[k].load(std::memory_order_relaxed);
+      out->blocked_port[out->blocked] = port;
+    }
+    ++out->blocked;
+  }
   const uint32_t at = p->mig_at.load(std::memory_order_relaxed);
   for (int k = 0; k < 8; ++k)
     out->mig_hist[k] = p->mig_hist[(at + static_cast<uint32_t>(k)) & 7u].load(std::memory_order_relaxed);
