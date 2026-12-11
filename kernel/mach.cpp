@@ -114,6 +114,7 @@ uint64_t mach_msg2(Ctx& c, const uint64_t* a) {
 }  // namespace
 
 uint64_t mach(Ctx& c, int n, const uint64_t* a) {
+  proc::note_trap(static_cast<uint32_t>(n));  // what a parked process was last doing
   switch (n) {
     case M_task_self_trap: return ipc::kTaskName;
     case M_host_self_trap: return ipc::kHostName;

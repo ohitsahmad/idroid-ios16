@@ -133,7 +133,7 @@ jobs:
           test ! -e "$ready"
           setsid build/android/ikernel --root "$root" --panel-port 27042 \
             --guest-env OS_ACTIVITY_DT_MODE=1 --guest-env _OS_ACTIVITY_DT_MODE=1 --guest-env IDROID_GUEST_STDERR=SpringBoard,mediaserverd,backboardd,runningboardd \
-            --log frames,missing /sbin/launchd > "$log" 2>&1 &
+            --log frames,missing,enter --only SpringBoard /sbin/launchd > "$log" 2>&1 &
           pid=$!
           capture() {
             timeout 20s python3 tools/panel.py shot "$RUNNER_TEMP/ios16-screen.png" || echo 'panel capture failed'

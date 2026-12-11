@@ -74,6 +74,7 @@ void* boot_status(void*) {
       // SpringBoard, in full: the last eight kernel calls it made, oldest first, so a
       // startup that parks says what it parked after.
       if (strcmp(info.comm, "SpringBoard") == 0) {
+        at2 += snprintf(waits + at2, sizeof waits - at2, " t %s", trap::mach_name(static_cast<int>(act.last_trap)));
         at2 += snprintf(waits + at2, sizeof waits - at2, " h");
         for (int j = 0; j < 8; ++j)
           at2 += snprintf(waits + at2, sizeof waits - at2, " %u(%s)", act.mig_hist[j],
