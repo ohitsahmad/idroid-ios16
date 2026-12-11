@@ -71,6 +71,13 @@ var codePatches = []codePatch{
 	// `mov x0, #0; ret`. Which class's renderer() the window server asks on 16 is to be found
 	// at boot, not here.
 	{16, 0x18865C6F8, []uint32{0xD503237F}, []uint32{0xD2800000, 0xD65F03C0}},
+	// mediaserverd prewarms the camera's depth and disparity Metal pipelines at startup.
+	// With no Metal device the descriptor's function is nil, setComputeFunction: asserts and
+	// the process aborts, which is the restart loop that leaves SpringBoard waiting on it.
+	// The prewarm methods return at once instead; nothing on this device uses the camera.
+	{16, 0x1C2D40A44, nil, []uint32{0xD65F03C0}}, // +[PTDisparityPostProcessing prewarmForMediaserverd]
+	{16, 0x1C2D3FCD0, nil, []uint32{0xD65F03C0}}, // +[PTEffect prewarmForMediaserverd]
+	{16, 0x1C2D72348, nil, []uint32{0xD65F03C0}}, // +[PTRenderPipeline prewarmForMediaserverd]
 }
 
 var le = binary.LittleEndian
