@@ -222,7 +222,16 @@ mediaserverd's crash is now named exactly, from the frame chain at the `brk`: `F
 -> `+[PTDisparityPostProcessing prewarmForMediaserverd]` -> `LKTFlowGPU _setupPipelines` ->
 `-[MTLComputePipelineDescriptorInternal setComputeFunction:]` -> Metal assert -> abort, because
 there is no Metal device and the pipeline's function is nil. A cache patch returns at once from
-the three `prewarmForMediaserverd` methods; nothing on this device has a camera.
+the three `prewarmForMediaserverd` methods; nothing on this device has a camera. Confirmed by the
+boot after it: one `mediaserverd` for the whole window, where every earlier boot had six.
+
+With that fixed, SpringBoard's receive count rose from 1462 to 1558 - it is taking messages
+again - and the gate moved to `bluetoothd`, which aborts four times a boot: three at
+`Configuration error: failed to fetch our own audit token` (libxpc, from
+`xpc_connection_handle_disconnect_event`) and one in a CoreFoundation run-loop assert. The
+kernel's `task_info` `TASK_AUDIT_TOKEN` now answers for a task it no longer knows instead of
+failing the call, which is the likely cause of the first three; that fix is pushed and not yet
+confirmed by a boot.
 
 If audio turns out not to be the gate, the SpringBoard-side work is, cheapest first:
 

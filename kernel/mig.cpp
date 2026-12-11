@@ -226,7 +226,14 @@ uint32_t task_info(int task, int32_t flavor, int32_t* out, uint32_t cap) {
     case 15: {  // TASK_AUDIT_TOKEN: auid euid egid ruid rgid pid asid pidversion
       int32_t pid = ipc::pid_of_task(task);
       proc::Cred cr{};
-      if (pid < 0 || !proc::cred_of_pid(pid, &cr)) return 0;
+      // A task port this kernel no longer knows (a peer that ended) must not fail the call:
+      // libxpc asserts "failed to fetch our own audit token" and takes the process with it,
+      // which is what killed bluetoothd four times in one boot. Answer with our own.
+      if (pid < 0 || !proc::cred_of_pid(pid, &cr)) {
+        ILOG(kMissing, "task_info TASK_AUDIT_TOKEN: task %d is not known, answering for this process", task);
+        pid = proc::self_pid();
+        if (!proc::cred_of_pid(pid, &cr)) return 0;
+      }
       int32_t v[8] = {-1, static_cast<int32_t>(cr.euid), static_cast<int32_t>(cr.egid), static_cast<int32_t>(cr.ruid),
                       static_cast<int32_t>(cr.rgid), pid, pid, 1};
       memcpy(out, v, 32);
