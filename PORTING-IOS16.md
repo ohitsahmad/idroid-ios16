@@ -352,3 +352,25 @@ Diagnostics added with this note: the launchd end of every message to or from it
 without naming launchd in `--only` (which would change its environment), a refused socket names
 the process that asked, and the boot step prints the process table with its states before it
 kills anything.
+
+## launchd never takes a message from its own bootstrap port (2026-12-11)
+
+Run 48790492737 (42f5ddb) logged both ends of every message to or from launchd, and the answer to
+"what is SpringBoard waiting for" is a queue that only grows:
+
+- 555 messages were sent to launchd's bootstrap port 664 and launchd took none of them.
+- That port's own queue count climbs and never falls: the last lines of the boot are "queue 15"
+  through "queue 21", each naming a different process asking launchd for a service and going
+  nowhere (MobileGestaltHel, dasd, aggregated, powerd, mediaserverd, lsd).
+- launchd does take messages on its other ports ("launchd pid 1 takes id 1073742624 on port 8963
+  from pid 32", "... takes id 1073742728 on port 6659 from pid 55"), so its receive path works in
+  general; it is the bootstrap port that is never drained.
+
+So the boot stalls on the service lookup every process needs, not on the display and not on a
+crash. That boot had shrunk to four host processes by the end (launchd, SpringBoard, backboardd,
+bluetoothd) against 49 in the boot before it, its log is 9,169 lines against 63,263, and no panel
+frame was captured.
+
+The next change logs which name launchd receives on, whether that name is a port set, and how
+many of a set's members are holding a message: a port-set receive is the shape that would leave a
+port's queue undrained while launchd sits in a receive.

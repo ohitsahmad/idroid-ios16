@@ -1397,6 +1397,28 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
     deadline.tv_nsec += (timeout_ms % 1000) * 1000000;
     if (deadline.tv_nsec >= 1000000000) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000; }
   }
+  {
+    // What launchd asks to receive on, and whether that name is a port set: its bootstrap port
+    // collects messages nobody takes (555 sent, none taken in one boot), so the next question is
+    // which name launchd waits on and what that name holds.
+    proc::Info who;
+    if (proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "launchd") == 0) {
+      static thread_local uint32_t seen = 0;
+      if (++seen <= 60 || seen % 500 == 0) {
+        Entry* e = entry(name);
+        logf("ipc launchd: launchd pid %d receive on name %#x: %s, %s (call %u)", proc::self_pid(), name,
+             !e ? "no such name" : (e->pset ? "a port set" : "a port"),
+             (options & 0x100) ? "with a timeout" : "no timeout", seen);
+        if (e && e->pset) {
+          Port& s = g->ports[e->port];
+          uint32_t ready = 0;
+          for (uint32_t i = 0; i < s.nmembers; ++i)
+            if (g->ports[s.members[i]].head) ++ready;
+          logf("ipc launchd: set %#x has %u members, %u of them holding a message", name, s.nmembers, ready);
+        }
+      }
+    }
+  }
   while (true) {
     uint32_t seq = 0;
     Port* waitp_ptr = nullptr;
