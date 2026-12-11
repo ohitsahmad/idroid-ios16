@@ -505,6 +505,18 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       // (connection_port, service_port) -> filter_policy_id: an XPC listener checks that
       // a new peer's port belongs to its service. Every connection does; no filter policy.
       uint64_t policy = 0;
+      // This is the last thing SpringBoard does before it parks in a receive, and the answer it
+      // gets is a constant, so the log has to say which two ports it asked about and who holds
+      // them: a service whose port is dead or unowned is the fault the constant would hide.
+      for (uint32_t i = 0; i < rq.nports && i < 2; ++i) {
+        int32_t owner = -1;
+        bool is_set = false;
+        uint32_t queued = 0;
+        const bool known = ipc::describe_name(rq.ports[i], &owner, &is_set, &queued);
+        logf("ikernel: is_connection_for_service pid %d port[%u] name %#x: %s, %s, owner pid %d, queued %u",
+             proc::self_pid(), i, rq.ports[i], known ? "known" : "no such name", is_set ? "a port set" : "a port",
+             owner, queued);
+      }
       n = r.simple(KERN_SUCCESS, &policy, 8);
       return 0;
     }

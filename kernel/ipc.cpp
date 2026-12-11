@@ -2344,6 +2344,17 @@ int port_type(uint32_t name, uint32_t* type) {
   return 0;
 }
 
+bool describe_name(uint32_t name, int32_t* owner_pid, bool* is_set, uint32_t* queued) {
+  IpcHold h;
+  Entry* e = entry(name);
+  if (!e) return false;
+  const Port& p = g->ports[e->port];
+  if (owner_pid) *owner_pid = (p.recv_task >= 0 && g->tasks[p.recv_task].used) ? g->tasks[p.recv_task].pid : -1;
+  if (is_set) *is_set = e->pset;
+  if (queued) *queued = port_alive(e->port, e->port_gen) ? p.count : 0;
+  return true;
+}
+
 int port_request_notification(uint32_t name, int32_t msgid, uint32_t sync, uint32_t notify_name,
                               uint32_t disposition, uint32_t* previous) {
   IpcHold h;

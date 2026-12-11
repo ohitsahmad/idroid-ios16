@@ -94,6 +94,9 @@ int port_move_member(uint32_t member, uint32_t after);   // after = 0: remove fr
 int port_insert_member(uint32_t name, uint32_t pset);
 int port_extract_member(uint32_t name, uint32_t pset);
 int port_type(uint32_t name, uint32_t* type);
+// What a name in this task's space stands for, for the log: the pid holding the receive right
+// (-1 when this table has none), whether it is a port set, and how many messages are waiting.
+bool describe_name(uint32_t name, int32_t* owner_pid, bool* is_set, uint32_t* queued);
 int port_request_notification(uint32_t name, int32_t msgid, uint32_t sync, uint32_t notify,
                               uint32_t disposition, uint32_t* previous);
 int port_get_attributes(uint32_t name, int32_t flavor, uint64_t info, uint64_t count_ptr);
