@@ -271,11 +271,13 @@ void drop_global(uint32_t id) {
     if (s.used && s.dying && s.id == id) s.used = false;
 }
 
-// The create/lookup reply ("lock result"): 0x88 bytes, then one 0x98-byte record per
-// plane (at least one).
+// The create/lookup reply ("lock result"). iOS 16's libIOSurface asks for 0xA68 bytes of
+// it and copies its first 0x68 + 0x80*planes into the client object, so the reply has to
+// be that size: a shorter one left the framework sizing its client from whatever followed
+// ours, and backboardd died in __os_unfair_lock_lock_slow on the way to the heap.
 void reply(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& out) {
   uint32_t n = p.plane_count ? p.plane_count : 1;
-  out.assign(0x88 + n * 0x98ull, 0);
+  out.assign(0xA68, 0);
   uint8_t* b = out.data();
   auto u64 = [&](size_t off, uint64_t v) { memcpy(b + off, &v, 8); };
   auto u32 = [&](size_t off, uint32_t v) { memcpy(b + off, &v, 4); };
@@ -283,11 +285,15 @@ void reply(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& ou
   u64(0x00, l.addr + kStatePage);
   u64(0x08, l.addr);
   u64(0x10, l.addr + kState2);
+  // 0x38 is the surface id on iOS 16: the framework releases with it when a create fails
+  // and sizes its client from it. It used to hold the row stride, which is what made the
+  // client allocation and copy enormous.
+  u32(0x38, id);
   u32(0x18, id);
   u64(0x20, p.alloc_size);
   u64(0x28, p.width);
   u64(0x30, p.height);
-  u64(0x38, p.bytes_per_row);
+  u64(0x70, p.bytes_per_row);
   u64(0x40, 0);  // offset
   u32(0x48, p.pixel_format);
   u32(0x58, p.plane_count);
