@@ -69,14 +69,16 @@ jobs:
         run: |
           case "$EVENT" in
             pull_request) BASE=$(git rev-parse HEAD^1) ;;
-            push) if [ "$GITHUB_REF" = refs/heads/main ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            # The commit before this push is the base, whatever the branch is called: this
+            # fork's branches are ios16 and ci/**, and it has no main.
+            push) if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
                     BASE=$BEFORE
                   else
-                    BASE=$(git merge-base origin/main HEAD)
+                    BASE=$(git merge-base origin/main HEAD 2>/dev/null || git rev-list --max-parents=0 HEAD)
                   fi ;;
-            *) BASE=$(git merge-base origin/main HEAD) ;;
+            *) BASE=$(git merge-base origin/main HEAD 2>/dev/null || git rev-list --max-parents=0 HEAD) ;;
           esac
-          [ "$BASE" != "$(git rev-parse HEAD)" ] || BASE=$(git rev-parse HEAD^)
+          [ "$BASE" != "$(git rev-parse HEAD)" ] || BASE=$(git rev-parse HEAD^ 2>/dev/null || git rev-parse HEAD)
           echo "base: $(git log -1 --format='%h %s' "$BASE")"
           git worktree add -q --detach "$RUNNER_TEMP/base" "$BASE"
           "$RUNNER_TEMP/base/scripts/build.sh"
