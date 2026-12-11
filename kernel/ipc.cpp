@@ -759,7 +759,14 @@ void enqueue(uint32_t id, Msg* m) {
       }
       const bool stale = p.recv_task >= 0 && g->tasks[p.recv_task].used &&
                          g->tasks[p.recv_task].gen != p.recv_gen;
-      logf("sb send id %u to port %u recv pid %d task %d%s %s", m->id, id, rp, p.recv_task,
+      // The receiver's executable, not only its pid: the pid alone cannot say whether the
+      // process SpringBoard is configuring a display with is the one it means.
+      char rcomm[20] = "?";
+      if (rp > 0) {
+        proc::Info ri;
+        if (proc::info_of_pid(rp, &ri)) snprintf(rcomm, sizeof rcomm, "%s", ri.comm);
+      }
+      logf("sb send id %u to port %u recv %s pid %d task %d%s %s", m->id, id, rcomm, rp, p.recv_task,
            stale ? " STALE-RECEIVER" : "", names);
     }
   }
