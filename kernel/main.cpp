@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <unistd.h>
 
+#include <sys/types.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -93,6 +94,38 @@ void* boot_status(void*) {
         at2 += snprintf(waits + at2, sizeof waits - at2, " t %s rcv %#x/%#llx",
                         trap::mach_name(static_cast<int>(act.last_trap)), act.rcv_name,
                         (unsigned long long)act.rcv_options);
+        // Its threads as the host sees them: a parked thread's state and the syscall it is in,
+        // which is the only way to name a wait the kernel does not record itself.
+        {
+          char dir[64];
+          snprintf(dir, sizeof dir, "/proc/%d/task", proc::host_pid_of(pids[k]));
+          if (DIR* d = opendir(dir)) {
+            int shown = 0;
+            while (struct dirent* de = readdir(d)) {
+              if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+              char path[160], buf[256];
+              snprintf(path, sizeof path, "%s/%s/stat", dir, de->d_name);
+              FILE* f = fopen(path, "r");
+              if (!f) continue;
+              char state = '?';
+              if (fgets(buf, sizeof buf, f)) {
+                char* p2 = strrchr(buf, ')');
+                if (p2 && p2[1] == ' ') state = p2[2];
+              }
+              fclose(f);
+              if (state != 'S' && state != 'D') continue;  // only what is parked
+              long nr = -1;
+              snprintf(path, sizeof path, "%s/%s/syscall", dir, de->d_name);
+              if (FILE* g = fopen(path, "r")) {
+                if (fscanf(g, "%ld", &nr) != 1) nr = -1;
+                fclose(g);
+              }
+              at2 += snprintf(waits + at2, sizeof waits - at2, " th %s:%c:%ld", de->d_name, state, nr);
+              if (++shown >= 6) break;
+            }
+            closedir(d);
+          }
+        }
         at2 += snprintf(waits + at2, sizeof waits - at2, " blk %d", act.blocked);
         for (int j = 0; j < act.blocked && j < 8; ++j) {
           const uint32_t port = act.blocked_port[j];
