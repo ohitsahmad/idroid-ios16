@@ -287,33 +287,45 @@ void reply(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& ou
   // except the id, which has to be the surface's. A getter in the framework then returns the
   // offset it reads, which says where iOS 16 expects each field instead of guessing at it.
   if (getenv("IDROID_SURFACE_PATTERN")) {
-    for (size_t o = 0; o + 4 <= out.size(); o += 4) {
+    // From 0x3c on: the descriptor below it and the lock the client keeps at +0x20 have to
+    // stay real, or the framework faults before it ever asks what the surface is.
+    for (size_t o = 0x3c; o + 4 <= out.size(); o += 4) {
       uint32_t v = static_cast<uint32_t>(o);
       memcpy(b + o, &v, 4);
     }
+    u64(0x00, l.addr + kStatePage);
+    u64(0x08, l.addr);
+    u64(0x10, l.addr + kState2);
     u32(0x18, id);
+    u32(0x20, static_cast<uint32_t>(p.width));
+    u32(0x24, static_cast<uint32_t>(p.height));
+    u32(0x28, static_cast<uint32_t>(p.bytes_per_row));
+    u32(0x2c, p.bytes_per_element);
+    u32(0x30, p.pixel_format);
+    u32(0x38, p.plane_count);
     return;
   }
   u64(0x00, l.addr + kStatePage);  // the pixels, which is what a client maps
   u64(0x08, l.addr);
   u64(0x10, l.addr + kState2);
-  // iOS 16 packs these as 32-bit values after the id, where iOS 27 used 64-bit ones: the
-  // id at 0x18 (the framework releases with it when a create fails), the plane count at
-  // 0x38 (it walks the plane records by it), and the geometry in between.
+  // iOS 16's descriptor, as the framework itself reads it: the id at 0x18, the width at
+  // 0x20, the height at 0x24, the row stride at 0x28, bytes per element at 0x2c, the pixel
+  // format at 0x30, and the plane count at 0x38 (libIOSurface's create reads it there to
+  // size the client it builds). Getting these wrong is what made Core Animation call the
+  // frame buffer's format invalid: it was reading the row stride where the format goes.
   u32(0x18, id);
-  u32(0x20, static_cast<uint32_t>(p.alloc_size));
-  u32(0x28, static_cast<uint32_t>(p.width));
-  u32(0x2c, static_cast<uint32_t>(p.height));
-  u32(0x30, static_cast<uint32_t>(p.bytes_per_row));
-  u16(0x34, p.bytes_per_element);
+  u32(0x1c, static_cast<uint32_t>(p.alloc_size));
+  u32(0x20, static_cast<uint32_t>(p.width));
+  u32(0x24, static_cast<uint32_t>(p.height));
+  u32(0x28, static_cast<uint32_t>(p.bytes_per_row));
+  u32(0x2c, p.bytes_per_element);
+  u32(0x30, p.pixel_format);
+  u32(0x34, p.cache_mode);
   u32(0x38, p.plane_count);
-  u32(0x40, p.pixel_format);
-  u32(0x44, p.cache_mode);
-  u32(0x48, 0);  // plane offset
-  // Plane records start at 0xBC, 0x80 bytes apart, and a plane is in use when the first
-  // byte is 1 (the client walks them exactly that way).
+  // Plane records follow the descriptor at 0x68, 0x80 bytes apart, and a plane is in use
+  // when the first byte is 1.
   for (uint32_t i = 0; i < p.plane_count && i < 4; ++i) {
-    size_t o = 0xBC + i * 0x80ull;
+    size_t o = 0x68 + i * 0x80ull;
     const Plane& pl = p.planes[i];
     b[o] = 1;
     u32(o + 0x04, static_cast<uint32_t>(pl.width));

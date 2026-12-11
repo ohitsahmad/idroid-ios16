@@ -112,7 +112,10 @@ jobs:
       - name: Read an IOSurface back through the framework
         run: |
           ulimit -c 0
-          IDROID_SURFACE_PATTERN=1 timeout 90s scripts/run.sh --log load,missing /usr/local/bin/iosurf 2>&1 | tee "$RUNNER_TEMP/ios16-iosurf.log" || true
+          # Once as the layout now stands, to see the getters agree, and once with the words
+          # from 0x3c on holding their own offsets, for the fields still unknown.
+          timeout 90s scripts/run.sh --log load,missing /usr/local/bin/iosurf 2>&1 | tee "$RUNNER_TEMP/ios16-iosurf.log" || true
+          IDROID_SURFACE_PATTERN=1 timeout 90s scripts/run.sh --log load,missing /usr/local/bin/iosurf 2>&1 | tee -a "$RUNNER_TEMP/ios16-iosurf.log" || true
           grep -F 'iosurf: ' "$RUNNER_TEMP/ios16-iosurf.log" || true
       - name: Boot launchd and wait for SpringBoard startup
         run: |
