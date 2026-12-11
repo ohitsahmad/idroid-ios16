@@ -158,6 +158,11 @@ jobs:
           }
           cleanup() {
             capture
+            # Who is still alive, and in what state, before anything is killed: a guest process
+            # parked in a wait and a host process that is already a zombie look the same from the
+            # log alone, and the state column is what tells them apart.
+            echo 'process table before the kill:'
+            ps -eo pid,ppid,stat,comm --sort=pid | grep -E 'ikernel|launchd|SpringBoard|bluetoothd|BlueTool|backboardd' || true
             echo 'notify self-test (guest file):'
             cat "$root/private/var/idroid/notify-selftest" 2>/dev/null || true
             kill -KILL -- "-$pid" 2>/dev/null || true

@@ -770,6 +770,25 @@ void enqueue(uint32_t id, Msg* m) {
            stale ? " STALE-RECEIVER" : "", names);
     }
   }
+  {
+    // launchd's side of the conversation, always and not only under --log enter: every boot so
+    // far stops at the one message SpringBoard sends launchd, and --only SpringBoard hides the
+    // other end of it. Naming launchd in --only would change its environment, so the lines are
+    // unconditional instead; there are few of them.
+    int32_t lp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
+    char lcomm[20] = "?";
+    if (lp > 0) {
+      proc::Info ri;
+      if (proc::info_of_pid(lp, &ri)) snprintf(lcomm, sizeof lcomm, "%s", ri.comm);
+    }
+    proc::Info me;
+    const bool me_known = proc::info_of_pid(proc::self_pid(), &me);
+    const bool to_launchd = strcmp(lcomm, "launchd") == 0;
+    const bool from_launchd = me_known && strcmp(me.comm, "launchd") == 0;
+    if (to_launchd || from_launchd)
+      logf("ipc launchd: %s pid %d sends id %u to port %u, received by %s pid %d, queue %u",
+           me_known ? me.comm : "?", proc::self_pid(), m->id, id, lcomm, lp, p.count + 1);
+  }
   if (log_on(Log::kLoad)) {
     for (uint32_t i = 0; i < m->ndesc; ++i)
       if ((m->descs[i].type == 0 || m->descs[i].type == 4) && m->descs[i].right == R_RECEIVE)
@@ -1428,6 +1447,18 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
         waitp.waiters.fetch_add(1, std::memory_order_relaxed);
         // --log missing reads this: which receive this process is blocked in.
         proc::note_recv_wait(name);
+        {
+          // Where launchd waits, once per port it waits on rather than once per loop turn: a
+          // blocked launchd that never reaches the port is the other half of the same question.
+          proc::Info who;
+          if (proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "launchd") == 0) {
+            static thread_local uint32_t last_wait_port = 0;
+            if (name != last_wait_port) {
+              last_wait_port = name;
+              logf("ipc launchd: launchd pid %d waits on port %u (queue %u)", proc::self_pid(), name, waitp.count);
+            }
+          }
+        }
       }
     }
     if (got) {
@@ -1439,6 +1470,14 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
         proc::Info who;
         if (proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "SpringBoard") == 0)
           logf("sb recv from %d id %u port %u", got->sender_pid, got->id, name);
+      }
+      {
+        // The taking end of the launchd exchange: if this line never appears, launchd never took
+        // the message off the port, which is a different fault from taking it and not answering.
+        proc::Info who;
+        if (proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "launchd") == 0)
+          logf("ipc launchd: launchd pid %d takes id %u on port %u from pid %d", proc::self_pid(), got->id,
+               name, got->sender_pid);
       }
       if (meta.io_interest) {
         IpcHold h;

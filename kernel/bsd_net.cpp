@@ -21,6 +21,7 @@
 #include "kevent.h"
 #include "log.h"
 #include "memobj.h"
+#include "proc.h"
 #include "trap.h"
 #include "vm.h"
 
@@ -199,7 +200,14 @@ Sys open_socket(int domain, int type, int protocol) {
     set_inert_ctl(pair[0], true);
     return Sys::ok(pair[0]);
   }
-  ILOG(kMissing, "socket domain %d type %d protocol %d", domain, type, protocol);
+  {
+    // Say who asked and what it got: this line is the whole reason a daemon that wants a UNIX
+    // socket cannot start, and the pid is what ties it to the exit that follows.
+    proc::Info who;
+    const bool known = proc::info_of_pid(proc::self_pid(), &who);
+    ILOG(kMissing, "socket domain %d type %d protocol %d (pid %d %s): refused, EAFNOSUPPORT", domain, type,
+         protocol, proc::self_pid(), known ? who.comm : "?");
+  }
   return Sys::fail(d::EAFNOSUPPORT_);
 }
 

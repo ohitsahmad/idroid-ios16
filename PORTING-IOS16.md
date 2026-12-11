@@ -326,3 +326,29 @@ stopped after 1,500 log lines at SpringBoard's first bootstrap request to launch
 lines for the boot before it, and the panel never came up. It also carried the one new kernel change:
 a static mutex and map in the IOKit match path to rate-limit a polling program's log line. That is
 reverted here, since it is the only thing between the two boots that touches every guest.
+
+## The boot that reached 49 processes, and why the Bluetooth pair keeps dying (2026-12-11)
+
+Run 48787888069 (ee233b9) went far past the boot before it: 63,263 log lines against 1,500, 49
+guest processes, launchd answering SpringBoard, and the panel captured the Apple logo on black
+instead of nothing at all. No kernel death, no guest fault, no panic: the step still ended on its
+own ten-minute timeout, with SpringBoard parked in a Mach receive on 0x3303 (`mach_msg2_trap rcv
+0x3303/0x403100202`) and a call history of eight `mach_port_is_connection_for_service`.
+
+Two things this log settles:
+
+- **launchd answers SpringBoard now.** `sb recv from 1 id 536870912 port 13059` is a reply from
+  pid 1, so the previous stall's shape ("the one message to launchd is never answered") is gone.
+- **bluetoothd and BlueTool exit status 1 because a socket family is refused outright.** The log
+  has `socket domain 1 type 2 protocol 0` (AF_UNIX, SOCK_DGRAM) immediately before
+  `ikernel: pid 73 (/usr/sbin/BlueTool) exits, status 0x100`, and `open_socket()` in
+  `kernel/bsd_net.cpp` supports only AF_INET, AF_INET6 and two PF_SYSTEM cases, answering
+  EAFNOSUPPORT for every other family. So the pair are not crashing; they are told the family
+  does not exist, and launchd respawns them. Next: support AF_UNIX sockets (socket, bind and
+  connect, with the path resolved under the guest root), which is what these two and the rest of
+  the XPC-adjacent set expect.
+
+Diagnostics added with this note: the launchd end of every message to or from it is logged
+without naming launchd in `--only` (which would change its environment), a refused socket names
+the process that asked, and the boot step prints the process table with its states before it
+kills anything.
