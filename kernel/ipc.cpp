@@ -1406,9 +1406,10 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
       static thread_local uint32_t seen = 0;
       if (++seen <= 60 || seen % 500 == 0) {
         Entry* e = entry(name);
-        logf("ipc launchd: launchd pid %d receive on name %#x: %s, %s (call %u)", proc::self_pid(), name,
-             !e ? "no such name" : (e->pset ? "a port set" : "a port"),
-             (options & 0x100) ? "with a timeout" : "no timeout", seen);
+        logf("ipc launchd: launchd pid %d receive on name %#x: %s, %s, port %u queue %u (call %u)",
+             proc::self_pid(), name, !e ? "no such name" : (e->pset ? "a port set" : "a port"),
+             (options & 0x100) ? "with a timeout" : "no timeout", e ? e->port : 0,
+             (e && port_alive(e->port, e->port_gen)) ? g->ports[e->port].count : 0, seen);
         if (e && e->pset) {
           Port& s = g->ports[e->port];
           uint32_t ready = 0;

@@ -374,3 +374,29 @@ frame was captured.
 The next change logs which name launchd receives on, whether that name is a port set, and how
 many of a set's members are holding a message: a port-set receive is the shape that would leave a
 port's queue undrained while launchd sits in a receive.
+
+## launchd waits on the right port and still takes nothing (2026-12-11)
+
+Run 48792923350 (61c4f89) logged every receive launchd makes, and the two ends still disagree:
+
+- Port 665 is launchd's bootstrap port in this boot; the log ties them together with
+  "ipc: receive right of port 665 arrives in task 0 (pid 1) as 0x2403 (queued 0)".
+- launchd does call receive on that name, 58 times: "ipc launchd: launchd pid 1 receive on name
+  0x2403: a port, no timeout".
+- It never takes a message from port 665, and there is not one receive error for pid 1 in the
+  whole log, so the call neither errors nor returns: it waits.
+- Meanwhile the port's queue climbs and the log ends there:
+  "ipc launchd: SpringBoard pid 24 sends id 1073742628 to port 665, received by launchd pid 1, queue 32"
+  "ipc launchd: timed pid 33 sends id 1073742628 to port 665, received by launchd pid 1, queue 33"
+  "ipc launchd: containermanager pid 34 sends id 1073742030 to port 665, received by launchd pid 1, queue 34"
+  The message SpringBoard is blocked on is a service lookup: "CPX@|handle|flags|name|com.apple.chronoservices|type|lookup-handle".
+- launchd's other receives are all single ports, never a port set: names 0x2103 (port 21),
+  0x2403 (port 665), 0x1a03 (port 14), 0x1503 (port 10), 0x1303 (port 8), 0x1803 (port 12).
+
+So the port set theory is dead: launchd waits on the port that holds the messages, the receive
+neither errors nor returns, and the queue only grows. The next change prints the port id the name
+resolves to, so the log says whether the name launchd waits on is still the port the senders fill.
+
+This boot also got less far than 42f5ddb (6,061 lines against 9,169, four host processes at the
+end, no panel frame), so its stalls are not all the same length, but the launchd signature is the
+same one.
