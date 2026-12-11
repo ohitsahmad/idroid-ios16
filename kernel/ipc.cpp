@@ -631,7 +631,9 @@ void drop_send(uint32_t id) {
         drop_send(wake);
         drop_send(p.interest_service);
       }
-      kill_port(id);
+      // A semaphore outlives its names: threads that wait on it hold it, exactly as in Mach,
+      // and killing the port under them is what made libdispatch abort mediaserverd.
+      if (p.kobj != mig::Kobj::kSemaphore) kill_port(id);
     }
   }
 }
@@ -651,7 +653,11 @@ void notify_send_once(uint32_t id) {
 void release_right(uint32_t id, uint8_t right) {
   if (!id || id == kDead) return;
   if (right == R_SEND) drop_send(id);
-  else if (right == R_RECEIVE) kill_port(id);
+  else if (right == R_RECEIVE) {
+    if (!(g->ports[id].used && g->ports[id].kind == Kind::kKobj &&
+          g->ports[id].kobj == mig::Kobj::kSemaphore))
+      kill_port(id);
+  }
   else if (right == R_SEND_ONCE) notify_send_once(id);
 }
 
