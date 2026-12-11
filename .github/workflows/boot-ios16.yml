@@ -41,7 +41,10 @@ jobs:
           if-no-files-found: error
 
   guest:
-    runs-on: macos-15
+    # Intel macOS, not arm64: the arm64 hosted pool refused to hand out a machine at all
+    # ("The job was not acquired by Runner of type hosted even after multiple attempts").
+    # clang cross-compiles arm64e for iOS from either, and the minos check below still holds.
+    runs-on: macos-15-intel
     # The macOS pool can sit for 15 minutes before it hands out a machine, and GitHub counts
     # that wait against this timeout: a 15-minute limit cancelled the job while it was still
     # queued. The build itself takes about a minute.
