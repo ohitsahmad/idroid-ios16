@@ -1937,6 +1937,22 @@ uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns) {
   }
 }
 
+// Which port a futex address belongs to, for the boot sample: a parked thread's futex address
+// is either a port's seq (a receive or a semaphore wait) or something else entirely.
+bool port_of_futex(uint64_t addr, uint32_t* id, const char** what) {
+  if (!g) return false;
+  for (uint32_t i = 0; i < kMaxPorts; ++i) {
+    const uint64_t seq = reinterpret_cast<uint64_t>(&g->ports[i].seq);
+    const uint64_t w = reinterpret_cast<uint64_t>(&g->ports[i].waiters);
+    if (addr != seq && addr != w) continue;
+    if (!g->ports[i].used) continue;
+    *id = i;
+    *what = addr == seq ? "seq" : "waiters";
+    return true;
+  }
+  return false;
+}
+
 uint32_t port_allocate(uint32_t right) {
   IpcHold h;
   if (right == 1) {

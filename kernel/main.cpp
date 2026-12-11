@@ -58,9 +58,9 @@ void* boot_status(void*) {
     logf("%s", line);
     // What the programs a start waits on are doing: a receive they are stuck in, and how many
     // messages they have taken (a number that stops moving is a process that stopped).
-    char waits[1600];
+    char waits[2000];
     int at2 = snprintf(waits, sizeof waits, "boot: waits");
-    for (int k = 0; k < n && at2 < 1400; ++k) {
+    for (int k = 0; k < n && at2 < 1700; ++k) {
       proc::Info info;
       proc::Activity act;
       if (!proc::info_of_pid(pids[k], &info)) continue;
@@ -115,13 +115,21 @@ void* boot_status(void*) {
               fclose(f);
               if (state != 'S' && state != 'D') continue;  // only what is parked
               long nr = -1;
+              unsigned long long a0 = 0;
               snprintf(path, sizeof path, "%s/%s/syscall", dir, de->d_name);
               if (FILE* g = fopen(path, "r")) {
-                if (fscanf(g, "%ld", &nr) != 1) nr = -1;
+                if (fscanf(g, "%ld %llx", &nr, &a0) != 2) nr = -1;
                 fclose(g);
               }
-              at2 += snprintf(waits + at2, sizeof waits - at2, " th %s:%c:%ld", de->d_name, state, nr);
-              if (++shown >= 6) break;
+              uint32_t pid2 = 0;
+              const char* what = nullptr;
+              if (nr == 98 /*futex*/ && ipc::port_of_futex(a0, &pid2, &what))
+                at2 += snprintf(waits + at2, sizeof waits - at2, " th %s:%c:%ld@port%u.%s", de->d_name,
+                                state, nr, pid2, what);
+              else
+                at2 += snprintf(waits + at2, sizeof waits - at2, " th %s:%c:%ld@%#llx", de->d_name, state,
+                                nr, a0);
+              if (++shown >= 12) break;
             }
             closedir(d);
           }

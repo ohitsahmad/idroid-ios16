@@ -82,6 +82,7 @@ enum : uint32_t {
 };
 
 // --- name space -------------------------------------------------------------------
+bool port_of_futex(uint64_t addr, uint32_t* id, const char** what);
 uint32_t port_allocate(uint32_t right);  // MACH_PORT_RIGHT_RECEIVE 1, PORT_SET 3, DEAD_NAME 4
 uint32_t port_construct(uint64_t options_ptr, uint64_t context);
 int port_destruct(uint32_t name, int32_t srdelta, uint64_t guard);
