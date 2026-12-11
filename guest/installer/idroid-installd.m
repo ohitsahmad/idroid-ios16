@@ -215,6 +215,13 @@ static void scan(void) {
 
 int main(void) {
   @autoreleasepool {
+    // A deliberate stderr write, so the boot log proves whether a guest's fd 2 reaches it. If this
+    // line is missing the routing is broken and every "SpringBoard is silent" reading is worthless.
+    {
+      static const char probe[] = "idroid-installd: stderr probe, written through fd 2\n";
+      ssize_t n = write(2, probe, sizeof probe - 1);
+      (void)n;
+    }
     watchHome();  // first: SpringBoard may finish while the inbox is scanned
     dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager", RTLD_NOW);
     [NSFileManager.defaultManager createDirectoryAtPath:kInbox withIntermediateDirectories:YES attributes:nil error:nil];

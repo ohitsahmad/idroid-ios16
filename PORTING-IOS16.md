@@ -242,18 +242,24 @@ for the calling process. The boot after it: one `bluetoothd`, zero aborts, no `g
 Where it stands now: SpringBoard still stops. Its last exchanges are with `bluetoothd`, its
 receive count creeps to 1557 and stops, its last kernel call is again
 `mach_port_is_connection_for_service`, and it sits in `mach_msg2_trap`. Its CPU time is flat at
-14 ticks for the whole window, so it is waiting, not spinning. `bluetoothd` is not reliably fixed
-either: one boot had zero aborts, the next had four across three instances.
+14 ticks for the whole window, so it is waiting, not spinning. `bluetoothd` is not fixed either,
+and the boot that first logged guest exits showed why: it and `BlueTool` quit in pairs, 19 times
+in one 12-minute window, both with exit status 1.
 
 What it turned out to be doing: SpringBoard's last messages are FrontBoard's display
 configuration (FBSDisplayConfiguration, FBSDisplayIdentity, FBSDisplayMode, FBSDisplayLayout,
 with deviceName, currentMode, width, height, refreshRate, preferredScale, safeOverscanRatio,
-connectionType, backlightLevel, orientation and a bsxpc header), and every one of them was
-addressed to a port whose receiver is `bluetoothd` - confirmed by executable name, not just pid.
-Its other traffic goes where it should (launchd, notifyd, cfprefsd, backboardd, runningboardd,
-mediaserverd). A port id is reused once its port is gone, and `copyin()` in `kernel/ipc.cpp`
-handed out the id without checking the entry's port generation, so a send right to a service that
-had ended delivered its messages to whatever took that id next. That check is now there.
+connectionType, backlightLevel, orientation and a bsxpc header). They go to a port whose receiver
+is `bluetoothd`, which looked like a misdelivery; the loader log says it is not one. That port's
+receive right arrives in `bluetoothd`'s own task with no hand-off line before it, so `bluetoothd`
+allocated it itself, and SpringBoard is simply one of the programs told about a new display
+configuration: the same message goes to `mediaserverd`, `aggregated`, `notifyd` and one
+`bluetoothd` per start, 21 sends in one boot. "SpringBoard's last message goes to bluetoothd" is
+an artifact of `bluetoothd` being the process that restarts most often.
+
+A port id is still reused once its port is gone, and `copyin()` in `kernel/ipc.cpp` now checks the
+entry's port generation before handing an id out, so a send right to a service that ended cannot
+deliver to whatever takes that id next.
 
 The next question is which port it is waiting on. Its last receive was on port 0x3503 with options
 0x403100202, but that is not where it is stuck: the log shows that receive returning
@@ -285,3 +291,26 @@ If audio turns out not to be the gate, the SpringBoard-side work is, cheapest fi
 Note for the phone: the boot currently reports a 1170x2532 display rather than the target device's
 720x1600 panel, so the device description needs the real geometry before a device boot is
 meaningful.
+
+## Whether a silent program is silent, or only unheard (2026-12-11)
+
+Every reading of "SpringBoard says nothing" rested on `IDROID_GUEST_STDERR`, which replaces a named
+program's fd 1 and fd 2 with the boot log at exec. That was an intention, not a proven fact, and if
+it were wrong then every silent-program conclusion drawn so far was worthless. So the kernel now
+proves it at each such exec: it prints the device and inode fd 2 resolves to beside the log fd's
+own, writes one line through the guest's fd 2, and reports what that write returned. `idroid-installd`
+writes a line of its own to fd 2 at startup as well, so one boot shows both a real guest program's
+write arriving by that path and the identity check for every routed program.
+
+Two things the same boot settled:
+
+- **The exits were invisible until `--log load`.** Runs before it logged no guest exit at all, so a
+  daemon that restarted twenty times looked like one daemon. With it on, one boot shows `bluetoothd`
+  and `BlueTool` exiting in pairs, 19 times, both with status 1: launchd starts `bluetoothd`, it
+  spawns `BlueTool`, `BlueTool` exits 1, `bluetoothd` exits 1, launchd starts it again. Neither
+  aborts. Both decide to quit, and neither has said why yet.
+- **`BlueTool`'s missing hardware.** It asks IOKit for `AppleBCMWLANBusInterfacePCIe` and gets
+  nothing, 1,200 times in one boot, which was 2% of the log and no information after the first
+  line. The line is now rate-limited per program and pattern (first three, then one in 500, always
+  with the running count). The asks arrive about 1.6 times a second, so this was a log problem
+  rather than a CPU one.

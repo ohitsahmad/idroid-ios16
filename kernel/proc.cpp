@@ -10,6 +10,7 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/prctl.h>
 #include <unistd.h>
@@ -316,6 +317,22 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
         dup3(kLogFd, 1, 0);
         dup3(kLogFd, 2, 0);
         logf("ikernel: %s writes its stderr to this log", name);
+        // Prove it rather than intend it: say what fd 2 now is, and write one line through the
+        // guest's own fd 2, so a log with no line from this program is a fact about the program.
+        {
+          struct stat fd2_st, log_st;
+          const bool fd2_ok = fstat(2, &fd2_st) == 0;
+          const bool log_ok = fstat(kLogFd, &log_st) == 0;
+          logf("ikernel: %s fd2 is dev %llu ino %llu, log fd is dev %llu ino %llu: %s", name,
+               fd2_ok ? static_cast<unsigned long long>(fd2_st.st_dev) : 0ULL,
+               fd2_ok ? static_cast<unsigned long long>(fd2_st.st_ino) : 0ULL,
+               log_ok ? static_cast<unsigned long long>(log_st.st_dev) : 0ULL,
+               log_ok ? static_cast<unsigned long long>(log_st.st_ino) : 0ULL,
+               fd2_ok && log_ok && fd2_st.st_dev == log_st.st_dev && fd2_st.st_ino == log_st.st_ino ? "same file" : "DIFFERENT");
+          static const char probe[] = "ikernel: fd2 probe: this line was written through the guest's own fd 2\n";
+          const ssize_t wrote = write(2, probe, sizeof probe - 1);
+          logf("ikernel: %s fd2 probe write returned %zd", name, wrote);
+        }
         break;
       }
       p = comma ? comma + 1 : nullptr;

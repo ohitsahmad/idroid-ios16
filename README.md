@@ -128,7 +128,10 @@ The same shape as upstream, with the target phone in mind.
 - **Kernel and guest on CI:** `.github/workflows/boot-ios16.yml` builds `ikernel` for arm64 Linux,
   downloads the iOS 16.6.1 IPSW product on an arm64 runner, and boots the guest for a fixed window,
   uploading the boot log as an artifact. This is the loop the port is developed on. It proves the
-  guest system starts; it does not prove a SpringBoard or a device boot.
+  guest system starts; it does not prove a SpringBoard or a device boot. A guest named in
+  `IDROID_GUEST_STDERR` has its fd 1 and 2 replaced with that log, and the kernel prints the device
+  and inode fd 2 resolves to plus a line written through it, so "this program logged nothing" is a
+  fact about the program rather than about the routing.
 - **Guest binaries on macOS:** the guest workflow builds them against the iOS SDK and verifies the
   deployment target. The boot workflow caches the two it needs (`hello`, `iosurf`) under a key
   hashed from `tests/guest/hello.c`, `tests/guest/iosurf.c`, `scripts/build-guest.sh` and the
