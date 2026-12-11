@@ -241,9 +241,11 @@ receive count creeps to 1557 and stops, its last kernel call is again
 14 ticks for the whole window, so it is waiting, not spinning. `bluetoothd` is not reliably fixed
 either: one boot had zero aborts, the next had four across three instances.
 
-The next question is which port it is waiting on. The boot sample now prints the receive a process
-last asked for (port or set name and options), recorded when the call is made rather than when it
-blocks, because the parked process's own record of the receive was already cleared.
+The next question is which port it is waiting on. Its last receive was on port 0x3503 with options
+0x403100202, but that is not where it is stuck: the log shows that receive returning
+`MACH_RCV_TOO_LARGE` and being retried. A process's "last receive" belongs to whichever thread
+called most recently, so the boot sample now also keeps, per process, every thread blocked in a
+receive with the port or set each one waits on, and prints them for SpringBoard.
 
 If audio turns out not to be the gate, the SpringBoard-side work is, cheapest first:
 
