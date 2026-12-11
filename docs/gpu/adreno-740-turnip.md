@@ -59,8 +59,8 @@ on the GPU with the system's driver. Three runs on the test phone, each a new bo
 
 `TPL1_DBG_ECO_CNTL1.TP_UBWC_FLAG_HINT` has to be the same in every driver on the device, or what one
 writes compressed the other reads wrong (`freedreno_dev_info.h`). Mesa leaves it off for the A740,
-as the first system drivers had it; the system driver of recent firmware sets it (Samsung's One UI
-builds of Turnip turn it on for the same reason). Which one a firmware has cannot be read from the
+as the first system drivers had it; the system driver of recent firmware sets it (recent vendor
+Android builds of Turnip turn it on for the same reason). Which one a firmware has cannot be read from the
 app, so the app has Turnip leave its buffers uncompressed (`TU_DEBUG=noubwc`, run E2): no dots on
 any firmware, at some cost in bandwidth.
 

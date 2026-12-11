@@ -2,8 +2,12 @@
 
 An unofficial fork of [tiann/iDroid](https://github.com/tiann/iDroid) that runs **iOS 16.6.1**
 instead of iOS 27.2.1, on the same arm64 Android phones, with no root, no flashing and no CPU
-emulation. Built for one phone in particular: a **the target device** (MediaTek SoC,
-720x1600 panel, Linux 6.12, no pointer authentication).
+emulation. Built for one device in particular: an arm64 Android phone with a MediaTek SoC,
+a 720x1600 panel, Linux 6.12 and no pointer authentication.
+
+**Work in progress.** This is a fork of tiann/iDroid being ported from iOS 27 to iOS 16. It boots
+and it renders - the screen shows Apple's logo - but it does not reach the Home Screen yet.
+Expect breakage, and expect things to change without notice. Nothing here is ready to use.
 
 ---
 
@@ -22,7 +26,7 @@ emulation. Built for one phone in particular: a **the target device** (MediaTek 
 > firmware from Apple's servers on first run.
 >
 > **What this fork does:** the same thing, with **iOS 16.6.1 (build 20G81) for iPhone 14**. The
-> reason is the phone, not a preference. The the target device's MediaTek SoC has LSE atomics and a new enough
+> reason is the phone, not a preference. The target device's SoC has LSE atomics and a new enough
 > kernel, but no armv8.3 pointer authentication, no JSCVT and no RCpc, so the iOS 27 build is not
 > a candidate for it. Everything in iDroid that is tied to the firmware version has been reworked
 > for 16: the IPSW unpacker, the dyld shared cache reader, the code patches, the kernel's Mach and
@@ -47,7 +51,7 @@ Honest state as of the last boot test:
 | Home Screen | **Not reached.** SpringBoard takes messages, answers them, and then stops: its last exchanges are with `bluetoothd`, its receive count creeps a few and stops, and its CPU time is flat at 14 ticks across the whole window - so it is waiting, not spinning. It never posts `finishedstartup`. Which port it is waiting on is the open question. |
 | Audio | **Works as far as the boot needs.** `mediaserverd` used to abort on `FigPreloadShaders` -> `+[PTDisparityPostProcessing prewarmForMediaserverd]` -> `setComputeFunction:` -> a Metal assert, because there is no Metal device; a cache patch returns at once from the three `prewarmForMediaserverd` methods, and the next boot ran one `mediaserverd` for the whole window instead of six. |
 | Bluetooth | **Fixed.** `bluetoothd` used to abort four or five times a boot on libxpc's `Configuration error: failed to fetch our own audit token`, because `task_info`'s `TASK_AUDIT_TOKEN` failed for a task port the kernel no longer knew. It now answers for the calling process; the next boot ran one `bluetoothd` with zero aborts. |
-| Device boot on the the target device | **Never done.** No build of this fork has been run on the phone. |
+| Device boot on real hardware | **Never done.** No build of this fork has been run on the phone. |
 
 The boot test also reports a 1170x2532 display rather than the target device's 720x1600 panel, so the device
 description needs the real geometry before a device boot means anything.
@@ -114,7 +118,7 @@ The same shape as upstream, with the target phone in mind.
 | --- | --- |
 | Processor | arm64 with LSE atomics. No PAuth needed, which is the point of the port. |
 | Kernel | Linux 5.13 or later; 5.10 is enough on a processor without PAuth, which is the target device's case (Linux 6.12). |
-| Memory | Upstream asks for 8 GB. The the target device has about 5.6 GB plus swap, so memory is the next thing that may not fit. |
+| Memory | Upstream asks for 8 GB. The target device has about 5.6 GB plus swap, so memory is the next thing that may not fit. |
 | Free storage | 50 GB, less when using a local IPSW file. |
 | GPU | Optional. Upstream's notes say Mali and PowerVR are unsupported and iOS draws on the CPU there, which is what the target device's Mali will do. Expect slow. |
 | Firmware | iOS 16.6.1 (20G81) for iPhone 14, from Apple's servers. Apple's software under Apple's license; complying with that license is up to you. |

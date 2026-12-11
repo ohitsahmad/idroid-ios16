@@ -1,8 +1,8 @@
 # Porting iDroid to iOS 16 — working notes
 
 Unofficial fork of [tiann/iDroid](https://github.com/tiann/iDroid), which runs iOS 27.2.1
-(24B156, iPhone14,7). Goal: the same thing on iOS 16, for a the target device (MediaTek SoC: no PAuth,
-no JSCVT, LSE atomics present, Linux 6.12).
+(24B156, iPhone14,7). Goal: the same thing on iOS 16, for an arm64 Android phone with a
+MediaTek SoC (no PAuth, no JSCVT, LSE atomics present, Linux 6.12).
 
 Target firmware: **iOS 16.6.1, build 20G81, iPhone14,7** (the newest iOS 16 that exists for
 the iPhone 14). IPSW:
