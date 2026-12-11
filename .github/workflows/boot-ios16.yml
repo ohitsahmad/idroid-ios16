@@ -162,12 +162,22 @@ jobs:
             # parked in a wait and a host process that is already a zombie look the same from the
             # log alone, and the state column is what tells them apart.
             echo 'process table before the kill:'
-            ps -eo pid,ppid,stat,comm --sort=pid | grep -E 'ikernel|launchd|SpringBoard|bluetoothd|BlueTool|backboardd' || true
+            ps -eo pid,ppid,pgid,stat,comm --sort=pid | grep -E "^ *$pid |ikernel|launchd|SpringBoard|bluetoothd|BlueTool|backboardd" || true
             echo 'notify self-test (guest file):'
             cat "$root/private/var/idroid/notify-selftest" 2>/dev/null || true
-            kill -KILL -- "-$pid" 2>/dev/null || true
+            # Kill the group only when it is ikernel's own: when setsid did not give it a new one,
+            # "-$pid" is this shell's group, the shell dies with it, and the exit status below is
+            # never printed. That is why no run since this line was added has reported one.
+            group=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+            mine=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+            if [[ -n "$group" && "$group" != "$mine" ]]; then
+              kill -KILL -- "-$group" 2>/dev/null || true
+            fi
+            kill -KILL "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null
-            echo "ikernel exit status $?"
+            status=$?
+            echo "ikernel exit status $status (pgid $group, shell pgid $mine)"
+            echo "ikernel still alive after the kill: $(ps -o stat= -p "$pid" 2>/dev/null || echo no)"
             tail -160 "$log"
           }
           trap cleanup EXIT

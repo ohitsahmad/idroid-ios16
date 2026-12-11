@@ -770,25 +770,6 @@ void enqueue(uint32_t id, Msg* m) {
            stale ? " STALE-RECEIVER" : "", names);
     }
   }
-  {
-    // launchd's side of the conversation, always and not only under --log enter: every boot so
-    // far stops at the one message SpringBoard sends launchd, and --only SpringBoard hides the
-    // other end of it. Naming launchd in --only would change its environment, so the lines are
-    // unconditional instead; there are few of them.
-    int32_t lp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
-    char lcomm[20] = "?";
-    if (lp > 0) {
-      proc::Info ri;
-      if (proc::info_of_pid(lp, &ri)) snprintf(lcomm, sizeof lcomm, "%s", ri.comm);
-    }
-    proc::Info me;
-    const bool me_known = proc::info_of_pid(proc::self_pid(), &me);
-    const bool to_launchd = strcmp(lcomm, "launchd") == 0;
-    const bool from_launchd = me_known && strcmp(me.comm, "launchd") == 0;
-    if (to_launchd || from_launchd)
-      logf("ipc launchd: %s pid %d sends id %u to port %u, received by %s pid %d, queue %u",
-           me_known ? me.comm : "?", proc::self_pid(), m->id, id, lcomm, lp, p.count + 1);
-  }
   if (log_on(Log::kLoad)) {
     for (uint32_t i = 0; i < m->ndesc; ++i)
       if ((m->descs[i].type == 0 || m->descs[i].type == 4) && m->descs[i].right == R_RECEIVE)
@@ -800,10 +781,13 @@ void enqueue(uint32_t id, Msg* m) {
   else p.head = m;
   p.tail = m;
   ++p.count;
-  if ((p.count == 64 || p.count == 512) && log_on(Log::kMissing)) {
+  if ((p.count == 8 || p.count == 32 || p.count == 64 || p.count == 512) && log_on(Log::kMissing)) {
     int32_t rp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
-    logf("ikernel: port %u backlog %u (receiver pid %d task %d, hook task %d, in %u sets, last id %#x)", id, p.count, rp,
-         p.recv_task, p.hook_task, p.nsets, m->id);
+    char rcomm[20] = "?";
+    proc::Info ri;
+    if (rp > 0 && proc::info_of_pid(rp, &ri)) snprintf(rcomm, sizeof rcomm, "%s", ri.comm);
+    logf("ikernel: port %u backlog %u (receiver %s pid %d task %d, hook task %d, in %u sets, last id %#x)", id,
+         p.count, rcomm, rp, p.recv_task, p.hook_task, p.nsets, m->id);
   }
   wake(id);
   for (uint32_t i = 0; i < p.nsets; ++i) wake(p.sets[i]);
@@ -1398,25 +1382,28 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
     if (deadline.tv_nsec >= 1000000000) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000; }
   }
   {
-    // What launchd asks to receive on, and whether that name is a port set: its bootstrap port
-    // collects messages nobody takes (555 sent, none taken in one boot), so the next question is
-    // which name launchd waits on and what that name holds.
-    proc::Info who;
-    if (proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "launchd") == 0) {
-      static thread_local uint32_t seen = 0;
-      if (++seen <= 60 || seen % 500 == 0) {
-        Entry* e = entry(name);
-        logf("ipc launchd: launchd pid %d receive on name %#x: %s, %s, port %u queue %u (call %u)",
-             proc::self_pid(), name, !e ? "no such name" : (e->pset ? "a port set" : "a port"),
-             (options & 0x100) ? "with a timeout" : "no timeout", e ? e->port : 0,
-             (e && port_alive(e->port, e->port_gen)) ? g->ports[e->port].count : 0, seen);
-        if (e && e->pset) {
-          Port& s = g->ports[e->port];
-          uint32_t ready = 0;
-          for (uint32_t i = 0; i < s.nmembers; ++i)
-            if (g->ports[s.members[i]].head) ++ready;
-          logf("ipc launchd: set %#x has %u members, %u of them holding a message", name, s.nmembers, ready);
-        }
+    // What launchd asks to receive on, and which port that name resolves to right now: its
+    // bootstrap port collects messages nobody takes, so the question is whether the name still
+    // points at the port the senders fill. Inside the lock the receive path itself takes, and once
+    // per name per thread rather than per call, so it cannot race a sender or slow the loop.
+    static thread_local char me_comm[20];
+    static thread_local int32_t me_pid = -1;
+    if (me_pid != proc::self_pid()) {
+      me_pid = proc::self_pid();
+      proc::Info me;
+      snprintf(me_comm, sizeof me_comm, "%s", proc::info_of_pid(me_pid, &me) ? me.comm : "?");
+    }
+    if (strcmp(me_comm, "launchd") == 0) {
+      IpcHold h;
+      static thread_local uint32_t last_port = 0xffffffffu;
+      Entry* e = entry(name);
+      const uint32_t port = e ? e->port : 0;
+      if (port != last_port) {
+        last_port = port;
+        logf("ipc launchd: launchd pid %d receive on name %#x: %s, %s, port %u queue %u", proc::self_pid(), name,
+             !e ? "no such name" : (e->pset ? "a port set" : "a port"),
+             (options & 0x100) ? "with a timeout" : "no timeout", port,
+             (e && port_alive(port, e->port_gen)) ? g->ports[port].count : 0);
       }
     }
   }
@@ -1497,8 +1484,16 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
       {
         // The taking end of the launchd exchange: if this line never appears, launchd never took
         // the message off the port, which is a different fault from taking it and not answering.
-        proc::Info who;
-        if (proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "launchd") == 0)
+        // The comm is cached per process: a process-table lookup here takes the global lock inside
+        // the IPC lock, once per message, which is the cost the instrument must not add.
+        static thread_local char who_comm[20];
+        static thread_local int32_t who_pid = -1;
+        if (who_pid != proc::self_pid()) {
+          who_pid = proc::self_pid();
+          proc::Info who;
+          snprintf(who_comm, sizeof who_comm, "%s", proc::info_of_pid(who_pid, &who) ? who.comm : "?");
+        }
+        if (strcmp(who_comm, "launchd") == 0)
           logf("ipc launchd: launchd pid %d takes id %u on port %u from pid %d", proc::self_pid(), got->id,
                name, got->sender_pid);
       }
