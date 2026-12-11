@@ -160,23 +160,69 @@ the root user client's method 13 with a 24-byte struct out, then reads a `uint16
 the version at 0x22, so the check failed and the framework refused every create. Fixed: 24 bytes,
 version at 0x16.
 
+## The IOSurface descriptor: why the display stayed black (2026-12-11)
+
+With the version check fixed, surfaces were created and backboardd stopped crashing, but
+Core Animation still refused to draw:
+
+```
+[WindowServer] CoreAnimation: Software renderer! Simulating crash!
+[WindowServer] CoreAnimation: Failed to initialize Metal or OpenGLES contexts!
+[OGL] SW renderer invalid destination format
+```
+
+The software renderer is not the problem - it prints that line and survives, so no
+simulate-crash patch is needed or applied. The problem was the descriptor ikernel writes into
+the create/lookup reply. Two independent readings settled its layout:
+
+- libIOSurface's `__ioSurfaceClientCreateWithLockResult` (0x1a583ead4) reads the plane count at
+  **reply+0x38** and copies the first `0x68 + 0x80*planes` bytes to `client+0x68`, so the
+  descriptor's offsets are the reply's, and plane records start at **0x68**, not 0xBC.
+- A guest test (`tests/guest/iosurf.c`) makes a surface with distinctive values and asks the
+  framework's own getters what it has. With the iOS 27 offsets it read back: width 0x09224000
+  (our alloc size), height 0, bytesPerRow 0x1111 (our width), format 0x4480 (our 4384-byte
+  stride), id 1 - i.e. everything eight bytes out. With the offsets below it reads back
+  width 4369, height 8738, stride 17536, format 'BGRA', which is what it made.
+
+iOS 16's descriptor, as the reply must carry it:
+
+| Offset | Field |
+| --- | --- |
+| 0x18 | surface id (u32) |
+| 0x20 | width (u32) |
+| 0x24 | height (u32) |
+| 0x28 | bytes per row (u32) |
+| 0x2c | bytes per element (u32) |
+| 0x30 | pixel format (u32, e.g. 'BGRA') |
+| 0x38 | plane count (u32) |
+| 0x68 + 0x80*i | plane records |
+
+Core Animation had been reading the frame buffer's row stride as its pixel format, which no
+renderer accepts. With the descriptor at these offsets the boot draws Apple's logo on the
+panel.
+
 ## Where the boot stands, and the SpringBoard-side plan
 
-The guest system starts on CI: 48 processes, notify proven end to end, backboardd runs the
-render server and swaps the display six times, and SpringBoard registers with backboardd, takes
-RunningBoard assertions, answers other processes' display queries (1170x2532 at scale 3) and
-then goes idle in its own main queue. It never opens IOMobileFramebufferShim, never creates an
-IOSurface, and never posts `finishedstartup`, so the render server has nothing to composite.
+As of 2026-12-11 the guest system starts on CI with 48 processes, notify is proven end to end,
+and the display works: backboardd creates the frame buffer surface, Core Animation's software
+renderer draws into it, and the panel link captures Apple's logo, white on black, centred on
+1170x2532. SpringBoard never posts `finishedstartup`, so the Home Screen is still not reached.
 
 What it does *not* look like is a blocked call: it sends 1506 messages and receives 1499, every
 request it makes is answered, and a 25-minute window with almost no logging ends in the same
 state as a 5-minute one. So SpringBoard is waiting for an event, not for a reply.
 
-The one repeated failure in the boot is mediaserverd: it aborts every ~90 s on
-`BUG IN LIBDISPATCH: mach semaphore API failure` because about a thousand `semaphore_wait` calls
-per instance return `KERN_INVALID_NAME` from this kernel. That is a kernel bug (a semaphore must
-outlive its names while threads wait on it) and is worth fixing on its own; whether it is what
-holds SpringBoard is unproven.
+Where SpringBoard actually stops, as the boot log shows it: its last received message comes
+from mediaserverd (pid 44), it answers it, and then it sits in `mach_msg2_trap` with its receive
+count frozen at 1462 and its last eight kernel calls all the same MIG routine
+(`mach_port_is_connection_for_service`). So it is waiting for a message that never comes, and
+the process it was last talking to is the one that keeps dying.
+
+mediaserverd's crash is now named exactly, from the frame chain at the `brk`: `FigPreloadShaders`
+-> `+[PTDisparityPostProcessing prewarmForMediaserverd]` -> `LKTFlowGPU _setupPipelines` ->
+`-[MTLComputePipelineDescriptorInternal setComputeFunction:]` -> Metal assert -> abort, because
+there is no Metal device and the pipeline's function is nil. A cache patch returns at once from
+the three `prewarmForMediaserverd` methods; nothing on this device has a camera.
 
 If audio turns out not to be the gate, the SpringBoard-side work is, cheapest first:
 

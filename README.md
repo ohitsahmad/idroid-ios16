@@ -28,9 +28,9 @@ emulation. Built for one phone in particular: a **the target device** (MediaTek 
 > for 16: the IPSW unpacker, the dyld shared cache reader, the code patches, the kernel's Mach and
 > BSD dispatch tables, the firmware table and the guest binaries.
 >
-> **It does not reach the Home Screen yet.** The guest system starts, SpringBoard runs and talks to
-> backboardd, and then nothing is drawn. See [Status](#status). Treat this as a research port in
-> progress, not a usable app.
+> **It does not reach the Home Screen yet.** The guest system starts, the display comes up and
+> iOS draws on it - the boot shows Apple's logo - but SpringBoard never finishes starting. See
+> [Status](#status). Treat this as a research port in progress, not a usable app.
 
 ---
 
@@ -43,9 +43,9 @@ Honest state as of the last boot test:
 | Firmware prepared for iOS 16.6.1 | Works. The 6.8 GB IPSW is read by HTTP range, the UDIF system image and the raw APFS cryptex unpack, and the whole split dyld shared cache is rebased in about four seconds. |
 | `ikernel` builds and starts the guest | Works on CI (arm64 Linux runner). |
 | Guest user space | Works. 48 processes: launchd, SpringBoard, backboardd, runningboardd, usermanagerd, notifyd, lsd and the rest. Notify is proven end to end. |
-| Display | Partly. backboardd opens the framebuffer and completes six swaps, each reporting that it has no layer surface to show. |
-| Home Screen | **Not reached.** SpringBoard registers with backboardd, takes RunningBoard assertions, answers other processes' display queries with 1170x2532 at scale 3, then goes idle in its own main queue. It never opens `IOMobileFramebufferShim`, never creates an IOSurface, never posts `finishedstartup`, so the render server has nothing to composite. It is waiting for an event, not for a reply: a 25 minute run ends in the same state as a 5 minute one. |
-| Audio | Broken. `mediaserverd` aborts every ~90 seconds on `BUG IN LIBDISPATCH: mach semaphore API failure`, because `semaphore_wait` calls reach a kernel bug. The fix is pushed and not yet confirmed by a boot. |
+| Display | **Works.** Core Animation falls back to its software renderer and draws into the frame buffer surface backboardd makes for it, and the panel link captures it: the boot shows Apple's logo, white on black, centred on 1170x2532. No simulate-crash patch was needed - Core Animation prints `Software renderer! Simulating crash!` and carries on. |
+| Home Screen | **Not reached.** SpringBoard receives its last message from `mediaserverd`, answers it, and then sits in `mach_msg2_trap` with its receive count frozen. It never posts `finishedstartup`. |
+| Audio | Broken. `mediaserverd` aborts on `FigPreloadShaders` -> `+[PTDisparityPostProcessing prewarmForMediaserverd]` -> `setComputeFunction:` -> a Metal assert, because there is no Metal device. It restarts every ~90 seconds, and SpringBoard is left waiting on it. A cache patch now returns at once from the three `prewarmForMediaserverd` methods; it is pushed and not yet confirmed by a boot. |
 | Device boot on the the target device | **Never done.** No build of this fork has been run on the phone. |
 
 The boot test also reports a 1170x2532 display rather than the target device's 720x1600 panel, so the device
