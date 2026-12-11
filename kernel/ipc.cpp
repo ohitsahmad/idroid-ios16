@@ -756,6 +756,11 @@ void enqueue(uint32_t id, Msg* m) {
 void kill_port(uint32_t id, bool wake_self) {
   Port& p = g->ports[id];
   if (!p.used || !p.alive) return;
+  // A semaphore object outlives every name it was handed out under, exactly as in Mach:
+  // threads in this task and in tasks it passed the right to keep waiting on it, and a
+  // waiter that gets an error instead makes libdispatch abort the process (mediaserverd).
+  // The few hundred ports a boot creates are not worth a use-after-free here.
+  if (p.kind == Kind::kKobj && p.kobj == mig::Kobj::kSemaphore) return;
   if (p.owner_task >= 0) owner_unlink(id);
   if (log_on(Log::kMissing) && p.srights > 1 && !p.pd_notify && p.recv_task >= 0) {
     logf("ikernel: port %u dies with %d send rights (receiver pid %d)", id, p.srights,
@@ -1977,7 +1982,7 @@ int port_destruct(uint32_t name, int32_t srdelta, uint64_t) {
   }
   uint32_t id = e->port;
   e->recv = false;
-  kill_port(id);
+  if (!(g->ports[id].kind == Kind::kKobj && g->ports[id].kobj == mig::Kobj::kSemaphore)) kill_port(id);
   if (!e->send_urefs && !e->sonce && !e->dead_urefs) free_name(name);
   return 0;
 }
@@ -2074,7 +2079,8 @@ int port_mod_refs(uint32_t name, uint32_t right, int32_t delta) {
       if (delta < 0) {
         if (!e->recv) return 17;
         e->recv = false;
-        kill_port(e->port);
+        if (!(g->ports[e->port].kind == Kind::kKobj && g->ports[e->port].kobj == mig::Kobj::kSemaphore))
+          kill_port(e->port);
         if (!e->send_urefs && !e->sonce && !e->dead_urefs) free_name(name);
       }
       return 0;

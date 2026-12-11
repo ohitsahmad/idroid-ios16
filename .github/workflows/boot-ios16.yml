@@ -129,7 +129,7 @@ jobs:
             tail -160 "$log"
           }
           trap cleanup EXIT
-          for ((i=0; i<300; i++)); do
+          for ((i=0; i<120; i++)); do
             if [[ -s "$ready" ]]; then
               echo 'SpringBoard finished startup (guest home-ready marker)'
               exit 0
