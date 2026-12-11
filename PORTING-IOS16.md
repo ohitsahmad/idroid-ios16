@@ -115,7 +115,8 @@ block table says those sectors belong to a stored run, not an empty one.
   `task` ids and 14 of 28 `mach_vm` ids moved; that came from diffing the .defs text, not the
   ids, and is wrong.)
 - **Guest binaries** (`guest/audio`, `guest/dns`, `guest/installer`, `tests/guest`) build
-  on `macos-15` using the runner's iOS SDK and a 16.0 deployment target. The guest workflow
+  on `macos-15-intel` using the runner's iOS SDK and a 16.0 deployment target (arm64 macOS was
+  asked for first and never handed out a machine, so nothing here depends on it). The guest workflow
   verifies minos 16.0 in each Mach-O. Runtime compatibility still needs the boot tests. The two
   the boot needs (`hello`, `iosurf`) are cached in `boot-ios16.yml` under a key hashed from their
   sources, `scripts/build-guest.sh` and the workflow itself, so an unchanged guest costs no macOS
