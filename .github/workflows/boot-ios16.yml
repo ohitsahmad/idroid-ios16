@@ -112,7 +112,8 @@ jobs:
       - name: Read an IOSurface back through the framework
         run: |
           ulimit -c 0
-          timeout 90s scripts/run.sh --log load,missing /usr/local/bin/iosurf 2>&1 | tee /tmp/ios16-iosurf.log || true
+          IDROID_SURFACE_PATTERN=1 timeout 90s scripts/run.sh --log load,missing /usr/local/bin/iosurf 2>&1 | tee "$RUNNER_TEMP/ios16-iosurf.log" || true
+          grep -F 'iosurf: ' "$RUNNER_TEMP/ios16-iosurf.log" || true
       - name: Boot launchd and wait for SpringBoard startup
         run: |
           ulimit -c 0
@@ -177,4 +178,5 @@ jobs:
           path: |
             ${{ runner.temp }}/ios16-launchd.log
             ${{ runner.temp }}/ios16-screen.png
+            ${{ runner.temp }}/ios16-iosurf.log
           if-no-files-found: ignore

@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -282,6 +283,17 @@ void reply(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& ou
   auto u64 = [&](size_t off, uint64_t v) { memcpy(b + off, &v, 8); };
   auto u32 = [&](size_t off, uint32_t v) { memcpy(b + off, &v, 4); };
   auto u16 = [&](size_t off, uint16_t v) { memcpy(b + off, &v, 2); };
+  // With IDROID_SURFACE_PATTERN set, every 32-bit word of the reply holds its own offset,
+  // except the id, which has to be the surface's. A getter in the framework then returns the
+  // offset it reads, which says where iOS 16 expects each field instead of guessing at it.
+  if (getenv("IDROID_SURFACE_PATTERN")) {
+    for (size_t o = 0; o + 4 <= out.size(); o += 4) {
+      uint32_t v = static_cast<uint32_t>(o);
+      memcpy(b + o, &v, 4);
+    }
+    u32(0x18, id);
+    return;
+  }
   u64(0x00, l.addr + kStatePage);  // the pixels, which is what a client maps
   u64(0x08, l.addr);
   u64(0x10, l.addr + kState2);

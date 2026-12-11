@@ -16,6 +16,9 @@ extern size_t IOSurfaceGetBytesPerRow(IOSurfaceRef);
 extern size_t IOSurfaceGetAllocSize(IOSurfaceRef);
 extern uint32_t IOSurfaceGetPixelFormat(IOSurfaceRef);
 extern uint32_t IOSurfaceGetID(IOSurfaceRef);
+extern size_t IOSurfaceGetBytesPerElement(IOSurfaceRef);
+extern size_t IOSurfaceGetPlaneCount(IOSurfaceRef);
+extern void* IOSurfaceGetBaseAddress(IOSurfaceRef);
 
 static CFStringRef S(const char* s) {
   return CFStringCreateWithCString(kCFAllocatorDefault, s, kCFStringEncodingUTF8);
@@ -43,6 +46,8 @@ int main(void) {
   printf("iosurf: width %zu height %zu bpr %zu alloc %zu fmt 0x%08x id %u\n",
          IOSurfaceGetWidth(s), IOSurfaceGetHeight(s), IOSurfaceGetBytesPerRow(s),
          IOSurfaceGetAllocSize(s), IOSurfaceGetPixelFormat(s), IOSurfaceGetID(s));
+  printf("iosurf: bpe %zu planes %zu base %p\n", IOSurfaceGetBytesPerElement(s),
+         IOSurfaceGetPlaneCount(s), IOSurfaceGetBaseAddress(s));
   const unsigned char* p = (const unsigned char*)s;
   for (int row = 0; row < 16; ++row) {
     printf("iosurf: %04x", row * 16);
