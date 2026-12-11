@@ -80,6 +80,10 @@ void note_trap(uint32_t nr);
 // The receive a process last asked for (name and options), recorded at entry: a process
 // parked in mach_msg keeps its last request even after the call returns.
 void note_recv_request(uint32_t name, uint64_t options);
+// Any other kernel wait a thread parks in (a semaphore, for instance): same table as a
+// receive, tagged so the sample can tell them apart.
+void note_blocked(uint32_t tag);
+void note_unblocked();
 bool activity_of_pid(int32_t pid, Activity* out);
 // The host pids of the guest processes that run (up to cap). Returns how many.
 int host_pids(int32_t* out, int cap);

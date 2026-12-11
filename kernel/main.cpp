@@ -94,9 +94,14 @@ void* boot_status(void*) {
                         trap::mach_name(static_cast<int>(act.last_trap)), act.rcv_name,
                         (unsigned long long)act.rcv_options);
         at2 += snprintf(waits + at2, sizeof waits - at2, " blk %d", act.blocked);
-        for (int j = 0; j < act.blocked && j < 8; ++j)
-          at2 += snprintf(waits + at2, sizeof waits - at2, " %u@%#x", act.blocked_tid[j],
-                          act.blocked_port[j]);
+        for (int j = 0; j < act.blocked && j < 8; ++j) {
+          const uint32_t port = act.blocked_port[j];
+          if (port & 0x80000000u)  // a semaphore wait, tagged where it blocks
+            at2 += snprintf(waits + at2, sizeof waits - at2, " %u@sem%#x", act.blocked_tid[j],
+                            port & 0x7fffffffu);
+          else
+            at2 += snprintf(waits + at2, sizeof waits - at2, " %u@%#x", act.blocked_tid[j], port);
+        }
         at2 += snprintf(waits + at2, sizeof waits - at2, " h");
         for (int j = 0; j < 8; ++j)
           at2 += snprintf(waits + at2, sizeof waits - at2, " %u(%s)", act.mig_hist[j],

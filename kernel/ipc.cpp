@@ -534,6 +534,13 @@ void leave_sets(uint32_t id) {
   for (uint32_t i = 0; i < p.nsets; ++i) {
     Port& s = g->ports[p.sets[i]];
     list_remove(s.members, s.nmembers, id);
+    // A thread waiting on the set has to look again: a member leaving can be the difference
+    // between nothing to receive and a dead port. enqueue wakes the sets for the same reason.
+    s.seq.fetch_add(1, std::memory_order_release);
+    if (s.waiters.load(std::memory_order_relaxed) > 0) {
+      if (g_wakes) g_wakes->push(&s.seq, true);
+      else shm::futex_wake_all(&s.seq);
+    }
   }
   list_free(p.sets, p.nsets, p.cap_sets);
 }
@@ -1922,9 +1929,11 @@ uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns) {
       }
       seq = p->seq.load(std::memory_order_relaxed);
       p->waiters.fetch_add(1, std::memory_order_relaxed);
+      proc::note_blocked(0x80000000u | name);  // a semaphore wait, tagged
     }
     shm::wait(&p->seq, seq, left);
     p->waiters.fetch_sub(1, std::memory_order_relaxed);
+    proc::note_unblocked();
   }
 }
 

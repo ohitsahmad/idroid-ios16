@@ -883,6 +883,19 @@ void note_syscall(uint32_t nr) { self().last_sys.store(nr, std::memory_order_rel
 
 void note_trap(uint32_t nr) { self().last_trap.store(nr, std::memory_order_relaxed); }
 
+void note_blocked(uint32_t tag) {
+  Proc& p = self();
+  static thread_local uint32_t next_slot = 0;
+  if (t_blocked_slot < 0) t_blocked_slot = static_cast<int>(next_slot++ % 16);
+  p.blocked_tid[t_blocked_slot].store(static_cast<uint32_t>(gettid()), std::memory_order_relaxed);
+  p.blocked_port[t_blocked_slot].store(tag, std::memory_order_relaxed);
+}
+
+void note_unblocked() {
+  Proc& p = self();
+  if (t_blocked_slot >= 0) p.blocked_port[t_blocked_slot].store(0, std::memory_order_relaxed);
+}
+
 void note_recv_request(uint32_t name, uint64_t options) {
   Proc& p = self();
   p.rcv_name.store(name, std::memory_order_relaxed);
