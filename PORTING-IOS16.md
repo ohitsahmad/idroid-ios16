@@ -142,6 +142,24 @@ block table says those sectors belong to a stored run, not an empty one.
 Private repo, free CI where it works (paid minutes approved for macOS if needed). Upstream's
 license and DCO sign-off apply; new files carry `SPDX-License-Identifier: GPL-3.0-or-later`.
 
+## The display's first real failure: the IOSurface version
+
+backboardd's own log (routed to the boot log with `IDROID_GUEST_STDERR`) says, right after it
+opens IOSurfaceRoot:
+
+```
+IOSurface.framework versus IOSurface.kext version mismatch
+IOSurface creation failed. IOSurface open failed: 00000000
+CAIOSurfaceCreate: failed to allocate IOSurface (size: 1170 x 2532, format: BGRA)
+```
+
+So the render server never gets a surface, which is why every swap reports no layer surface.
+The check is in libIOSurface's `__iosConnectInitalize` (0x1a58417f0 in the 16.6.1 cache): it calls
+the root user client's method 13 with a 24-byte struct out, then reads a `uint16` at **offset
+0x16** and requires it to be 1. `kernel/iosurface.cpp` answered method 13 with 40 bytes and put
+the version at 0x22, so the check failed and the framework refused every create. Fixed: 24 bytes,
+version at 0x16.
+
 ## Where the boot stands, and the SpringBoard-side plan
 
 The guest system starts on CI: 48 processes, notify proven end to end, backboardd runs the

@@ -394,14 +394,16 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
     case 4:  // lookup(id) -> lock result
       if (in.empty()) return kIOReturnBadArgument;
       return lookup(static_cast<uint32_t>(in[0]), struct_out);
-    case 13: {  // limits: offset/row alignment masks, max bytes per row, width, height; version 1 at 0x22
-      struct_out.assign(40, 0);
-      uint32_t align_masks[2] = {63, 63};  // 64-byte alignment for plane offsets and row strides (matches layout())
-      memcpy(struct_out.data(), align_masks, sizeof align_masks);
-      uint64_t v[3] = {16384ull * 16, 16384, 16384};
-      memcpy(struct_out.data() + 8, v, sizeof v);
+    case 13: {  // limits: five uint32, then the kernel version as a uint16 at 0x16
+      // libIOSurface's connect asks for 24 bytes, reads the version at 0x16 and refuses to
+      // create any surface unless it is 1 ("IOSurface.framework versus IOSurface.kext version
+      // mismatch"). The version used to sit at 0x22 in a 40-byte reply, so backboardd could
+      // never allocate the display's surface.
+      struct_out.assign(24, 0);
+      uint32_t v[5] = {63, 63, 16384u * 16, 16384, 16384};  // offset/row alignment masks, max row, width, height
+      memcpy(struct_out.data(), v, sizeof v);
       uint16_t one = 1;
-      memcpy(struct_out.data() + 0x22, &one, 2);
+      memcpy(struct_out.data() + 0x16, &one, 2);
       return 0;
     }
     case 34: {  // lookup from a mach port(name) -> lock result
