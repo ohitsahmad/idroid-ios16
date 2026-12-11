@@ -508,14 +508,20 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       // This is the last thing SpringBoard does before it parks in a receive, and the answer it
       // gets is a constant, so the log has to say which two ports it asked about and who holds
       // them: a service whose port is dead or unowned is the fault the constant would hide.
-      for (uint32_t i = 0; i < rq.nports && i < 2; ++i) {
+      // The two ports arrive as port descriptors when they are moved and as plain names in the
+      // body when they are not, and the first boot with this logging had them in the body: it
+      // printed nothing at all. Both are read, and the count of descriptors is in the line so a
+      // silent run can be told from a run with no ports.
+      logf("ikernel: is_connection_for_service pid %d asks about %u descriptor ports", proc::self_pid(), rq.nports);
+      for (uint32_t i = 0; i < 2; ++i) {
+        const uint32_t name = i < rq.nports ? rq.ports[i] : arg<uint32_t>(rq, i * 4);
         int32_t owner = -1;
         bool is_set = false;
         uint32_t queued = 0;
-        const bool known = ipc::describe_name(rq.ports[i], &owner, &is_set, &queued);
+        const bool known = ipc::describe_name(name, &owner, &is_set, &queued);
         logf("ikernel: is_connection_for_service pid %d port[%u] name %#x: %s, %s, owner pid %d, queued %u",
-             proc::self_pid(), i, rq.ports[i], known ? "known" : "no such name", is_set ? "a port set" : "a port",
-             owner, queued);
+             proc::self_pid(), i, name, known ? "known" : "no such name", is_set ? "a port set" : "a port", owner,
+             queued);
       }
       n = r.simple(KERN_SUCCESS, &policy, 8);
       return 0;
