@@ -1,169 +1,168 @@
-<p align="center">
-  <img src="assets/idroid-logo.svg" alt="iDroid" width="96" height="96">
-</p>
+# iDroid iOS 16 port
 
-<h1 align="center">iDroid</h1>
-
-<p align="center">
-  Run unmodified iOS natively on Android, inside an ordinary app.<br>
-  No flashing. No root. No CPU emulation.
-</p>
-
-<p align="center">
-  <a href="https://idroid.run/">Website</a> ·
-  <a href="https://github.com/tiann/iDroid/releases/latest">Download APK</a> ·
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">Demo Video</a> ·
-  <a href="KNOWN-ISSUES.md">Known Issues</a> ·
-  <a href="https://github.com/tiann/iDroid/discussions">Discussions</a>
-</p>
+An unofficial fork of [tiann/iDroid](https://github.com/tiann/iDroid) that runs **iOS 16.6.1**
+instead of iOS 27.2.1, on the same arm64 Android phones, with no root, no flashing and no CPU
+emulation. Built for one phone in particular: a **the target device** (MediaTek SoC,
+720x1600 panel, Linux 6.12, no pointer authentication).
 
 ---
 
-iDroid runs an unmodified iOS system on Android — up to the Home Screen and apps — natively
-on your phone's arm64 CPU, inside an ordinary app, without root or flashing. There is no CPU
-emulation and no hypervisor: a small program, `ikernel`, stands in for Apple's XNU kernel.
+> # This is a fork. Read this first.
+>
+> **This repository is a fork of [tiann/iDroid](https://github.com/tiann/iDroid).** It is not the
+> upstream project. It is not made by, endorsed by, or affiliated with the upstream authors, and
+> nothing here is supported by them. Do not report bugs in this fork to upstream.
+>
+> **What upstream iDroid does:** it runs an unmodified iOS system natively on an Android phone,
+> inside an ordinary app. Upstream targets iOS 27.2.1 for iPhone 14 and boots it to the Home
+> Screen with apps, at native speed, on the phone's own arm64 CPU. A small program called
+> `ikernel` stands in for Apple's XNU kernel and answers every system call iOS makes; each iOS
+> process is a real Linux process inside the app's sandbox. There is no CPU emulation, no
+> hypervisor, no root and no flashing, and no Apple software is bundled: the app downloads the
+> firmware from Apple's servers on first run.
+>
+> **What this fork does:** the same thing, with **iOS 16.6.1 (build 20G81) for iPhone 14**. The
+> reason is the phone, not a preference. The the target device's MediaTek SoC has LSE atomics and a new enough
+> kernel, but no armv8.3 pointer authentication, no JSCVT and no RCpc, so the iOS 27 build is not
+> a candidate for it. Everything in iDroid that is tied to the firmware version has been reworked
+> for 16: the IPSW unpacker, the dyld shared cache reader, the code patches, the kernel's Mach and
+> BSD dispatch tables, the firmware table and the guest binaries.
+>
+> **It does not reach the Home Screen yet.** The guest system starts, SpringBoard runs and talks to
+> backboardd, and then nothing is drawn. See [Status](#status). Treat this as a research port in
+> progress, not a usable app.
 
-> **Work in progress.** Expect rough edges and missing features. iDroid contains no Apple
-> software: the app downloads the firmware directly from Apple's servers onto your device.
+---
 
-## Demo
+## Status
 
-<p align="center">
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">
-    <img src="https://img.youtube.com/vi/Af5EwiU-crM/maxresdefault.jpg" alt="iOS 27.2 running on Android in an ordinary app" width="600">
-  </a>
-</p>
+Honest state as of the last boot test:
 
-<p align="center">
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">Watch on YouTube Shorts: iOS 27.2 running on Android in an ordinary app</a>
-  · Interactive preview at <a href="https://idroid.run/">idroid.run</a>
-</p>
+| Level | State |
+| --- | --- |
+| Firmware prepared for iOS 16.6.1 | Works. The 6.8 GB IPSW is read by HTTP range, the UDIF system image and the raw APFS cryptex unpack, and the whole split dyld shared cache is rebased in about four seconds. |
+| `ikernel` builds and starts the guest | Works on CI (arm64 Linux runner). |
+| Guest user space | Works. 48 processes: launchd, SpringBoard, backboardd, runningboardd, usermanagerd, notifyd, lsd and the rest. Notify is proven end to end. |
+| Display | Partly. backboardd opens the framebuffer and completes six swaps, each reporting that it has no layer surface to show. |
+| Home Screen | **Not reached.** SpringBoard registers with backboardd, takes RunningBoard assertions, answers other processes' display queries with 1170x2532 at scale 3, then goes idle in its own main queue. It never opens `IOMobileFramebufferShim`, never creates an IOSurface, never posts `finishedstartup`, so the render server has nothing to composite. It is waiting for an event, not for a reply: a 25 minute run ends in the same state as a 5 minute one. |
+| Audio | Broken. `mediaserverd` aborts every ~90 seconds on `BUG IN LIBDISPATCH: mach semaphore API failure`, because `semaphore_wait` calls reach a kernel bug. The fix is pushed and not yet confirmed by a boot. |
+| Device boot on the the target device | **Never done.** No build of this fork has been run on the phone. |
 
-## What it can do
+The boot test also reports a 1170x2532 display rather than the target device's 720x1600 panel, so the device
+description needs the real geometry before a device boot means anything.
 
-- **Ordinary app, no flashing or root.** Your Android system and data stay untouched.
-  Switching away keeps iOS running in the background; force-stopping or uninstalling the app
-  shuts it down cleanly.
-- **Native speed.** iOS code runs directly on your phone's CPU with no instruction
-  translation. After initial setup, iOS boots to the Home Screen in under a minute.
-- **Hardware-accelerated graphics (up to 120 FPS).** On supported GPUs, Metal runs on your
-  phone's GPU via Vulkan at up to your screen's refresh rate; otherwise iOS falls back to
-  CPU rendering.
-- **Full-screen touch, gestures, keys, and sound.** Displays edge-to-edge around camera
-  cutouts, supports iOS edge swipes (Home, Control Center) and Android volume keys, and
-  plays iOS audio through your speaker.
-- **Internet access.** iOS apps share your Android device's outbound network connection,
-  while internal listening services stay confined to loopback.
-- **Install `.ipa` apps.** Share an `.ipa` file to iDroid or open it with *"Install in
-  iOS"* to install unencrypted builds onto the Home Screen. (App Store downloads are
-  encrypted and will not run.)
+Working notes, including the exact firmware members, cache offsets and the ordered plan for the
+SpringBoard-side work, are in [PORTING-IOS16.md](PORTING-IOS16.md).
 
-## How it works
+## What this fork changes from upstream
 
-Android phones and iPhones share the arm64 architecture, so iDroid replaces only the kernel:
+**Firmware and unpacking**
 
-- **`ikernel` plays XNU.** Every system call iOS makes is intercepted via `seccomp` and
-  answered by `ikernel` (BSD calls, Mach IPC, IOKit, and more).
-- **Real processes.** Each iOS process runs as a Linux process inside the app's sandbox,
-  sharing kernel state through shared memory.
-- **Metal on your GPU.** On supported GPUs, Metal is translated to Vulkan through
-  [reims-vgpu](https://github.com/steelbrain/reims-vgpu) and `metal2vulkan`, with CPU
-  rendering as fallback.
-- **Hardware described, not emulated.** The display, touch, volume keys, and speaker are
-  exposed directly to iOS as its own devices.
+- iOS 16's OS member is a **UDIF disk image**, where iOS 27's is an **AEA archive**. `tools/fwprep/dmg.go`
+  is new: it reads a UDIF image as the disk image it stands for (koly trailer, blkx tables,
+  LZFSE/LZVN/zlib/bzip2/raw blocks) and finds the APFS partition by its NXSB superblock, so
+  everything above it sees an APFS container as it did with AEA.
+- The cryptex and device tree are **deflated inside the IPSW's zip** on 16, where 27's are stored.
+  The local-IPSW path and the app's downloader now inflate a member in a stream instead of holding
+  it in memory, which the 2.9 GB cryptex needs.
+- `install.go` and `FirmwareDownload.java` carry a firmware table with both versions, chosen by
+  `-version` or by which system image the directory holds, and the free-space check counts the
+  unpacked size.
 
-For technical details, see [docs/architecture.md](docs/architecture.md) and
-[gpu/README.md](gpu/README.md).
+**The dyld shared cache**
+
+- iOS 16's cache is **split**: a 393 KB main file plus 44 numbered subcaches, three named ones and
+  a `.symbols`, 3.3 GB together, each with its mapping table at file offset 0x200.
+- Its rebases are **slide info v3**, all of them in `.27.dylddata`, applied at slide 0. On the whole
+  mapping that is 12,677,032 rewritten slots, every one a cache address afterwards. iOS 27 uses
+  version 5, so the pass now takes whichever version a mapping carries.
+- **Code patches are per firmware version**, chosen from the main file's `osVersion` at 0x16c.
+  `CAMetalContextCreate` on 16.6.1 is found by symbol in `.symbols` and patched to return NULL, and
+  a full cache prepares with it. **Still open:** the redirect from QuartzCore's hardware renderer to
+  the software renderer has no known site on 16 yet, because iOS 16 has no `AccelServer` symbol and
+  the obvious function is already a stub. `kernel/loader.cpp` keeps 27's addresses and leaves the CPU
+  path alone when they do not match.
+
+**The kernel**
+
+- `kernel/gen/mig_names.inc` and `kernel/gen/trap_names.inc` are regenerated from **xnu-8792.61.2**
+  (iOS 16) instead of xnu-12377.1.9 (iOS 27). All 351 Mach routines both versions share keep their
+  exact message ids, and every BSD syscall number is unchanged; only which routines exist differs.
+- `kernel/loader.cpp` emits dyld-1042's v0 dynamic-region header for the 16 cache, keeping v3 for
+  the newer one.
+- `kernel/bsd_sysctl.cpp` reports 16.6.1 / 20G81.
+- Booting 16 turned up kernel bugs that the 27 boots did not reach, mainly around Mach semaphore
+  lifetime: a semaphore name arriving in a message from another process was being destroyed under
+  the process waiting on it, which is what kills `mediaserverd`. `kill_port` now leaves semaphore
+  ports alone, as Mach does.
+
+**Guest binaries**
+
+- `guest/audio`, `guest/dns`, `guest/installer` and `tests/guest` build against the iOS SDK on a
+  macOS runner with a **16.0 deployment target**, and the guest workflow checks `minos 16.0` in each
+  Mach-O.
+
+**Not changed:** `ikernel`'s design, the app, the IOKit registry generator, the HID and audio paths,
+and the CPU rendering fallback. The port is a firmware and kernel-table change, not a rewrite.
 
 ## Requirements
 
-The in-app setup guide checks your device automatically. See
-[KNOWN-ISSUES.md](KNOWN-ISSUES.md) for current device and GPU compatibility.
+The same shape as upstream, with the target phone in mind.
 
 | Requirement | Details |
 | --- | --- |
-| **Processor** | arm64 with LSE atomics |
-| **Kernel** | Linux 5.13 or later (5.10 on some devices) |
-| **Memory** | 8 GB RAM |
-| **Free storage** | 50 GB free (less when using a local IPSW file) |
-| **GPU** | Optional — Vulkan hardware rendering on supported GPUs (Qualcomm Adreno); falls back to CPU rendering otherwise |
-| **Firmware** | iOS 27.2.1 for iPhone 14, downloaded from Apple's servers during setup (Apple's software, under Apple's license; complying with that license is up to you) |
+| Processor | arm64 with LSE atomics. No PAuth needed, which is the point of the port. |
+| Kernel | Linux 5.13 or later; 5.10 is enough on a processor without PAuth, which is the target device's case (Linux 6.12). |
+| Memory | Upstream asks for 8 GB. The the target device has about 5.6 GB plus swap, so memory is the next thing that may not fit. |
+| Free storage | 50 GB, less when using a local IPSW file. |
+| GPU | Optional. Upstream's notes say Mali and PowerVR are unsupported and iOS draws on the CPU there, which is what the target device's Mali will do. Expect slow. |
+| Firmware | iOS 16.6.1 (20G81) for iPhone 14, from Apple's servers. Apple's software under Apple's license; complying with that license is up to you. |
 
-## Getting started
+## Building and testing
 
-1. Download the latest `iDroid-*.apk` from
-   [Releases](https://github.com/tiann/iDroid/releases/latest), install it, and open it.
-2. Follow the first-run setup guide:
-   - **Check device:** checks processor, kernel, memory, storage, and GPU.
-   - **Allow processes:** lifts Android's child-process ("phantom process") limit
-     (Developer options on Android 13+, ADB on Android 12) and allows background running.
-   - **Get firmware:** downloads the required firmware (~11 GB, resumable) from Apple's
-     servers, or lets you pick a local IPSW file already on your phone.
-   - **Prepare:** unpacks and prepares the firmware on the phone (about two minutes).
-3. **Boot iOS.** The first boot takes a few minutes at the Apple logo, like setting up a
-   newly restored iPhone. Later boots take under a minute and go straight to the Home Screen
-   (there is no lock screen, and the side button does not lock).
-
-### Troubleshooting & bug reports
-
-Read [KNOWN-ISSUES.md](KNOWN-ISSUES.md) before opening an issue. To share logs for a bug
-report, long-press iDroid's icon → **Settings** → **Share logs** right after the problem
-(before reopening the app, as each boot overwrites the log) and attach the ZIP to a
-[bug report](https://github.com/tiann/iDroid/issues/new/choose).
+- **Kernel and guest on CI:** `.github/workflows/boot-ios16.yml` builds `ikernel` for arm64 Linux,
+  downloads the iOS 16.6.1 IPSW product on an arm64 runner, and boots the guest for a fixed window,
+  uploading the boot log as an artifact. This is the loop the port is developed on. It proves the
+  guest system starts; it does not prove a SpringBoard or a device boot.
+- **Guest binaries on macOS:** the guest workflow builds them against the iOS SDK and verifies the
+  deployment target.
+- **APK:** the Android app builds as upstream does. See [docs/building.md](docs/building.md) and
+  [docs/development.md](docs/development.md), which are upstream's and still apply.
 
 ## Documentation
 
-Want to build iDroid from source, inspect how it works, or contribute?
-
 | Document | Contents |
 | --- | --- |
-| [docs/building.md](docs/building.md) | Building from source, deploying from a computer, and host-side firmware setup |
-| [docs/development.md](docs/development.md) | Running tests, `ikernel` options, remote panel/audio tools, and debugging |
-| [docs/architecture.md](docs/architecture.md) | System internals, Android app details, host links, and repository layout |
-| [gpu/README.md](gpu/README.md) | Hardware rendering, GPU build, tests, and frame-rate benchmarks |
-| [docs/gpu/README.md](docs/gpu/README.md) | GPU engineering notes and driver workarounds |
-| [KNOWN-ISSUES.md](KNOWN-ISSUES.md) | Known issues, device requirements, and GPU support status |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Licensing rules, DCO sign-off, and clean-room policy |
+| [PORTING-IOS16.md](PORTING-IOS16.md) | Working notes for this port: firmware members, cache layout, what is done, what is open, and the ordered SpringBoard-side plan. |
+| [docs/architecture.md](docs/architecture.md) | Upstream's system internals: `ikernel`, the shared arena, the IOKit registry, display and audio. |
+| [docs/building.md](docs/building.md) | Building from source and deploying from a computer. |
+| [docs/development.md](docs/development.md) | Tests, `ikernel` options, remote panel and audio tools, debugging. |
+| [KNOWN-ISSUES.md](KNOWN-ISSUES.md) | Upstream's device requirements and known issues. They describe iOS 27; read them for the shape, not for the numbers. |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Licensing rules, DCO sign-off, clean-room policy. |
 
 ## Legal
 
-iDroid is an independent project, not affiliated with or endorsed by Apple or Google.
-iOS and iPhone are trademarks of Apple Inc.; Android is a trademark of Google LLC.
+This fork is an independent project. It is **not affiliated with, endorsed by, or supported by
+Apple, Google, or the authors of [tiann/iDroid](https://github.com/tiann/iDroid)**. iOS and
+iPhone are trademarks of Apple Inc.; Android is a trademark of Google LLC. The name iDroid is used
+only to say which project this is a fork of, as upstream's [TRADEMARKS.md](TRADEMARKS.md) allows;
+this fork is a changed version and claims no rights in that name or in upstream's icon.
 
-This repository contains no firmware and no code of Apple's. `kernel/gen/` holds names of
-system calls and MIG routines taken from the tables in Apple's open-source XNU;
-`gpu/bundle/compat/` declares a few calls and records as those sources give them, and names
-one class of the firmware's IOGPU framework, for the link.
-
-The Android robot in the app's icon and boot picture is reproduced or modified from work
-created and shared by Google and used according to terms described in the
-[Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/).
-The apple is the project's own drawing.
+This repository contains no firmware and no code of Apple's. It downloads firmware from Apple's
+servers at the user's direction and unpacks it. `kernel/gen/` holds names of system calls and MIG
+routines taken from the tables in Apple's open-source XNU; `gpu/bundle/compat/` declares a few calls
+and records as those sources give them.
 
 ## License
 
-Copyright (C) 2026 the iDroid authors (each commit's author, in the git history).
+Upstream iDroid is free software under the **GNU General Public License, version 3 or later**
+([LICENSE](LICENSE)), copyright the iDroid authors, each commit's author in the git history. This
+fork stays under the same license: Copyright (C) 2026 the authors of this fork's commits, plus
+upstream's authors for everything inherited from them. Every source file names its license on its
+first line (`SPDX-License-Identifier`), and new files in this fork carry
+`SPDX-License-Identifier: GPL-3.0-or-later`.
 
-iDroid is free software: you can redistribute it and/or modify it under the terms of the
-GNU General Public License as published by the Free Software Foundation, either version 3
-of the License, or (at your option) any later version ([LICENSE](LICENSE)). It is
-distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
-implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. Each source file
-names its license on its first line (`SPDX-License-Identifier`).
-
-As section 7(e) of the GPL allows, the license grants no rights under trademark law to the
-name "iDroid" or to the project's picture: a changed version takes a name and an icon of its
-own ([TRADEMARKS.md](TRADEMARKS.md)).
-
-Other people's work in the repository and in the app stays under its own license:
-
-- `gpu/patches/` holds changes to `reims-vgpu` and `metal2vulkan`, which are their authors'
-  under the GNU GPL (version 2 or later) or LGPL (version 3 or later); the patches, and
-  `gpu/bundle/compat/` that the bundle's build uses, carry those licenses
-  (`GPL-2.0-or-later OR LGPL-3.0-or-later`). The app carries the two built from their
-  sources at the commits `scripts/gpu-sources.sh` pins, with these patches.
-- `tools/fwprep/aea/` is blacktop's, under the MIT license
-  ([its LICENSE](tools/fwprep/aea/LICENSE)).
-
-Contributions are under the license of the files they change, signed off under the
-Developer Certificate of Origin: [CONTRIBUTING.md](CONTRIBUTING.md).
+Third-party work keeps its own license: `gpu/patches/` holds changes to `reims-vgpu` and
+`metal2vulkan` under GPL-2.0-or-later or LGPL-3.0-or-later, and `tools/fwprep/aea/` is blacktop's
+under the MIT license. Contributions are accepted under the license of the files they change, signed
+off under the Developer Certificate of Origin, as [CONTRIBUTING.md](CONTRIBUTING.md) describes.
