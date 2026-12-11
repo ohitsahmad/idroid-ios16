@@ -96,6 +96,7 @@ struct Port {
   Msg* interest_pending;      // latest change waiting for that reply
   bool interest_queued;       // a callback waits unread at the wake port: it says it all
   int32_t recv_task;    // task holding the receive right (-1: none, in transit or kernel)
+  uint32_t recv_gen;    // that task's generation: a reused slot is not the same receiver
   Msg* head;
   Msg* tail;
   uint32_t count;
@@ -151,6 +152,7 @@ constexpr int kRing = 1024;
 struct Task {
   bool used;
   int32_t pid;
+  uint32_t gen;                 // bumped whenever the slot is handed to a new process
   uint32_t task_port;           // port id of its task port
   uint32_t special[16];         // special ports (port ids, a send right each)
   uint32_t registered[3];       // mach_ports_register / PSPA_REGISTERED_PORTS
@@ -755,7 +757,10 @@ void enqueue(uint32_t id, Msg* m) {
           }
         }
       }
-      logf("sb send id %u to port %u recv pid %d task %d %s", m->id, id, rp, p.recv_task, names);
+      const bool stale = p.recv_task >= 0 && g->tasks[p.recv_task].used &&
+                         g->tasks[p.recv_task].gen != p.recv_gen;
+      logf("sb send id %u to port %u recv pid %d task %d%s %s", m->id, id, rp, p.recv_task,
+           stale ? " STALE-RECEIVER" : "", names);
     }
   }
   if (log_on(Log::kLoad)) {
@@ -925,6 +930,7 @@ uint32_t insert_in(int t, uint32_t id, uint8_t right) {
   else if (right == R_RECEIVE) {
     e->recv = true;
     p.recv_task = t;
+    p.recv_gen = g->tasks[t].gen;
     if (p.kind == Kind::kTimer && t == g_task) {
       if (g_ntimers < kTimerList) g_timers[g_ntimers++] = id;
       else g_timers_all = true;
@@ -1566,10 +1572,12 @@ int new_task(int32_t pid) {
     if (tk.ever_used && tk.name_hi > 4096) {
       shm::zero(names(t), sizeof(Entry) * tk.name_hi);
     }
+    const uint32_t gen = tk.gen + 1;  // survives the memset: a reused slot is a new task
     memset(static_cast<void*>(&tk), 0, sizeof tk);
     tk.used = true;
     tk.ever_used = true;
     tk.pid = pid;
+    tk.gen = gen;
     tk.name_next = 0x10;
     tk.name_hi = 0x10;
     if (static_cast<uint32_t>(t + 1) > g->task_hi) g->task_hi = static_cast<uint32_t>(t + 1);
