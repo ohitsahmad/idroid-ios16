@@ -1826,10 +1826,19 @@ uint64_t semaphore_destroy(uint32_t name) {
   return 0;
 }
 
+// A semaphore call that cannot find its port is worth naming: libdispatch treats an
+// unexpected return as a bug and kills the process that made the call.
+static void log_sema_miss(const char* what, uint32_t name, uint64_t kr) {
+  proc::Info who;
+  int pid = proc::self_pid();
+  if (proc::info_of_pid(pid, &who)) logf("ikernel: pid %d (%s) %s %u -> %llu", pid, who.comm, what, name, static_cast<unsigned long long>(kr));
+  else logf("ikernel: pid %d %s %u -> %llu", pid, what, name, static_cast<unsigned long long>(kr));
+}
+
 uint64_t semaphore_signal(uint32_t name, bool all) {
   IpcHold h;
   Port* p = semaphore_port(name);
-  if (!p) return 15;  // KERN_INVALID_NAME
+  if (!p) { log_sema_miss("semaphore_signal", name, 15); return 15; }  // KERN_INVALID_NAME
   if (all) {
     // Advance the broadcast generation (seqno is unused on kobject ports) so all current
     // waiters wake without leaving excess count behind for future waiters.
@@ -1862,7 +1871,11 @@ uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns) {
     {
       IpcHold h;
       p = semaphore_port(name);
-      if (!p) return waited ? 37 /*KERN_TERMINATED*/ : 15 /*KERN_INVALID_NAME*/;
+      if (!p) {
+        uint64_t kr = waited ? 37 /*KERN_TERMINATED*/ : 15 /*KERN_INVALID_NAME*/;
+        log_sema_miss("semaphore_wait", name, kr);
+        return kr;
+      }
       if (waited && p->seqno != gen) return 0;
       if (p->kobj_data) {
         --p->kobj_data;
