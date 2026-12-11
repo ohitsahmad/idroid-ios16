@@ -116,7 +116,11 @@ block table says those sectors belong to a stored run, not an empty one.
   ids, and is wrong.)
 - **Guest binaries** (`guest/audio`, `guest/dns`, `guest/installer`, `tests/guest`) build
   on `macos-15` using the runner's iOS SDK and a 16.0 deployment target. The guest workflow
-  verifies minos 16.0 in each Mach-O. Runtime compatibility still needs the boot tests.
+  verifies minos 16.0 in each Mach-O. Runtime compatibility still needs the boot tests. The two
+  the boot needs (`hello`, `iosurf`) are cached in `boot-ios16.yml` under a key hashed from their
+  sources, `scripts/build-guest.sh` and the workflow itself, so an unchanged guest costs no macOS
+  job at all; the arm64 `macos-15` pool repeatedly refused to hand out a machine, and every boot
+  paid for a build it did not need.
 - **The firmware table now carries 16.6.1, and the members differ in kind.** From the 20G81
   IPSW's zip central directory: the archive is 6,767,482,449 bytes (against 27.2.1's
   11,435,790,353), the OS member is `096-57494-082.dmg`, 5,228,526,978 bytes, **stored** (a

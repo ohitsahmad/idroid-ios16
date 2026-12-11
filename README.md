@@ -130,7 +130,9 @@ The same shape as upstream, with the target phone in mind.
   uploading the boot log as an artifact. This is the loop the port is developed on. It proves the
   guest system starts; it does not prove a SpringBoard or a device boot.
 - **Guest binaries on macOS:** the guest workflow builds them against the iOS SDK and verifies the
-  deployment target.
+  deployment target. The boot workflow caches the two it needs (`hello`, `iosurf`) under a key
+  hashed from `tests/guest/hello.c`, `tests/guest/iosurf.c`, `scripts/build-guest.sh` and the
+  workflow file, so an unchanged guest skips the macOS build instead of waiting on that pool.
 - **APK:** the Android app builds as upstream does. See [docs/building.md](docs/building.md) and
   [docs/development.md](docs/development.md), which are upstream's and still apply.
 
