@@ -241,6 +241,16 @@ receive count creeps to 1557 and stops, its last kernel call is again
 14 ticks for the whole window, so it is waiting, not spinning. `bluetoothd` is not reliably fixed
 either: one boot had zero aborts, the next had four across three instances.
 
+What it turned out to be doing: SpringBoard's last messages are FrontBoard's display
+configuration (FBSDisplayConfiguration, FBSDisplayIdentity, FBSDisplayMode, FBSDisplayLayout,
+with deviceName, currentMode, width, height, refreshRate, preferredScale, safeOverscanRatio,
+connectionType, backlightLevel, orientation and a bsxpc header), and every one of them was
+addressed to a port whose receiver is `bluetoothd` - confirmed by executable name, not just pid.
+Its other traffic goes where it should (launchd, notifyd, cfprefsd, backboardd, runningboardd,
+mediaserverd). A port id is reused once its port is gone, and `copyin()` in `kernel/ipc.cpp`
+handed out the id without checking the entry's port generation, so a send right to a service that
+had ended delivered its messages to whatever took that id next. That check is now there.
+
 The next question is which port it is waiting on. Its last receive was on port 0x3503 with options
 0x403100202, but that is not where it is stuck: the log shows that receive returning
 `MACH_RCV_TOO_LARGE` and being retried. A process's "last receive" belongs to whichever thread

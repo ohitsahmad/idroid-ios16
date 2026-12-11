@@ -977,6 +977,25 @@ bool copyin(uint32_t name, uint32_t disposition, uint32_t* id_out, uint8_t* righ
     return true;
   }
   uint32_t id = e->port;
+  // A port id is reused once its port is gone. A name whose port has been replaced by a
+  // different one is a dead name: without this check a send right to a service that ended
+  // delivered its messages to whatever took that id next, which is how SpringBoard's display
+  // configuration ended up in bluetoothd.
+  if (!port_alive(id, e->port_gen)) {
+    ILOG(kMissing, "ipc: pid %d sends to a name whose port %u is gone (entry gen %u, port gen %u): dead name",
+         g->tasks[g_task].pid, id, e->port_gen, g->ports[id].gen);
+    const uint32_t urefs = e->send_urefs + e->sonce;
+    e->dead_urefs += urefs;
+    e->was_port = id;
+    e->send_urefs = 0;
+    e->sonce = 0;
+    e->port = kDead;
+    e->port_gen = 0;
+    clear_rev(g_task, id, index_of(name));
+    *id_out = kDead;
+    if (disposition == 17 || disposition == 18) { if (--e->dead_urefs == 0) free_name(name); }
+    return true;
+  }
   Port& p = g->ports[id];
   switch (disposition) {
     case 16:  // MOVE_RECEIVE
