@@ -869,18 +869,32 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
     // One level of the chain. Two boots in a row stopped with the main thread waiting for a lock
     // whose owner was itself parked, and "the owner is asleep" is not an answer: the owner's own
     // park, and the thread that word names, is what puts the cycle in one line.
-    char chain[220] = "";
+    char chain[240] = "";
     if (state == 0 && owner_tid) {
       long onr = -1;
       uint64_t oa0 = 0;
-      if (proc::park_addr(owner_tid, &onr, &oa0) && onr == 98 /*futex*/ && vm::range_in_guest(oa0, 4)) {
-        uint32_t oword = 0;
-        memcpy(&oword, gp<uint8_t>(oa0), 4);
-        const uint32_t oname = oword | 0x3u;
-        uint32_t otid = 0;
-        const int ostate = ipc::thread_port_state(oname, &otid);
-        snprintf(chain, sizeof chain, "; owner parked on %#llx word %#x name %#x state %d waits for tid %u",
-                 static_cast<unsigned long long>(oa0), oword, oname, ostate, otid);
+      if (proc::park_addr(owner_tid, &onr, &oa0) && onr == 98 /*futex*/) {
+        uint32_t oport = 0;
+        const char* owhat = nullptr;
+        if (ipc::port_of_futex(oa0, &oport, &owhat)) {
+          // The holder is blocked receiving, not holding another lock: the chain ends at a port
+          // nobody has written to, which is a different question from a lock cycle.
+          int32_t opid = -1;
+          uint32_t oqueued = 0;
+          const bool ok = ipc::owner_nolock_id(oport, &opid, &oqueued);
+          snprintf(chain, sizeof chain, "; owner parked receiving on port %u.%s (owner pid %d queued %u)%s",
+                   oport, owhat, opid, oqueued, ok ? "" : " gone");
+        } else if (vm::range_in_guest(oa0, 4)) {
+          uint32_t oword = 0;
+          memcpy(&oword, gp<uint8_t>(oa0), 4);
+          const uint32_t oname = oword | 0x3u;
+          uint32_t otid = 0;
+          const int ostate = ipc::thread_port_state(oname, &otid);
+          snprintf(chain, sizeof chain, "; owner parked on %#llx word %#x name %#x state %d waits for tid %u",
+                   static_cast<unsigned long long>(oa0), oword, oname, ostate, otid);
+        } else {
+          snprintf(chain, sizeof chain, "; owner parked on %#llx", static_cast<unsigned long long>(oa0));
+        }
       }
     }
     ILOG(kMissing,

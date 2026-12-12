@@ -866,3 +866,24 @@ leaving it to inference.
   is parked on, the word at that address, the thread that word names - and a spawned thread claims
   its thread port when it starts, so the ledger's tid names the thread the port belongs to instead
   of the one that created it. No fix in this commit.
+- bd8e5a1, run 48996098258: the instrument worked and the shape changed. 116,603 lines, no
+  corrupt-lock line, "port 14 dies" zero, xpcproxy never exits, SpringBoard five lines, 94 kill
+  lines. The claimed-tid lines are there and they differ from the creator's:
+    thread port 1237 name 0x1d03 tid 4849 gen 1 claimed by its thread
+    thread port 1430 name 0x2603 tid 4911 gen 1 claimed by its thread
+- The kill lines changed with them, and this is the correction that matters most: 94 kill lines,
+  every one "killer is the port's own thread", ZERO "killer is ANOTHER THREAD", and zero declined.
+  With the owner recorded correctly there is no cross-thread thread-port kill left to explain, so
+  the 82-of-97 reading that 556ae5b was built on was the same creator-tid artifact, and that fix's
+  decline branch never fires. It stays in (it is correct and harmless) but it was aimed at a ghost.
+- The park, at line 40319, with the holder's park named for the first time:
+    [4816] > ulock_wait(0x1000002, 0x1dda0de98, 0x2602, 0)
+    ulock wait pid 24 tid 4816 addr 0x1dda0de98 value 0x2602 owner name 0x2603 ... owner tid 4911
+      alive as SpringBoard in tgid 4816 (S, parked on port 5965's seq futex) type 2
+  The main thread waits for a lock held by tid 4911, and tid 4911 is blocked RECEIVING on port 5965,
+  which SpringBoard itself holds and nothing has written to (owner 24, queued 0). Not a lock cycle:
+  a lock held across a receive that never completes. tid 5130 waits on a second lock with the same
+  holder (line 9632, 0x1dda6ee88).
+- this change (instrument): when the holder of a lock is parked on a port's arrival futex instead of
+  on another lock, the chain says so - port id, owner pid, queued count - because "the holder is
+  blocked receiving" and "the holder is waiting for another lock" are different questions. No fix.
