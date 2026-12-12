@@ -866,11 +866,28 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
     // in-process deadlock, and the port alone never said which thread that was.
     char note[200] = "";
     if (state == 0 && owner_tid) proc::park_note(owner_tid, note, sizeof note);
+    // One level of the chain. Two boots in a row stopped with the main thread waiting for a lock
+    // whose owner was itself parked, and "the owner is asleep" is not an answer: the owner's own
+    // park, and the thread that word names, is what puts the cycle in one line.
+    char chain[220] = "";
+    if (state == 0 && owner_tid) {
+      long onr = -1;
+      uint64_t oa0 = 0;
+      if (proc::park_addr(owner_tid, &onr, &oa0) && onr == 98 /*futex*/ && vm::range_in_guest(oa0, 4)) {
+        uint32_t oword = 0;
+        memcpy(&oword, gp<uint8_t>(oa0), 4);
+        const uint32_t oname = oword | 0x3u;
+        uint32_t otid = 0;
+        const int ostate = ipc::thread_port_state(oname, &otid);
+        snprintf(chain, sizeof chain, "; owner parked on %#llx word %#x name %#x state %d waits for tid %u",
+                 static_cast<unsigned long long>(oa0), oword, oname, ostate, otid);
+      }
+    }
     ILOG(kMissing,
          "ulock wait pid %d tid %d addr %#llx value %#x owner name %#x known %d owner pid %d set %d queued %u "
-         "thread port state %d owner %s type %u timeout %llu ns",
+         "thread port state %d owner %s type %u timeout %llu ns%s",
          proc::self_pid(), static_cast<int>(gettid()), addr, word, name, known ? 1 : 0, owner_pid, is_set ? 1 : 0,
-         queued, state, note[0] ? note : "unknown", type, static_cast<unsigned long long>(timeout_ns));
+         queued, state, note[0] ? note : "unknown", type, static_cast<unsigned long long>(timeout_ns), chain);
   }
   if (!vm::range_in_guest(addr, ulock_64(type) ? 8 : 4)) return ulock_result(op, d::EFAULT_);
   if (ulock_64(type)) {

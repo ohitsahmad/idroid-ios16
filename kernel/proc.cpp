@@ -981,6 +981,21 @@ void owner_note(uint32_t tid, char* out, size_t n) {
 
 void park_note(uint32_t tid, char* out, size_t n) { owner_note(tid, out, n); }
 
+bool park_addr(uint32_t tid, long* nr, uint64_t* a0) {
+  char path[64];
+  snprintf(path, sizeof path, "/proc/%u/syscall", tid);
+  FILE* f = fopen(path, "r");
+  if (!f) return false;
+  long n = -1;
+  unsigned long long a = 0;
+  const bool ok = fscanf(f, "%ld %llx", &n, &a) == 2;
+  fclose(f);
+  if (!ok) return false;
+  if (nr) *nr = n;
+  if (a0) *a0 = static_cast<uint64_t>(a);
+  return true;
+}
+
 uint64_t table_lock_addr() { return reinterpret_cast<uint64_t>(&g->lock.s_); }
 uint32_t table_lock_owner() { return g->lock.s_.load(std::memory_order_relaxed); }
 

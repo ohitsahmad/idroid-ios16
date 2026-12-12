@@ -847,3 +847,22 @@ leaving it to inference.
   times. If the guest really is taking a lock recursively, the park should become libplatform's
   named abort ("Trying to recursively lock an os_unfair_lock") instead of a silent stop, and that
   abort is the next thing to read rather than a failure of this change.
+- d9e7a80, run 48991888371, sample 1 of 2: no change, and the instrument is what was wrong. 11
+  thread ports, still several under one tid, so the fix's premise was never established: the tid on
+  a ledger line is the tid of the thread that MADE the port, and for a spawned guest thread that is
+  the one calling pthread_create (threads.cpp:50), not the new thread. "Seven thread ports for one
+  thread" was a misreading of my own line, and the split-identity reading of the park goes with it.
+  The park is not self-owned in this boot either:
+    ulock wait pid 24 tid 4670 addr 0x1dda0de98 value 0x3002 owner name 0x3003 ... owner tid 4776
+      alive as SpringBoard in tgid 4670 (S, parked on 0xb400ffebf2a08a1c) type 2
+  0x3003 is the port the ledger made for tid 4776, a different thread, and that thread is itself
+  parked. Markers: 118,095 lines, no corrupt-lock line, "port 14 dies" zero, xpcproxy never exits,
+  SpringBoard five lines, 95 kill lines with 79 declined. No recursive-lock abort either, so the
+  louder failure this change predicted did not happen and that theory is dead.
+- Two boots in a row now stop the same way: the main thread waits for a lock held by another
+  SpringBoard thread which is itself parked (4692 in one boot, 4776 in the other). "The owner is
+  asleep" is not an answer; the owner's own park is.
+- this change (instrument): the ulock line carries one level of the chain - the address the owner
+  is parked on, the word at that address, the thread that word names - and a spawned thread claims
+  its thread port when it starts, so the ledger's tid names the thread the port belongs to instead
+  of the one that created it. No fix in this commit.

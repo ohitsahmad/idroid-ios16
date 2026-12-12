@@ -48,6 +48,10 @@ void* host_thread_main(void* arg) {
   delete static_cast<Start*>(arg);
   ThreadHost* th = thread_prepare();
   th->thread_port = s.port;
+  // The port was made by the thread that spawned this one, so its recorded tid names the creator
+  // until the new thread says otherwise. Claim it here: a lock word names the thread that took the
+  // lock, and the log should name the same thread.
+  ipc::thread_port_own(s.port);
   ILOG(kTrap, "  thread port %#x is host tid %d", s.port, th->host_tid);
   // XNU writes the thread's port into its TSD slot along with the TSD base.
   auto set_port_slot = [&](const GuestRegs& r) {

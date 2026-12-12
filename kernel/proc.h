@@ -81,6 +81,10 @@ void dump_frozen_state(const char* why);
 // What thread `tid` is doing right now, for a log line that wants to name a lock's holder: "alive
 // as SpringBoard in tgid 24 (S, parked on the ipc lock)" or "is gone". Reads /proc only.
 void park_note(uint32_t tid, char* out, size_t n);
+// Where a thread is parked, as numbers rather than prose: its syscall number and first argument,
+// which for a futex is the address it waits on. The ulock line uses it to follow one level of a
+// lock chain: this thread waits for an owner, and the owner may be parked on a lock of its own.
+bool park_addr(uint32_t tid, long* nr, uint64_t* a0);
 void note_syscall(uint32_t nr);
 void note_trap(uint32_t nr);
 // The receive a process last asked for (name and options), recorded at entry: a process

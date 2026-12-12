@@ -2537,6 +2537,21 @@ int thread_port_state(uint32_t name, uint32_t* owner_tid) {
   return 0;
 }
 
+void thread_port_own(uint32_t name) {
+  IpcHold h;
+  Entry* e = entry(name);
+  if (!e) return;
+  Port& p = g->ports[e->port];
+  if (p.kind != Kind::kKobj || p.kobj != mig::Kobj::kThread) return;
+  g->thread_tid[e->port] = static_cast<uint32_t>(gettid());
+  g->thread_tid_pid[e->port] = static_cast<int32_t>(getpid());
+  proc::Info who;
+  const int pid = proc::self_pid();
+  if (proc::info_of_pid_nolock(pid, &who) && strcmp(who.comm, "SpringBoard") == 0)
+    logf("ikernel: pid %d (%s) thread port %u name %#x tid %u gen %u claimed by its thread", pid, who.comm, e->port,
+         name, static_cast<unsigned>(gettid()), p.gen);
+}
+
 bool describe_port(uint32_t id, int32_t* owner_pid, uint32_t* queued) {
   IpcHold h;
   if (id >= kMaxPorts) return false;
