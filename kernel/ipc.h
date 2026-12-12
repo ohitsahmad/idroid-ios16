@@ -100,6 +100,11 @@ bool describe_name(uint32_t name, int32_t* owner_pid, bool* is_set, uint32_t* qu
 // The same facts for a port by object id, which is all a thread parked on that port's arrival
 // futex carries.
 bool describe_port(uint32_t id, int32_t* owner_pid, uint32_t* queued);
+// What a name in the calling task stands for, for XNU's ulock_resolve_owner: 0 a live thread's
+// port, 1 a dead name, 2 a live port that is not a thread's, 3 no such name. A thread's port
+// dies with the thread (kobject_destroy), so a lock word that names one says whether the thread
+// that took the lock is still there.
+int thread_port_state(uint32_t name);
 // The same question without taking the lock, for the watchdog: racy by design, called only when
 // the log has stopped and the lock may be what stopped it.
 bool owner_nolock(uint32_t name, int32_t* owner_pid, uint32_t* queued);

@@ -2432,6 +2432,16 @@ bool describe_name(uint32_t name, int32_t* owner_pid, bool* is_set, uint32_t* qu
   return true;
 }
 
+int thread_port_state(uint32_t name) {
+  IpcHold h;
+  Entry* e = entry(name);
+  if (!e) return 3;
+  if (e->dead_urefs || e->port == kDead) return 1;
+  const Port& p = g->ports[e->port];
+  if (!p.used || !p.alive) return 1;
+  return (p.kind == Kind::kKobj && p.kobj == mig::Kobj::kThread) ? 0 : 2;
+}
+
 bool describe_port(uint32_t id, int32_t* owner_pid, uint32_t* queued) {
   IpcHold h;
   if (id >= kMaxPorts) return false;

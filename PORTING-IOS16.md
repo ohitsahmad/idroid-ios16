@@ -606,3 +606,17 @@ leaving it to inference.
   collision is real (the table is keyed by address only, so two processes that map the same image
   count each other's waiters), but every completed wait in this boot returned left 0, so it is not
   what this lock is waiting on.
+- 1ca7579, run 48949287132: the traced wait named the owner, and "known" does not separate a live
+  thread port from anything else:
+    ulock wait pid 26 tid 4778 addr 0x1dda0de98 value 0x2602 owner name 0x2603 known 1 owner pid -1 set 0 queued 0 type 2 timeout 0 ns
+  Every lock word in that boot resolved the same way (0x1003, 0x2603, 0x6603, 0x6703, 0x6803,
+  0x3403: known, owner pid -1, not a set, nothing queued), and owner pid -1 is what a thread port
+  looks like here, because a thread's receive right is the kernel's and the task holds only a send
+  right. That boot froze (51,571 lines, no status dump). Apple's source settles the rule
+  (bsd/kern/sys_ulock.c, sys_ulock_wait2): with set_owner, the kernel resolves the name out of the
+  lock word and returns EOWNERDEAD only when it "wasn't actually a thread port", and deliberately
+  does not bail on MACH_PORT_DEAD ("to avoid blowing up the no-tsd pthread lock").
+- this change: do_ulock_wait resolves the name in the lock word for UL_UNFAIR_LOCK and answers
+  EOWNERDEAD when that name is a live port that is not a thread's, or no name at all; a dead name
+  and a live thread port block as before, as XNU does. The traced wait line carries the state, so
+  the next boot says which case SpringBoard's lock word is in.

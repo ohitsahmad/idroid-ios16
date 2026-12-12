@@ -862,15 +862,31 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
     const bool known = ipc::describe_name(name, &owner_pid, &is_set, &queued);
     ILOG(kMissing,
          "ulock wait pid %d tid %d addr %#llx value %#x owner name %#x known %d owner pid %d set %d queued %u "
-         "type %u timeout %llu ns",
+         "thread port state %d type %u timeout %llu ns",
          proc::self_pid(), static_cast<int>(gettid()), addr, word, name, known ? 1 : 0, owner_pid, is_set ? 1 : 0,
-         queued, type, static_cast<unsigned long long>(timeout_ns));
+         queued, type == 2 ? ipc::thread_port_state(name) : -1, type,
+         static_cast<unsigned long long>(timeout_ns));
   }
   if (!vm::range_in_guest(addr, ulock_64(type) ? 8 : 4)) return ulock_result(op, d::EFAULT_);
   if (ulock_64(type)) {
     uint64_t cur;
     memcpy(&cur, gp<uint8_t>(addr), 8);
     if (cur != value) return ulock_result(op, 0);
+  }
+  // XNU resolves the owner out of the lock word before it blocks (sys_ulock_wait2: set_owner ->
+  // ulock_resolve_owner), and answers EOWNERDEAD when the name in the word is not a thread port
+  // at all: "whatever was stored in the lock wasn't actually a thread port". A dead name is the
+  // one case it deliberately does not bail on ("don't bail on MACH_PORT_DEAD, to avoid blowing up
+  // the no-tsd pthread lock"). Without this a word naming anything else parks the locker forever.
+  if (type == 2) {
+    const uint32_t name = static_cast<uint32_t>(value) | 0x3u;
+    const int state = ipc::thread_port_state(name);
+    if (state == 2 || state == 3) {
+      if (traced)
+        ILOG(kMissing, "ulock wait pid %d tid %d addr %#llx word %#x owner name %#x state %d: EOWNERDEAD",
+             proc::self_pid(), static_cast<int>(gettid()), addr, static_cast<uint32_t>(value), name, state);
+      return ulock_result(op, d::EOWNERDEAD_);
+    }
   }
   struct timespec ts, *tp = nullptr;
   if (timeout_ns) {
