@@ -848,11 +848,24 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
   uint32_t type = op & 0xFF;
   bool shared = ulock_shared(type);
   const bool traced = ulock_traced();
-  if (traced)
-    ILOG(kMissing, "ulock wait pid %d tid %d addr %#llx value %#x owner %d type %u timeout %llu ns",
-         proc::self_pid(), static_cast<int>(gettid()), addr, static_cast<uint32_t>(value),
-         type == 2 ? static_cast<int>(static_cast<uint32_t>(value) >> 2) : -1, type,
-         static_cast<unsigned long long>(timeout_ns));
+  if (traced) {
+    // The word is a mach port name with the low two bits carrying the flags: XNU's
+    // ulock_owner_value_to_port_name() is ipc_entry_name_mask(value), i.e. value | 0x3, and
+    // ulock_wait resolves that name in the calling task to the owner thread before it blocks.
+    // So the name is what to look up, and whether it is known here says whether the lock is
+    // held by a thread of this process or by a name that no longer means one.
+    const uint32_t word = static_cast<uint32_t>(value);
+    const uint32_t name = word | 0x3u;
+    int32_t owner_pid = -1;
+    bool is_set = false;
+    uint32_t queued = 0;
+    const bool known = ipc::describe_name(name, &owner_pid, &is_set, &queued);
+    ILOG(kMissing,
+         "ulock wait pid %d tid %d addr %#llx value %#x owner name %#x known %d owner pid %d set %d queued %u "
+         "type %u timeout %llu ns",
+         proc::self_pid(), static_cast<int>(gettid()), addr, word, name, known ? 1 : 0, owner_pid, is_set ? 1 : 0,
+         queued, type, static_cast<unsigned long long>(timeout_ns));
+  }
   if (!vm::range_in_guest(addr, ulock_64(type) ? 8 : 4)) return ulock_result(op, d::EFAULT_);
   if (ulock_64(type)) {
     uint64_t cur;
