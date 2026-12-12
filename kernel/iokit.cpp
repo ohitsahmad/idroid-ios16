@@ -850,6 +850,26 @@ std::string describe(const Value& m) {
   return x.size() > 300 ? x.substr(0, 300) + "..." : x;
 }
 
+// A match that finds nothing says what the registry has nearby: a daemon left without its
+// transport is a node the registry never got, and the name it asked for cannot tell a missing
+// node from one filed under another parent. The names printed share the asked-for name either
+// way round, with the parent each sits under, and the total node count says the table was read.
+std::string near_misses(const std::string& want) {
+  std::string out;
+  int shown = 0;
+  for (size_t i = 0; i < g_nodes.size() && shown < 6; ++i) {
+    const std::string& n = g_nodes[i].name;
+    if (n.size() < 4) continue;
+    if (want.find(n) == std::string::npos && n.find(want) == std::string::npos) continue;
+    const std::string par = g_nodes[i].parent >= 0 ? g_nodes[g_nodes[i].parent].name : "?";
+    out += " " + n + "(" + par + ")";
+    ++shown;
+  }
+  char tail[64];
+  snprintf(tail, sizeof tail, " of %zu", g_nodes.size());
+  return shown ? out + tail : std::string(" none") + tail;
+}
+
 // Property bytes as io_registry_entry_get_property_bytes returns them.
 bool prop_bytes(const Value& v, std::string* out) {
   switch (v.t) {
@@ -1541,8 +1561,13 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // comes up, and the line alone does not say who wanted it.
         proc::Info who;
         const bool known = proc::info_of_pid(proc::self_pid(), &who);
-        ILOG(kMissing, "IOKit match %s -> %zu (pid %d %s)", describe(m).c_str(), found.size(), proc::self_pid(),
-             known ? who.comm : "?");
+        std::string near;
+        if (found.empty()) {
+          const Value* nm = m.get("IONameMatch");
+          if (nm && nm->t == Value::kString) near = " near:" + near_misses(nm->s);
+        }
+        ILOG(kMissing, "IOKit match %s -> %zu (pid %d %s)%s", describe(m).c_str(), found.size(), proc::self_pid(),
+             known ? who.comm : "?", near.c_str());
       }
       if (rq.id == 2873 || rq.id == 2880) out.ports.push_back(object_port(found.empty() ? -1 : found[0]));
       else out.ports.push_back(iterator_port(found));

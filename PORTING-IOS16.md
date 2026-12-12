@@ -525,3 +525,20 @@ leaving it to inference.
 - this change: a process that exits with a failure status prints the last eight kernel calls it made
   and its last syscall, from the ring the status dump already keeps, so the churn has a cause in the
   log instead of an absence.
+- 532cdcf, run 48939403652: within that boot (113,783 lines, no watchdog line, so it did not
+  freeze). bluetoothd exits after 115 kernel calls whose last eight are all
+  mach_port_get_context_from_user, clock_get_time, host_get_clock_service and
+  mach_port_is_connection_for_service, so its own work is not in the ring. BlueTool exits after 152
+  calls whose last eight are all io_service_get_matching_service_bin <- host_get_io_main: it dies
+  polling IOKit. backboardd asks IOKit for "marconi-bt" -> 0 and "bluetooth" -> 1 in the same boot.
+  SpringBoard has 12 parked threads and blk 0 (none blocked in a receive), its last eight kernel
+  calls are all mach_port_is_connection_for_service (72 such calls over the boot, both ports it
+  asks about its own), and its last peer exchange is a bluetoothd instance handing it a receive
+  right ("receive right of port 41551 arrives in task 3 (pid 24) as 0x61303") while SpringBoard
+  sends its display configuration back to that instance. The boot's last line is BlueTool's
+  AppleBCMWLANBusInterfacePCIe -> 0, which is the deliberate drop(tree, "wlan") in
+  tools/fwprep/registry.go, so that line is expected and is not a lead.
+- this change: an IOKit match that finds nothing names the nodes nearby, up to six whose names
+  contain the asked-for name or are contained by it, each with its parent, plus the total node
+  count. That tells a transport the registry never got from one filed under another parent, which
+  is the marconi-bt question.
