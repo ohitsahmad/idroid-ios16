@@ -568,3 +568,19 @@ leaving it to inference.
   the name, the host state, the syscall and the address each waits on, and for a futex that belongs
   to a port the port id, its owner and its queued count. A freeze is one of the kernel's own
   threads holding a lock that another waits for, and these lines name the pair.
+- 35d8e12, run 48944857594: the own-thread lines print, but they name the wrong process and the
+  deadlock pair is still not visible, because /proc/<tid>/comm carries the host thread's name and
+  our guest threads carry the name of whoever created them. Quoted from that boot's first dump:
+    ikernel: watchdog: own thread 4713 ikernel:S:98@0xff807c6d4010
+    ikernel: watchdog: own thread 4907 launchd:S:98@port1497.seq(owner -1 queued 0)
+    ikernel: watchdog: own threads parked 11 (why: no log line for 15s: the boot is frozen, not quiet)
+  Two of the eleven (4713 and 4721) wait on the same address, and none of the eleven is named
+  SpringBoard although the guest had fifty processes. That boot froze as well (19,507 lines, 10
+  watchdog dumps, no status dump at all), and its SpringBoard main thread had reached only
+  "mach_msg2_trap" when logging stopped.
+- this change: an unfair-lock wait and an unfair-lock wake inside SpringBoard are logged with the
+  calling thread's id, the address, the lock word, the owner thread id decoded from the word
+  (value >> 2, the tid thread_selfid returns here), and every wake with how many waiters it woke.
+  Four boots end SpringBoard's main thread in ulock_wait on 0x1dda0de98 with different lock words,
+  and one boot with these lines says whether the holder is a live thread of the process or one that
+  left the lock behind, and whether any wake ever reaches that address.

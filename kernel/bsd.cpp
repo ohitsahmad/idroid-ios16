@@ -835,9 +835,24 @@ int ulock_waiter_leave(uint64_t addr) {
   return left;
 }
 
+// SpringBoard's main thread ends every boot that gets that far in an unfair-lock wait on one
+// address, and the address alone cannot say whether the holder is a live thread of the process
+// or one that left the lock behind. The word carries the owner's thread id, so both sides of the
+// lock are named: who waits, on what value, for which owner, and every wake that ever arrives.
+bool ulock_traced() {
+  proc::Info who;
+  return proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "SpringBoard") == 0;
+}
+
 Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_ns) {
   uint32_t type = op & 0xFF;
   bool shared = ulock_shared(type);
+  const bool traced = ulock_traced();
+  if (traced)
+    ILOG(kMissing, "ulock wait pid %d tid %d addr %#llx value %#x owner %d type %u timeout %llu ns",
+         proc::self_pid(), static_cast<int>(gettid()), addr, static_cast<uint32_t>(value),
+         type == 2 ? static_cast<int>(static_cast<uint32_t>(value) >> 2) : -1, type,
+         static_cast<unsigned long long>(timeout_ns));
   if (!vm::range_in_guest(addr, ulock_64(type) ? 8 : 4)) return ulock_result(op, d::EFAULT_);
   if (ulock_64(type)) {
     uint64_t cur;
@@ -858,6 +873,12 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
                    static_cast<uint32_t>(value), tp, 0, 0);
   int err = r < 0 ? errno : 0;
   uint64_t left = type == 2 ? static_cast<uint64_t>(ulock_waiter_leave(addr)) : 1;
+  if (traced) {
+    uint32_t now = 0;
+    memcpy(&now, gp<uint8_t>(addr), 4);
+    ILOG(kMissing, "ulock wait pid %d tid %d addr %#llx done err %d left %llu now %#x", proc::self_pid(),
+         static_cast<int>(gettid()), addr, err, static_cast<unsigned long long>(left), now);
+  }
   if (err == ETIMEDOUT) return ulock_result(op, d::ETIMEDOUT_);
   if (err == EINTR) return ulock_result(op, d::EINTR_);
   if (err && err != EAGAIN) return ulock_result(op, d::err(err));
@@ -868,7 +889,10 @@ Sys do_ulock_wake(uint32_t op, uint64_t addr) {
   uint32_t type = op & 0xFF;
   bool shared = ulock_shared(type);
   bool all = op & 0x100;  // ULF_WAKE_ALL
+  const bool traced = ulock_traced();
   long r = syscall(SYS_futex, addr, shared ? FUTEX_WAKE : FUTEX_WAKE_PRIVATE, all ? 0x7fffffff : 1, 0, 0, 0);
+  if (traced)
+    ILOG(kMissing, "ulock wake pid %d tid %d addr %#llx woke %ld", proc::self_pid(), static_cast<int>(gettid()), addr, r);
   if (r < 0) return ulock_result(op, d::err(errno));
   if (r == 0) return ulock_result(op, d::ENOENT_);
   return ulock_result(op, 0);
