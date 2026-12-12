@@ -463,3 +463,15 @@ leaving it to inference.
   next question: launchd's bootstrap answer.
 - next: log the send rights launchd hands out, with the port's owner, so the next boot shows whether
   launchd answers SpringBoard's service lookup with a port owned by bluetoothd.
+- c6823f4, run 48925916700: launchd's hand-outs logged with the port's owner. Killed the
+  "backboardd lookup answered with the wrong service" theory: the backboard lookup is answered
+  correctly ("ipc: launchd hands out a send right to port 795 (owner backboardd pid 32)"), and the
+  hand-outs to bluetoothd are bluetoothd asking for its own service port. What remains is the churn:
+  bluetoothd exits status 1 and is respawned about every 1,400 log lines, and SpringBoard sends its
+  display configuration to each new instance's port.
+- this change: AF_UNIX sockets are real now. open_socket accepts domain 1 (stream and datagram) and
+  bind/connect resolve the guest path under the guest root. This is the socket bluetoothd and
+  BlueTool ask for and are refused ("socket domain 1 type 2 protocol 0"), which is why they exit 1
+  and why the port churn never stops. getsockname/getpeername on a UNIX socket still report nothing
+  (Address::write covers AF_INET and AF_INET6 only), which is the next thing to fix if a program
+  needs its own address back.
