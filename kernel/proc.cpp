@@ -8,6 +8,7 @@
 #include "iokit.h"
 #include "iosurface.h"
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -904,10 +905,65 @@ bool activity_of_pid(int32_t pid, Activity* out) {
   return true;
 }
 
+// A thread of ikernel itself as the host sees it: its name, whether it is parked, the syscall it
+// is in, and the address it waits on. A freeze is one of these holding a lock another waits for,
+// and the addresses name the pair. Read from /proc alone, so it runs when nothing else can.
+void log_own_threads(const char* why) {
+  DIR* d = opendir("/proc/self/task");
+  if (!d) return;
+  int shown = 0, parked = 0;
+  while (struct dirent* de = readdir(d)) {
+    if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+    char path[160], buf[256], comm[32] = "?";
+    snprintf(path, sizeof path, "/proc/self/task/%s/comm", de->d_name);
+    if (FILE* f = fopen(path, "r")) {
+      if (fgets(buf, sizeof buf, f)) {
+        snprintf(comm, sizeof comm, "%s", buf);
+        for (char* q = comm; *q; ++q)
+          if (*q == '\n') *q = 0;
+      }
+      fclose(f);
+    }
+    char state = '?';
+    snprintf(path, sizeof path, "/proc/self/task/%s/stat", de->d_name);
+    if (FILE* f = fopen(path, "r")) {
+      if (fgets(buf, sizeof buf, f)) {
+        char* q = strrchr(buf, ')');
+        if (q && q[1] == ' ') state = q[2];
+      }
+      fclose(f);
+    }
+    if (state != 'S' && state != 'D') continue;  // only what is parked
+    long nr = -1;
+    unsigned long long a0 = 0;
+    snprintf(path, sizeof path, "/proc/self/task/%s/syscall", de->d_name);
+    if (FILE* f = fopen(path, "r")) {
+      if (fscanf(f, "%ld %llx", &nr, &a0) != 2) nr = -1;
+      fclose(f);
+    }
+    ++parked;
+    if (shown++ >= 24) continue;
+    uint32_t port = 0;
+    const char* what = nullptr;
+    if (nr == 98 /*futex*/ && ipc::port_of_futex(a0, &port, &what)) {
+      int32_t owner = -1;
+      uint32_t queued = 0;
+      const bool known = ipc::owner_nolock_id(port, &owner, &queued);
+      logf("ikernel: watchdog: own thread %s %s:%c:%ld@port%u.%s(owner %d queued %u)%s", de->d_name, comm, state,
+           nr, port, what, owner, queued, known ? "" : " gone");
+    } else {
+      logf("ikernel: watchdog: own thread %s %s:%c:%ld@%#llx", de->d_name, comm, state, nr, a0);
+    }
+  }
+  closedir(d);
+  logf("ikernel: watchdog: own threads parked %d (why: %s)", parked, why);
+}
+
 void dump_frozen_state(const char* why) {
   // No lock and no allocation: every field read here is an atomic or a value that does not change
   // while a process lives, because this runs when something has stopped the log.
   logf("ikernel: watchdog: %s", why);
+  log_own_threads(why);
   for (int i = 0; i < kMaxProcs; ++i) {
     Proc& p = g->procs[i];
     if (!p.used) continue;

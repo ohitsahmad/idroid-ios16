@@ -103,6 +103,9 @@ bool describe_port(uint32_t id, int32_t* owner_pid, uint32_t* queued);
 // The same question without taking the lock, for the watchdog: racy by design, called only when
 // the log has stopped and the lock may be what stopped it.
 bool owner_nolock(uint32_t name, int32_t* owner_pid, uint32_t* queued);
+// The same, for a port by object id: a thread parked on a port's arrival futex carries the id
+// and not a name in its task.
+bool owner_nolock_id(uint32_t id, int32_t* owner_pid, uint32_t* queued);
 int port_request_notification(uint32_t name, int32_t msgid, uint32_t sync, uint32_t notify,
                               uint32_t disposition, uint32_t* previous);
 int port_get_attributes(uint32_t name, int32_t flavor, uint64_t info, uint64_t count_ptr);

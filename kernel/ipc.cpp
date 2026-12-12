@@ -2403,6 +2403,15 @@ int port_type(uint32_t name, uint32_t* type) {
   return 0;
 }
 
+bool owner_nolock_id(uint32_t id, int32_t* owner_pid, uint32_t* queued) {
+  if (!g || id >= kMaxPorts) return false;
+  const Port& p = g->ports[id];
+  if (!p.used) return false;
+  if (owner_pid) *owner_pid = (p.recv_task >= 0 && g->tasks[p.recv_task].used) ? g->tasks[p.recv_task].pid : -1;
+  if (queued) *queued = p.count;
+  return true;
+}
+
 bool owner_nolock(uint32_t name, int32_t* owner_pid, uint32_t* queued) {
   Entry* e = entry(name);
   if (!e) return false;

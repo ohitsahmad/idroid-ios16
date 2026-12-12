@@ -557,3 +557,14 @@ leaving it to inference.
   prints that port's owner and queued count. The twelve-thread list had hidden the main thread
   behind worker threads in every boot so far, and only one thread ever carried a port tag
   (port5119.seq), so which port SpringBoard's main thread waits on was not in the log.
+- 28f73c0, run 48942834289: that boot froze in its first fifteen seconds, so the status dump never
+  ran at all (not one "boot: waits" line in 17,140 lines, with 10 watchdog dumps), and the new
+  thread detail was not exercised. SpringBoard was pid 23 at 110 receives when the log stopped, and
+  the boot's last line is lsd taking a receive right ("receive right of port 12341 arrives in task
+  26 (pid 48) as 0x5d03 (queued 0)"). Two of the last three boots have frozen like this, and a
+  frozen boot also stops the status dump from printing, so the freeze now hides the very dump that
+  would answer the SpringBoard question.
+- this change: the watchdog dump prints ikernel's own threads, up to twenty-five parked ones, with
+  the name, the host state, the syscall and the address each waits on, and for a futex that belongs
+  to a port the port id, its owner and its queued count. A freeze is one of the kernel's own
+  threads holding a lock that another waits for, and these lines name the pair.
