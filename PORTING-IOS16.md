@@ -676,3 +676,17 @@ leaving it to inference.
   ipc lock, the process table lock, the arena lock or a port's futex. A holder that is itself parked
   on another shared lock is the edge of the deadlock, and this is the line where the cycle can be
   read instead of guessed. The arena lock is named in the parked-thread lines too.
+- b89413d, run 48961364292: the cycle is in the log, and it is a lock order, not a mystery. Quoted
+  from the first dump (word 0x8000130d is the process table lock with the waiters bit, 0x80001bb9
+  the IPC lock):
+    pid 1 launchd thread 4868:S:98@process table lock(word 0x8000130d, owner tid 4877 alive as launchd in tgid 4863 (S, parked on the ipc lock))
+    pid 26 powerd thread 4995:S:98@ipc lock(word 0x80001bb9, owner tid 7097 alive as launchd in tgid 4863 (S, parked on the process table lock))
+  A launchd thread holds the process table's lock and waits for the IPC lock; another launchd thread
+  holds the IPC lock and waits for the process table's. Everything else in the boot queues behind
+  one of those two. That boot did not freeze in its first fifteen seconds either: 109,324 lines and
+  only 7 watchdog lines, so the deadlock happens later in a boot that got further.
+- this change (the fix): the IPC side no longer takes the process table's lock. Every proc::info_of_pid
+  call in ipc.cpp (16 of them) was for a comm name in a log line, and each one took the table's lock
+  while the caller held the IPC lock, which is the ipc -> process-table edge of the cycle.
+  proc::info_of_pid_nolock reads the same fields without that lock, so the edge is gone and the
+  remaining direction (a process table holder waiting for the IPC lock) can always be satisfied.

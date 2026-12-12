@@ -1221,6 +1221,19 @@ int32_t ppid_of(int32_t pid) {
   return p ? p->ppid : -1;
 }
 
+bool info_of_pid_nolock(int32_t pid, Info* out) {
+  for (int i = 0; i < kMaxProcs; ++i) {
+    Proc& p = g->procs[i];
+    if (!p.used || p.pid != pid) continue;
+    memcpy(out->comm, p.comm, sizeof out->comm);
+    out->ppid = p.ppid;
+    out->cred = p.cred;
+    out->exited = p.exited;
+    return true;
+  }
+  return false;
+}
+
 bool info_of_pid(int32_t pid, Info* out) {
   shm::Hold h(g->lock);
   Proc* p = by_pid(pid);

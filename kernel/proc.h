@@ -132,6 +132,12 @@ struct Info {
   bool exited;
 };
 bool info_of_pid(int32_t pid, Info* out);
+// The same without the process table's lock, for callers that already hold the IPC lock: taking
+// the table's lock under the IPC lock and the IPC lock under the table's is a cycle, and a
+// frozen boot showed exactly that (a launchd thread holding each, parked on the other). The
+// fields read here are ones a live process does not rewrite, so a name read this way is at worst
+// one instant old, which is all a log line needs.
+bool info_of_pid_nolock(int32_t pid, Info* out);
 trap::Sys suspend_resume(int32_t pid, bool suspend);
 // task_suspend/task_resume on a task port (MIG), by task index.
 int task_suspend_resume(int task, bool suspend);

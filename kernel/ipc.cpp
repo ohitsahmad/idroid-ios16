@@ -735,7 +735,7 @@ void enqueue(uint32_t id, Msg* m) {
     // --log enter: what SpringBoard sends and to which task, so a request whose reply never
     // arrives stands out against the receives it does get.
     proc::Info who;
-    if (proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "SpringBoard") == 0) {
+    if (proc::info_of_pid_nolock(proc::self_pid(), &who) && strcmp(who.comm, "SpringBoard") == 0) {
       int32_t rp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
       // With the strings: a notify name or an XPC service name says what the message is for.
       char names[400];
@@ -764,7 +764,7 @@ void enqueue(uint32_t id, Msg* m) {
       char rcomm[20] = "?";
       if (rp > 0) {
         proc::Info ri;
-        if (proc::info_of_pid(rp, &ri)) snprintf(rcomm, sizeof rcomm, "%s", ri.comm);
+        if (proc::info_of_pid_nolock(rp, &ri)) snprintf(rcomm, sizeof rcomm, "%s", ri.comm);
       }
       logf("sb send id %u to port %u recv %s pid %d task %d%s %s", m->id, id, rcomm, rp, p.recv_task,
            stale ? " STALE-RECEIVER" : "", names);
@@ -778,12 +778,12 @@ void enqueue(uint32_t id, Msg* m) {
         int32_t cp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
         char ccomm[20] = "?";
         proc::Info ci;
-        if (cp > 0 && proc::info_of_pid(cp, &ci)) snprintf(ccomm, sizeof ccomm, "%s", ci.comm);
+        if (cp > 0 && proc::info_of_pid_nolock(cp, &ci)) snprintf(ccomm, sizeof ccomm, "%s", ci.comm);
         const Port& op = g->ports[m->descs[i].port];
         int32_t opid = op.recv_task >= 0 && g->tasks[op.recv_task].used ? g->tasks[op.recv_task].pid : -1;
         char ocomm[20] = "?";
         proc::Info oi;
-        if (opid > 0 && proc::info_of_pid(opid, &oi)) snprintf(ocomm, sizeof ocomm, "%s", oi.comm);
+        if (opid > 0 && proc::info_of_pid_nolock(opid, &oi)) snprintf(ocomm, sizeof ocomm, "%s", oi.comm);
         logf("ipc: msg id %#x from pid %d carries receive right of port %u (owner %s pid %d) to %s pid %d "
              "(recv task %d, kind %d)",
              m->id, m->sender_pid, m->descs[i].port, ocomm, opid, ccomm, cp, p.recv_task, static_cast<int>(p.kind));
@@ -798,14 +798,14 @@ void enqueue(uint32_t id, Msg* m) {
         int32_t op = q.recv_task >= 0 && g->tasks[q.recv_task].used ? g->tasks[q.recv_task].pid : -1;
         char ocomm[20] = "?";
         proc::Info oi;
-        if (op > 0 && proc::info_of_pid(op, &oi)) snprintf(ocomm, sizeof ocomm, "%s", oi.comm);
+        if (op > 0 && proc::info_of_pid_nolock(op, &oi)) snprintf(ocomm, sizeof ocomm, "%s", oi.comm);
         // The client too: the question is not only who owns the right but who received it, since
         // SpringBoard ends a boot waiting on a port that belongs to a Bluetooth daemon.
         const Port& d = g->ports[id];
         int32_t cp = d.recv_task >= 0 && g->tasks[d.recv_task].used ? g->tasks[d.recv_task].pid : -1;
         char ccomm[20] = "?";
         proc::Info ci;
-        if (cp > 0 && proc::info_of_pid(cp, &ci)) snprintf(ccomm, sizeof ccomm, "%s", ci.comm);
+        if (cp > 0 && proc::info_of_pid_nolock(cp, &ci)) snprintf(ccomm, sizeof ccomm, "%s", ci.comm);
         logf("ipc: launchd hands out a %s right to port %u (owner %s pid %d) in msg id %#x to %s pid %d",
              m->descs[i].right == R_SEND ? "send" : "send-once", port, ocomm, op, m->id, ccomm, cp);
       }
@@ -820,7 +820,7 @@ void enqueue(uint32_t id, Msg* m) {
     int32_t rp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
     char rcomm[20] = "?";
     proc::Info ri;
-    if (rp > 0 && proc::info_of_pid(rp, &ri)) snprintf(rcomm, sizeof rcomm, "%s", ri.comm);
+    if (rp > 0 && proc::info_of_pid_nolock(rp, &ri)) snprintf(rcomm, sizeof rcomm, "%s", ri.comm);
     logf("ikernel: port %u backlog %u (receiver %s pid %d task %d, hook task %d, in %u sets, last id %#x)", id,
          p.count, rcomm, rp, p.recv_task, p.hook_task, p.nsets, m->id);
   }
@@ -1427,7 +1427,7 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
     if (me_pid != proc::self_pid()) {
       me_pid = proc::self_pid();
       proc::Info me;
-      snprintf(me_comm, sizeof me_comm, "%s", proc::info_of_pid(me_pid, &me) ? me.comm : "?");
+      snprintf(me_comm, sizeof me_comm, "%s", proc::info_of_pid_nolock(me_pid, &me) ? me.comm : "?");
     }
     if (strcmp(me_comm, "launchd") == 0 || strcmp(me_comm, "SpringBoard") == 0) {
       static thread_local uint32_t last_name = 0xffffffffu;
@@ -1469,7 +1469,7 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
             if (too_pid != proc::self_pid()) {
               too_pid = proc::self_pid();
               proc::Info me;
-              snprintf(too_comm, sizeof too_comm, "%s", proc::info_of_pid(too_pid, &me) ? me.comm : "?");
+              snprintf(too_comm, sizeof too_comm, "%s", proc::info_of_pid_nolock(too_pid, &me) ? me.comm : "?");
             }
             const bool watched = strcmp(too_comm, "SpringBoard") == 0 || strcmp(too_comm, "launchd") == 0;
             static std::atomic<uint32_t> dropped_logged{0};
@@ -1516,7 +1516,7 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
           // Where launchd waits, once per port it waits on rather than once per loop turn: a
           // blocked launchd that never reaches the port is the other half of the same question.
           proc::Info who;
-          if (proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "launchd") == 0) {
+          if (proc::info_of_pid_nolock(proc::self_pid(), &who) && strcmp(who.comm, "launchd") == 0) {
             static thread_local uint32_t last_wait_port = 0;
             if (name != last_wait_port) {
               last_wait_port = name;
@@ -1533,7 +1533,7 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
         // --log enter with --only SpringBoard: every message SpringBoard takes, and from whom,
         // so the point where senders stop says what it is waiting for.
         proc::Info who;
-        if (proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "SpringBoard") == 0)
+        if (proc::info_of_pid_nolock(proc::self_pid(), &who) && strcmp(who.comm, "SpringBoard") == 0)
           logf("sb recv from %d id %u port %u", got->sender_pid, got->id, name);
       }
       {
@@ -1546,7 +1546,7 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
         if (who_pid != proc::self_pid()) {
           who_pid = proc::self_pid();
           proc::Info who;
-          snprintf(who_comm, sizeof who_comm, "%s", proc::info_of_pid(who_pid, &who) ? who.comm : "?");
+          snprintf(who_comm, sizeof who_comm, "%s", proc::info_of_pid_nolock(who_pid, &who) ? who.comm : "?");
         }
         // bluetoothd is in the list because SpringBoard's last messages in a boot are a display
         // configuration addressed to it: whether it ever takes one decides between "the service
@@ -1972,7 +1972,7 @@ uint32_t kobject_port(mig::Kobj kind, uint64_t data) {
     proc::Info who;
     int pid = proc::self_pid();
     logf("ikernel: pid %d (%s) semaphore_create port %u name %u value %llu", pid,
-         proc::info_of_pid(pid, &who) ? who.comm : "?", id, name, static_cast<unsigned long long>(data));
+         proc::info_of_pid_nolock(pid, &who) ? who.comm : "?", id, name, static_cast<unsigned long long>(data));
   }
   return name;
 }
@@ -1989,7 +1989,7 @@ void kobject_destroy(uint32_t name) {
     proc::Info who;
     int pid = proc::self_pid();
     logf("ikernel: pid %d (%s) kills semaphore port %u (name %u)", pid,
-         proc::info_of_pid(pid, &who) ? who.comm : "?", e->port, name);
+         proc::info_of_pid_nolock(pid, &who) ? who.comm : "?", e->port, name);
   }
   kill_port(e->port);
 }
@@ -2024,7 +2024,7 @@ static Port* semaphore_port(uint32_t name) {
 static void log_sema_miss(const char* what, uint32_t name, uint64_t kr) {
   proc::Info who;
   int pid = proc::self_pid();
-  if (proc::info_of_pid(pid, &who)) logf("ikernel: pid %d (%s) %s %u -> %llu", pid, who.comm, what, name, static_cast<unsigned long long>(kr));
+  if (proc::info_of_pid_nolock(pid, &who)) logf("ikernel: pid %d (%s) %s %u -> %llu", pid, who.comm, what, name, static_cast<unsigned long long>(kr));
   else logf("ikernel: pid %d %s %u -> %llu", pid, what, name, static_cast<unsigned long long>(kr));
 }
 
@@ -2039,7 +2039,7 @@ uint64_t semaphore_destroy(uint32_t name) {
     proc::Info who;
     int pid = proc::self_pid();
     logf("ikernel: pid %d (%s) semaphore_destroy %u (port %u)", pid,
-         proc::info_of_pid(pid, &who) ? who.comm : "?", name, static_cast<uint32_t>(p - g->ports));
+         proc::info_of_pid_nolock(pid, &who) ? who.comm : "?", name, static_cast<uint32_t>(p - g->ports));
   }
   // Mach drops only the caller's reference: the semaphore lives while other threads hold it
   // or wait on it. Killing the port here breaks every waiter, and libdispatch treats the
