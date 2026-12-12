@@ -463,9 +463,20 @@ leaving it to inference.
   next question: launchd's bootstrap answer.
 - next: log the send rights launchd hands out, with the port's owner, so the next boot shows whether
   launchd answers SpringBoard's service lookup with a port owned by bluetoothd.
-- 196751e, run 48927371910: AF_UNIX sockets for real. The refusal is gone (no "socket domain 1"
-  line anywhere), but the boot came up shorter than any boot since the instrumentation work: 6,742
-  lines, no panel frame, and it stops where launchd's port 664 has a backlog of 8. One run cannot
-  tell a regression from the variance that has been in every boot, so this is reverted in the next
-  commit and the same code is run again: if the boot comes back to ~99,000 lines the AF_UNIX change
-  is implicated, and if it stalls early again the variance is the thing to chase.
+- c6823f4, run 48925916700: launchd's hand-outs logged with the port's owner. Killed the
+  "backboardd lookup answered with the wrong service" theory: the backboard lookup is answered
+  correctly ("ipc: launchd hands out a send right to port 795 (owner backboardd pid 32)"), and the
+  hand-outs to bluetoothd are bluetoothd asking for its own service port. What remains is the churn:
+  bluetoothd exits status 1 and is respawned about every 1,400 log lines, and SpringBoard sends its
+  display configuration to each new instance's port.
+- this change: AF_UNIX sockets are real now. open_socket accepts domain 1 (stream and datagram) and
+  bind/connect resolve the guest path under the guest root. This is the socket bluetoothd and
+  BlueTool ask for and are refused ("socket domain 1 type 2 protocol 0"), which is why they exit 1
+  and why the port churn never stops. getsockname/getpeername on a UNIX socket still report nothing
+  (Address::write covers AF_INET and AF_INET6 only), which is the next thing to fix if a program
+  needs its own address back.
+- 8f11264, run 48928788423: the revert. A/B settled it: without the AF_UNIX change the boot is
+  104,432 lines with a panel frame; with it, 6,742 lines and no frame. So the change shortens the
+  boot rather than the reverse, and it is re-landed here together with a line per AF_UNIX bind and
+  connect ("ipc unix: <comm> pid N binds|connects <host path>: ok|error") so the next boot shows
+  what the daemons actually do with the socket that used to be refused.

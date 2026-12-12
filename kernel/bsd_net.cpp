@@ -21,6 +21,7 @@
 #include "kevent.h"
 #include "log.h"
 #include "memobj.h"
+#include "path.h"
 #include "proc.h"
 #include "trap.h"
 #include "vm.h"
@@ -83,6 +84,26 @@ struct Address {
     if (size < 2) return d::EINVAL_;
     if (!vm::range_in_guest(addr, size)) return d::EFAULT_;
     auto* src = gp<uint8_t>(addr);
+    if (src[1] == 1) {
+      // AF_UNIX: the path is a guest path and the socket file lives under the guest root, so it
+      // is resolved here and the host sees the host path. bluetoothd and BlueTool are the
+      // programs that need this, and their sockets are the ones that never existed before.
+      if (size < sizeof(sockaddr_un)) return d::EINVAL_;
+      char guest[108];
+      size_t n = std::min(sizeof guest - 1, static_cast<size_t>(size) - 2);
+      memcpy(guest, src + 2, n);
+      guest[n] = 0;
+      if (!guest[0]) return d::EINVAL_;  // an abstract name has no path and no place here
+      char host[path::kMax];
+      if (int e = path::resolve(guest, false, host)) return e;
+      auto* out = reinterpret_cast<sockaddr_un*>(&storage);
+      memset(out, 0, sizeof *out);
+      out->sun_family = AF_UNIX;
+      if (strlen(host) >= sizeof out->sun_path) return d::ENAMETOOLONG_;
+      snprintf(out->sun_path, sizeof out->sun_path, "%s", host);
+      len = sizeof(sockaddr_un);
+      return 0;
+    }
     int family = src[1] == 2 ? AF_INET : src[1] == 30 ? AF_INET6 : AF_UNSPEC;
     if (!family) return d::EAFNOSUPPORT_;
     len = family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
@@ -205,7 +226,16 @@ Sys open_socket(int domain, int type, int protocol) {
     // socket cannot start, and the pid is what ties it to the exit that follows.
     proc::Info who;
     const bool known = proc::info_of_pid(proc::self_pid(), &who);
-    ILOG(kMissing, "socket domain %d type %d protocol %d (pid %d %s): refused, EAFNOSUPPORT", domain, type,
+    if (domain == 1) {
+    // AF_UNIX: bluetoothd and BlueTool open a datagram socket here and exit status 1 when it is
+    // refused, over and over, which is what churns their ports through the boot. The socket is a
+    // real one; bind and connect resolve its path under the guest root (Address::read).
+    if ((type & 0xf) != SOCK_STREAM && (type & 0xf) != SOCK_DGRAM) return Sys::fail(d::EPROTONOSUPPORT_);
+    int fd = socket(AF_UNIX, type, 0);
+    if (fd >= 0) set_inert_ctl(fd, false);
+    return host(fd);
+  }
+  ILOG(kMissing, "socket domain %d type %d protocol %d (pid %d %s): refused, EAFNOSUPPORT", domain, type,
          protocol, proc::self_pid(), known ? who.comm : "?");
   }
   return Sys::fail(d::EAFNOSUPPORT_);
@@ -545,6 +575,17 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         *out = Sys::ok();  // PF_SYSTEM control socket
       else if (e) *out = Sys::fail(e);
       else *out = n == B_bind ? host(bind(fd, addr.ptr(), addr.len)) : connect_socket(fd, addr);
+      // The AF_UNIX path is new, and the boot that carried it came up far shorter than the one
+      // without it, so what the daemons do with the socket is worth a line each: the path the host
+      // sees, and what the call returned.
+      if (addr.storage.ss_family == AF_UNIX) {
+        proc::Info me;
+        const bool known = proc::info_of_pid(proc::self_pid(), &me);
+        logf("ipc unix: %s pid %d %s %s: %s", known ? me.comm : "?", proc::self_pid(),
+             n == B_bind ? "binds" : "connects",
+             reinterpret_cast<sockaddr_un*>(addr.ptr())->sun_path,
+             out->err ? strerror(static_cast<int>(out->err)) : "ok");
+      }
       return true;
     }
     case B_getsockname: case B_getpeername: case B_recvfrom: case B_recvfrom_nocancel: {
