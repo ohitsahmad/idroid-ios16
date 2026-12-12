@@ -1976,7 +1976,7 @@ uint32_t kobject_port(mig::Kobj kind, uint64_t data) {
   g->ports[id].kobj_data = data;
   if (kind == mig::Kobj::kThread) {
     g->thread_tid[id] = static_cast<uint32_t>(gettid());
-    g->thread_tid_pid[id] = proc::self_pid();
+    g->thread_tid_pid[id] = static_cast<int32_t>(getpid());  // host pid: /proc reports host tgids
     g->thread_tid_gen[id] = g->ports[id].gen;
   }
   g->ports[id].srights = 1;
@@ -2044,8 +2044,8 @@ void kobject_destroy(uint32_t name) {
     const char* verdict = p.gen != made_gen ? "a recycled slot (stale entry)"
                           : now_tgid != made_pid ? "a REUSED tid (that tid is another process's thread now)"
                                                  : "this thread's own port";
-    logf("ikernel: pid %d (%s) kills thread port %u (name %u) of tid %u made by pid %d in slot gen %u "
-         "(now gen %u, tid now in tgid %ld): %s, thread is %s, %d send rights",
+    logf("ikernel: pid %d (%s) kills thread port %u (name %u) of tid %u made in host pid %d, slot gen %u "
+         "(now gen %u, tid now in host tgid %ld): %s, thread is %s, %d send rights",
          pid, proc::info_of_pid_nolock(pid, &who) ? who.comm : "?", e->port, name, tid, made_pid, made_gen,
          p.gen, now_tgid, verdict, alive ? "STILL RUNNING" : "gone", static_cast<int>(p.srights));
   }

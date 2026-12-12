@@ -767,3 +767,13 @@ leaving it to inference.
   the thread group that tid lives in now, and says which of three things it is: "this thread's own
   port", "a REUSED tid (that tid is another process's thread now)", or "a recycled slot (stale
   entry)". No fix in this commit, only the discriminator.
+- 7510f39, run 48979650761: the discriminator ran, and its verdict is wrong. 117,108 lines, no
+  "os_unfair_lock is corrupt" line, no crash, "Timed out waiting..." and "ikernel exit status 137"
+  at the window's end, SpringBoard back to five lines, 95 kill lines - and all 95 said "a REUSED
+  tid". They cannot all be that, and the line shows why:
+    pid 3 (fsck_apfs) kills thread port 59 (name 7939) of tid 5332 made by pid 3 in slot gen 1 (now gen 1, tid now in tgid 5332): a REUSED tid ...
+  "made by pid 3" is a GUEST pid (proc::self_pid) and "tgid 5332" is a HOST pid from /proc, so the
+  two were never comparable: the verdict compared 3 with 5332 and called every port reused.
+- this change: the creating process is recorded as its host pid (getpid), the number /proc
+  reports, so the three verdicts mean what they say. No fix yet: the fault is still unknown,
+  because the instrument that was to name it was measuring two different things.
