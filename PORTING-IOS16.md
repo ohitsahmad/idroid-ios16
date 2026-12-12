@@ -506,3 +506,11 @@ leaving it to inference.
 - this change: launchd's hand-outs now name the client that received the right as well as the port's
   owner, so the next boot says whether the port SpringBoard gets for its window-server connection is
   owned by backboardd or by a Bluetooth daemon.
+- ca4fd37, run 48936619320: launchd's hand-outs named their client. Within that one boot: 14
+  hand-outs went to SpringBoard, owned by launchd (7), SpringBoard itself (2), backboardd (2),
+  MobileGestaltHelper, distnoted and containermanager (1 each), and none by a Bluetooth daemon. So
+  launchd is not the one pointing SpringBoard at bluetoothd, and the port SpringBoard sends its
+  display configuration to came from somewhere else. That boot also froze (6 watchdog dumps), so it
+  is one sample of a variable system and none of this is settled by it alone.
+- this change: a carried receive right now names the receiving program and the port's owner, so one
+  boot can say how SpringBoard came to hold a port whose owner is a Bluetooth daemon.

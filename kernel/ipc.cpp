@@ -772,9 +772,22 @@ void enqueue(uint32_t id, Msg* m) {
   }
   if (log_on(Log::kLoad)) {
     for (uint32_t i = 0; i < m->ndesc; ++i) {
-      if ((m->descs[i].type == 0 || m->descs[i].type == 4) && m->descs[i].right == R_RECEIVE)
-        logf("ipc: msg id %#x from pid %d carries receive right of port %u to port %u (recv task %d, kind %d)",
-             m->id, m->sender_pid, m->descs[i].port, id, p.recv_task, static_cast<int>(p.kind));
+      if ((m->descs[i].type == 0 || m->descs[i].type == 4) && m->descs[i].right == R_RECEIVE) {
+        // Who received it as well as who sent it: a port whose owner is a Bluetooth daemon and whose
+        // holder is SpringBoard is the shape to explain, and this line is where that is decided.
+        int32_t cp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
+        char ccomm[20] = "?";
+        proc::Info ci;
+        if (cp > 0 && proc::info_of_pid(cp, &ci)) snprintf(ccomm, sizeof ccomm, "%s", ci.comm);
+        const Port& op = g->ports[m->descs[i].port];
+        int32_t opid = op.recv_task >= 0 && g->tasks[op.recv_task].used ? g->tasks[op.recv_task].pid : -1;
+        char ocomm[20] = "?";
+        proc::Info oi;
+        if (opid > 0 && proc::info_of_pid(opid, &oi)) snprintf(ocomm, sizeof ocomm, "%s", oi.comm);
+        logf("ipc: msg id %#x from pid %d carries receive right of port %u (owner %s pid %d) to %s pid %d "
+             "(recv task %d, kind %d)",
+             m->id, m->sender_pid, m->descs[i].port, ocomm, opid, ccomm, cp, p.recv_task, static_cast<int>(p.kind));
+      }
       // A send right handed out by launchd is a service being given to a client, and the port's
       // owner is the whole question: SpringBoard ends the boot sending a display configuration to
       // whatever launchd answered its lookup with, and that task never takes it.
