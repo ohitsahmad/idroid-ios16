@@ -727,3 +727,22 @@ leaving it to inference.
   there would change what thread routines receive; that is a risk this commit removes without
   losing the naming. Whether it is what trapped in sample 2 is not established, and the next boot
   is the test.
+- d4cb09d, samples 1 and 2 side by side: the death is a race on identical code, and it is our bug.
+  The dying boots carry a crash report that names it (run 48972839206, and again on e075acb in run
+  48973662950):
+    ikernel: guest breakpoint (brk) (/sbin/launchd pid 1): signal 5 code 1 pc 0x1e6dd4244 lr 0x1e6dcf02c
+    frame  0 0x1954b5858 ... frame 14 0x1e6e65b7c
+    libsystem_platform.dylib's message: BUG IN CLIENT OF LIBPLATFORM: os_unfair_lock is corrupt, or owner thread exited without unlocking
+  So launchd does not die at random: libplatform resolved an owner out of a lock word, found that
+  thread's port dead, and aborted launchd on purpose. A thread port that dies under a live thread,
+  or a thread that exits holding a lock, is on our side of the line.
+  The measurement that separates the boot that lived from the two that died: in 48970930776 port 14
+  dies at line 6,638 with 259 send rights and xpcproxy never exits (zero "xpcproxy) exits status",
+  it execs into its service); in 48972839206 and 48973662950 port 14 dies at lines 1,321 and 1,311
+  with 9 and 10 send rights, about thirty lines after xpcproxy starts, and xpcproxy then sends to
+  that dead name and exits 0x4200 before launchd's brk. The failed send is a symptom of the early
+  port death, not its cause.
+- e075acb, this change: kobject_destroy logs a thread port's death with the tid it belonged to,
+  whether that thread is STILL RUNNING or gone at that moment, and the port's send-right count, so
+  the next boot names the thread whose port dies under a lock instead of leaving libplatform's
+  sentence as the only evidence.

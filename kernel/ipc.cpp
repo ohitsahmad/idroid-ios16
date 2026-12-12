@@ -1996,6 +1996,29 @@ void kobject_destroy(uint32_t name) {
     logf("ikernel: pid %d (%s) kills semaphore port %u (name %u)", pid,
          proc::info_of_pid_nolock(pid, &who) ? who.comm : "?", e->port, name);
   }
+  // A thread port dying is the one event libplatform cannot survive: it resolves a lock word's
+  // owner to a thread port, and a dead port there reads as "os_unfair_lock is corrupt, or owner
+  // thread exited without unlocking", which aborts the process. So the tid it belonged to, whether
+  // that thread still runs, and how many names the port still has are logged while they exist.
+  if (p.kobj == mig::Kobj::kThread) {
+    const uint32_t tid = g->thread_tid[e->port];
+    char path[64];
+    bool alive = false;
+    snprintf(path, sizeof path, "/proc/%u/stat", tid);
+    if (FILE* f = fopen(path, "r")) {
+      char buf[256];
+      if (fgets(buf, sizeof buf, f)) {
+        char* q = strrchr(buf, ')');
+        alive = !(q && q[1] == ' ' && (q[2] == 'Z' || q[2] == 'X'));
+      }
+      fclose(f);
+    }
+    proc::Info who;
+    const int pid = proc::self_pid();
+    logf("ikernel: pid %d (%s) kills thread port %u (name %u) of tid %u, that thread is %s, %d send rights",
+         pid, proc::info_of_pid_nolock(pid, &who) ? who.comm : "?", e->port, name, tid,
+         alive ? "STILL RUNNING" : "gone", static_cast<int>(p.srights));
+  }
   kill_port(e->port);
 }
 
