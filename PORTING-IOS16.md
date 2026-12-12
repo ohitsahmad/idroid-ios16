@@ -142,11 +142,6 @@ block table says those sectors belong to a stored run, not an empty one.
   the ARM64 Android kernel, downloads the IPSW product on an ARM64 Linux runner, and
   attempts a minimal iOS libSystem program. It does not establish a SpringBoard or device boot.
 
-## Rules for this fork
-
-Private repo, free CI where it works (paid minutes approved for macOS if needed). Upstream's
-license and DCO sign-off apply; new files carry `SPDX-License-Identifier: GPL-3.0-or-later`.
-
 ## The display's first real failure: the IOSurface version
 
 backboardd's own log (routed to the boot log with `IDROID_GUEST_STDERR`) says, right after it
