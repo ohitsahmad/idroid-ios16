@@ -2044,10 +2044,15 @@ void kobject_destroy(uint32_t name) {
     const char* verdict = p.gen != made_gen ? "a recycled slot (stale entry)"
                           : now_tgid != made_pid ? "a REUSED tid (that tid is another process's thread now)"
                                                  : "this thread's own port";
-    logf("ikernel: pid %d (%s) kills thread port %u (name %u) of tid %u made in host pid %d, slot gen %u "
-         "(now gen %u, tid now in host tgid %ld): %s, thread is %s, %d send rights",
-         pid, proc::info_of_pid_nolock(pid, &who) ? who.comm : "?", e->port, name, tid, made_pid, made_gen,
-         p.gen, now_tgid, verdict, alive ? "STILL RUNNING" : "gone", static_cast<int>(p.srights));
+    // Whether the thread killing the port is the port's own thread: a thread tearing down its own
+    // port on the way out is ordinary, and a thread killing another thread's port while that
+    // thread still runs is the state libplatform cannot survive.
+    const uint32_t killer = static_cast<uint32_t>(gettid());
+    logf("ikernel: pid %d (%s) thread %u kills thread port %u (name %u) of tid %u made in host pid %d, slot gen %u "
+         "(now gen %u, tid now in host tgid %ld): %s, killer is %s, thread is %s, %d send rights",
+         pid, proc::info_of_pid_nolock(pid, &who) ? who.comm : "?", killer, e->port, name, tid, made_pid, made_gen,
+         p.gen, now_tgid, verdict, killer == tid ? "the port's own thread" : "ANOTHER THREAD",
+         alive ? "STILL RUNNING" : "gone", static_cast<int>(p.srights));
   }
   kill_port(e->port);
 }

@@ -777,3 +777,15 @@ leaving it to inference.
 - this change: the creating process is recorded as its host pid (getpid), the number /proc
   reports, so the three verdicts mean what they say. No fix yet: the fault is still unknown,
   because the instrument that was to name it was measuring two different things.
+- 7034f7e, run 48981496607: real verdicts at last, and they point somewhere unexpected. 116,459
+  lines, no corrupt-lock abort, SpringBoard five lines, 95 kill lines:
+    94 "this thread's own port", 1 "a REUSED tid"
+    ikernel: pid 3 (fsck_apfs) kills thread port 59 (name 7939) of tid 5725 made in host pid 5725, slot gen 1 (now gen 1, tid now in host tgid 5725): this thread's own port, thread is STILL RUNNING, 1 send rights
+    ikernel: pid 47 (mediaserverd) kills thread port 24655 (name 488451) of tid 6328 made in host pid 5943 ... a REUSED tid ..., thread is gone
+  So the common case is a process killing a thread port whose thread is still running, in its own
+  process, which is what a thread tearing its own port down on the way out looks like from here -
+  but the line cannot yet tell that apart from a thread killing another thread's port, which is the
+  fault that matters.
+- this change: the kill line carries the killing thread's id and says whether it is "the port's own
+  thread" or "ANOTHER THREAD". Without that the 94 same-process kills cannot be separated into
+  ordinary teardown and a cross-thread kill under a live thread.
