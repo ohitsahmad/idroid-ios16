@@ -786,8 +786,15 @@ void enqueue(uint32_t id, Msg* m) {
         char ocomm[20] = "?";
         proc::Info oi;
         if (op > 0 && proc::info_of_pid(op, &oi)) snprintf(ocomm, sizeof ocomm, "%s", oi.comm);
-        logf("ipc: launchd hands out a %s right to port %u (owner %s pid %d) in msg id %#x to port %u",
-             m->descs[i].right == R_SEND ? "send" : "send-once", port, ocomm, op, m->id, id);
+        // The client too: the question is not only who owns the right but who received it, since
+        // SpringBoard ends a boot waiting on a port that belongs to a Bluetooth daemon.
+        const Port& d = g->ports[id];
+        int32_t cp = d.recv_task >= 0 && g->tasks[d.recv_task].used ? g->tasks[d.recv_task].pid : -1;
+        char ccomm[20] = "?";
+        proc::Info ci;
+        if (cp > 0 && proc::info_of_pid(cp, &ci)) snprintf(ccomm, sizeof ccomm, "%s", ci.comm);
+        logf("ipc: launchd hands out a %s right to port %u (owner %s pid %d) in msg id %#x to %s pid %d",
+             m->descs[i].right == R_SEND ? "send" : "send-once", port, ocomm, op, m->id, ccomm, cp);
       }
     }
   }

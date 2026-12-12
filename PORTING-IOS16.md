@@ -498,3 +498,11 @@ leaving it to inference.
 - this change: the watchdog dump now names, for every blocked port, the pid that owns its receive
   right and how many messages are queued, read without the lock. A frozen boot then shows whether
   the port everything waits on belongs to a process that is itself parked.
+- 83dc74d, run 48935221900: no watchdog line at all, so that boot never froze: 116,672 lines and
+  a panel frame, and it still ended with SpringBoard parked. So there are two distinct endgames: a
+  frozen kernel (watchdog) and a live kernel with SpringBoard waiting. In this one bluetoothd does
+  take the display configuration (20 takes of id 268435456 from pid 24), and SpringBoard's last act
+  is still a display configuration to the newest bluetoothd instance, unanswered.
+- this change: launchd's hand-outs now name the client that received the right as well as the port's
+  owner, so the next boot says whether the port SpringBoard gets for its window-server connection is
+  owned by backboardd or by a Bluetooth daemon.
