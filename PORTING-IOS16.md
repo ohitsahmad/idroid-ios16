@@ -489,3 +489,12 @@ leaving it to inference.
 - this change: a watchdog. If nothing is logged for fifteen seconds, it dumps every process and
   every thread parked in a receive, taking no lock and reading only atomics, so the dump survives
   whatever stopped the log.
+- 1b696bc, run 48933768106: the watchdog works. This boot was a long one (99,956 lines, panel
+  frame captured) and the watchdog still fired: "ikernel: watchdog: no log line for 15s: the boot is
+  frozen, not quiet", then a dump of every process. launchd had taken 12,365 messages and was parked
+  ("pid 1 launchd thread 6629 blocked receiving on 0x80301f03"), SpringBoard had taken 1,512 and its
+  last MIG was 3240 (mach_port_is_connection_for_service), and so was that of configd, powerd,
+  WirelessRadioMan and most of the rest: they all call it and then park.
+- this change: the watchdog dump now names, for every blocked port, the pid that owns its receive
+  right and how many messages are queued, read without the lock. A frozen boot then shows whether
+  the port everything waits on belongs to a process that is itself parked.

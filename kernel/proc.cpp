@@ -902,8 +902,12 @@ void dump_frozen_state(const char* why) {
     for (int k = 0; k < 16; ++k) {
       const uint32_t port = p.blocked_port[k].load(std::memory_order_relaxed);
       if (!port) continue;
-      logf("ikernel: watchdog: pid %d %s thread %u blocked receiving on %#x", p.pid, p.comm,
-           p.blocked_tid[k].load(std::memory_order_relaxed), port);
+      int32_t owner = -1;
+      uint32_t queued = 0;
+      const bool known = ipc::owner_nolock(port, &owner, &queued);
+      logf("ikernel: watchdog: pid %d %s thread %u blocked receiving on %#x: %s, owner pid %d, queued %u", p.pid,
+           p.comm, p.blocked_tid[k].load(std::memory_order_relaxed), port, known ? "known" : "no such name", owner,
+           queued);
     }
   }
 }

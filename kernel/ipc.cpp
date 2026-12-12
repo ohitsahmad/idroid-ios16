@@ -2383,6 +2383,15 @@ int port_type(uint32_t name, uint32_t* type) {
   return 0;
 }
 
+bool owner_nolock(uint32_t name, int32_t* owner_pid, uint32_t* queued) {
+  Entry* e = entry(name);
+  if (!e) return false;
+  const Port& p = g->ports[e->port];
+  if (owner_pid) *owner_pid = (p.recv_task >= 0 && g->tasks[p.recv_task].used) ? g->tasks[p.recv_task].pid : -1;
+  if (queued) *queued = p.count;
+  return true;
+}
+
 bool describe_name(uint32_t name, int32_t* owner_pid, bool* is_set, uint32_t* queued) {
   IpcHold h;
   Entry* e = entry(name);
