@@ -909,6 +909,41 @@ bool activity_of_pid(int32_t pid, Activity* out) {
 // thread parked on something, and which guest thread that is cannot be read from /proc/self/task,
 // because every guest process is its own host process and only the caller's own threads are there.
 // The futex address, mapped to a port where one owns it, says what the thread waits for.
+// What the lock word's owner thread id is now: a thread that is gone, or one that is alive and
+// whose process says whether the id still means the thread that took the lock. Thread ids are
+// reused, so an id that belongs to a different program is a lock whose owner died and whose id
+// came back, which the lock's own recovery cannot tell from a live holder.
+void owner_note(uint32_t tid, char* out, size_t n) {
+  char path[64], buf[512];
+  snprintf(path, sizeof path, "/proc/%u/comm", tid);
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    snprintf(out, n, "owner tid %u is gone", tid);
+    return;
+  }
+  ssize_t got = read(fd, buf, sizeof buf - 1);
+  close(fd);
+  char comm[40] = "?";
+  if (got > 0) {
+    buf[got] = 0;
+    for (char* q = buf; *q; ++q)
+      if (*q == '\n') *q = 0;
+    snprintf(comm, sizeof comm, "%s", buf);
+  }
+  long tgid = -1;
+  snprintf(path, sizeof path, "/proc/%u/status", tid);
+  if (FILE* f = fopen(path, "r")) {
+    while (fgets(buf, sizeof buf, f)) {
+      if (strncmp(buf, "Tgid:", 5) == 0) {
+        tgid = strtol(buf + 5, nullptr, 10);
+        break;
+      }
+    }
+    fclose(f);
+  }
+  snprintf(out, n, "owner tid %u alive as %s in tgid %ld", tid, comm, tgid);
+}
+
 uint64_t table_lock_addr() { return reinterpret_cast<uint64_t>(&g->lock.s_); }
 uint32_t table_lock_owner() { return g->lock.s_.load(std::memory_order_relaxed); }
 
@@ -948,9 +983,11 @@ void log_thread_parks(const Proc& p) {
       // frozen boot says not only who waits but who holds it.
       if (nr == 98 /*futex*/ && (a0 == ipc::lock_addr() || a0 == table_lock_addr())) {
         const bool is_ipc = a0 == ipc::lock_addr();
-        logf("ikernel: watchdog: pid %d %s thread %s%s:%c:%ld@%s lock(owner tid %u)", p.pid, p.comm, de->d_name,
-             is_main ? "!" : "", state, nr, is_ipc ? "ipc" : "process table",
-             is_ipc ? ipc::lock_owner() : table_lock_owner());
+        const uint32_t word = is_ipc ? ipc::lock_owner() : table_lock_owner();
+        char note[160];
+        owner_note(word & 0x3fffffffu, note, sizeof note);
+        logf("ikernel: watchdog: pid %d %s thread %s%s:%c:%ld@%s lock(word %#x, %s)", p.pid, p.comm, de->d_name,
+             is_main ? "!" : "", state, nr, is_ipc ? "ipc" : "process table", word, note);
         if (++shown >= 6) break;
         continue;
       }

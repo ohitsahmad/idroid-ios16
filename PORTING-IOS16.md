@@ -652,3 +652,15 @@ leaving it to inference.
   table's, and prints the owner thread id held in the lock word (shm::Lock's word is the owner's
   tid), so a frozen boot says who holds the lock everyone is queued on instead of only who is
   queued.
+- b30879c, run 48957153480: froze at 13,227 lines, and the dump named the locks everyone queues on.
+    ikernel: watchdog: pid 1 launchd thread 5043!:S:98@ipc lock(owner tid 2147488763)
+    ikernel: watchdog: pid 23 SpringBoard thread 5089!:S:98@process table lock(owner tid 2147488707)
+  Nineteen threads in that dump queue on the IPC lock (word 2147488763 = FUTEX_WAITERS | tid 5115) and
+  four on the process table's (word 2147488707 = FUTEX_WAITERS | tid 5059). Neither 5115 nor 5059
+  appears anywhere in the dump as a parked thread, so the holder is not one of the threads waiting.
+- this change: every lock line now says what that owner id is now: gone, or alive with the comm and
+  thread group of whoever holds the id. shm::Lock's own recovery takes the lock when a 100 ms wait
+  times out and thread_alive(owner) is false (shm.cpp), so two readings are left and this line
+  separates them: an owner that is gone means the recovery is not firing, and an owner id alive under
+  a different program means the id was reused after the holder died, which thread_alive cannot tell
+  from a live holder.
