@@ -43,6 +43,23 @@ namespace {
 
 // Logged every 15 s with --log missing: the guest processes that run (pid, name, parent), so
 // a boot that does not reach the Home Screen says which daemons are up.
+// Nothing logged for 15 s while the boot is running is a frozen boot, not a quiet one.
+void* log_watchdog(void*) {
+  uint64_t last = log_lines();
+  int quiet = 0;
+  for (;;) {
+    sleep(5);
+    const uint64_t now = log_lines();
+    if (now != last) {
+      last = now;
+      quiet = 0;
+      continue;
+    }
+    if (++quiet == 3) proc::dump_frozen_state("no log line for 15s: the boot is frozen, not quiet");
+  }
+  return nullptr;
+}
+
 void* boot_status(void*) {
   for (;;) {
     sleep(15);
@@ -285,6 +302,12 @@ int main(int argc, char** argv) {
   if (log_on(Log::kMissing)) {
     pthread_t status;
     if (pthread_create(&status, nullptr, boot_status, nullptr) == 0) pthread_detach(status);
+    // The other half of a boot sample: when the log stops entirely. Some boots stop in the first
+    // seconds with no status line at all, which is not a guest that stalls but a boot where
+    // nothing is running any more, so a silent log for 15 s gets a lock-free dump of every
+    // process and every thread parked in a receive.
+    pthread_t watch;
+    if (pthread_create(&watch, nullptr, log_watchdog, nullptr) == 0) pthread_detach(watch);
   }
   memobj::init();
   iosurface::init();

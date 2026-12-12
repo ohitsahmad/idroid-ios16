@@ -480,3 +480,12 @@ leaving it to inference.
   boot rather than the reverse, and it is re-landed here together with a line per AF_UNIX bind and
   connect ("ipc unix: <comm> pid N binds|connects <host path>: ok|error") so the next boot shows
   what the daemons actually do with the socket that used to be refused.
+- 82f697b, runs 48930236605 and 48931633038: the same commit twice. 8,401 lines and no panel
+  frame, then 110,533 lines with a frame. That settles the variance question: the same tree produces
+  both, so every A/B I ran tonight on single samples was noise, and the AF_UNIX change was never
+  implicated. The short boots also have zero "boot:" status dumps in them, where a long boot has 80,
+  which means the whole kernel stops logging inside the first fifteen seconds: a frozen boot, not a
+  stalled guest. That is the failure mode to chase before anything else.
+- this change: a watchdog. If nothing is logged for fifteen seconds, it dumps every process and
+  every thread parked in a receive, taking no lock and reading only atomics, so the dump survives
+  whatever stopped the log.

@@ -75,6 +75,9 @@ struct Activity {
 void note_recv_wait(uint32_t port_name);
 void note_recv_done();
 void note_mig(uint32_t id);
+// A dump that takes no lock and reads only the atomics: for a boot that has stopped logging,
+// where the thing that stopped it may be holding the table's lock.
+void dump_frozen_state(const char* why);
 void note_syscall(uint32_t nr);
 void note_trap(uint32_t nr);
 // The receive a process last asked for (name and options), recorded at entry: a process

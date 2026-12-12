@@ -4,6 +4,7 @@
 
 #include <sys/stat.h>
 
+#include <atomic>
 #include <cstring>
 
 #include <cstdio>
@@ -18,6 +19,7 @@ namespace idroid {
 // are unconditional.
 uint32_t g_log_mask = 0;
 char g_log_only[256];
+std::atomic<uint64_t> g_lines{0};
 namespace {
 uint32_t g_full = 0;
 }
@@ -74,7 +76,10 @@ void vlogf(const char* fmt, va_list ap) {
   if (n == 0 || buf[n - 1] != '\n') buf[n++] = '\n';
   ssize_t ignored = write(kLogFd, buf, n);
   (void)ignored;
+  g_lines.fetch_add(1, std::memory_order_relaxed);
 }
+
+uint64_t log_lines() { return g_lines.load(std::memory_order_relaxed); }
 
 void logf(const char* fmt, ...) {
   va_list ap;

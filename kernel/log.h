@@ -34,6 +34,8 @@ void log_init();
 bool is_log_file(int fd, const char* path = nullptr);
 inline bool log_on(Log l) { return (g_log_mask & static_cast<uint32_t>(l)) != 0; }
 
+// A monotonic count of log lines, so a watchdog can tell a quiet boot from a frozen one.
+uint64_t log_lines();
 void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void vlogf(const char* fmt, va_list ap);
 [[noreturn]] void fatal(const char* fmt, ...) __attribute__((format(printf, 1, 2)));

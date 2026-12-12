@@ -889,6 +889,25 @@ bool activity_of_pid(int32_t pid, Activity* out) {
   return true;
 }
 
+void dump_frozen_state(const char* why) {
+  // No lock and no allocation: every field read here is an atomic or a value that does not change
+  // while a process lives, because this runs when something has stopped the log.
+  logf("ikernel: watchdog: %s", why);
+  for (int i = 0; i < kMaxProcs; ++i) {
+    Proc& p = g->procs[i];
+    if (!p.used) continue;
+    logf("ikernel: watchdog: pid %d %s task %d host %d exited %d wait %#x recvs %u mig %u", p.pid, p.comm, p.task,
+         p.host_pid, p.exited ? 1 : 0, p.wait_port.load(std::memory_order_relaxed),
+         p.recvs.load(std::memory_order_relaxed), p.last_mig.load(std::memory_order_relaxed));
+    for (int k = 0; k < 16; ++k) {
+      const uint32_t port = p.blocked_port[k].load(std::memory_order_relaxed);
+      if (!port) continue;
+      logf("ikernel: watchdog: pid %d %s thread %u blocked receiving on %#x", p.pid, p.comm,
+           p.blocked_tid[k].load(std::memory_order_relaxed), port);
+    }
+  }
+}
+
 void note_mig(uint32_t id) {
   Proc& p = self();
   p.last_mig.store(id, std::memory_order_relaxed);
