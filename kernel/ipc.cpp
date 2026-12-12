@@ -2049,10 +2049,17 @@ void kobject_destroy(uint32_t name) {
     // thread still runs is the state libplatform cannot survive.
     const uint32_t killer = static_cast<uint32_t>(gettid());
     logf("ikernel: pid %d (%s) thread %u kills thread port %u (name %u) of tid %u made in host pid %d, slot gen %u "
-         "(now gen %u, tid now in host tgid %ld): %s, killer is %s, thread is %s, %d send rights",
+         "(now gen %u, tid now in host tgid %ld): %s, killer is %s, thread is %s, %d send rights%s",
          pid, proc::info_of_pid_nolock(pid, &who) ? who.comm : "?", killer, e->port, name, tid, made_pid, made_gen,
          p.gen, now_tgid, verdict, killer == tid ? "the port's own thread" : "ANOTHER THREAD",
-         alive ? "STILL RUNNING" : "gone", static_cast<int>(p.srights));
+         alive ? "STILL RUNNING" : "gone", static_cast<int>(p.srights),
+         (alive && killer != tid) ? ": NOT killed, its thread still runs" : "");
+    // A thread's port must not die under it. libplatform resolves a lock word's owner to a thread
+    // port and aborts the process when that port is dead ("os_unfair_lock is corrupt, or owner
+    // thread exited without unlocking"), so a port killed by another thread while its owner still
+    // runs turns a live thread into a dead lock owner. The port is left alone here; it dies with
+    // its thread, on that thread's own bsdthread_terminate, or with the task.
+    if (alive && killer != tid) return;
   }
   kill_port(e->port);
 }

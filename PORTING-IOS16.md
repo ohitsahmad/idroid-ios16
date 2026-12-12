@@ -789,3 +789,14 @@ leaving it to inference.
 - this change: the kill line carries the killing thread's id and says whether it is "the port's own
   thread" or "ANOTHER THREAD". Without that the 94 same-process kills cannot be separated into
   ordinary teardown and a cross-thread kill under a live thread.
+- c526447, run 48982868733: the fork is settled. 117,562 lines, no corrupt-lock abort, SpringBoard
+  five lines, 97 kill lines: 82 "killer is ANOTHER THREAD", 15 "killer is the port's own thread".
+    ikernel: pid 3 (fsck_apfs) thread 4578 kills thread port 60 (name 8195) of tid 4576 made in host pid 4576, slot gen 1 (now gen 1, tid now in host tgid 4576): this thread's own port, killer is ANOTHER THREAD, thread is STILL RUNNING, 1 send rights
+    ikernel: pid 38 (fseventsd) thread 4673 kills thread port 1301 (name 10755) of tid 4618 made in host pid 4618 ... killer is ANOTHER THREAD, thread is STILL RUNNING
+  So the fault is the one that matters: a live thread's port is killed by a different thread, which
+  is exactly the state libplatform cannot survive, because it turns a live thread into a dead lock
+  owner.
+- this change (the fix): kobject_destroy leaves a thread port alone when the thread it belongs to is
+  still running and the killer is not that thread. The port then dies with its thread, on that
+  thread's own bsdthread_terminate, or with the task. The kill line says so when it declines:
+  ": NOT killed, its thread still runs".
