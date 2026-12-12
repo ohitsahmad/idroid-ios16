@@ -90,6 +90,9 @@ void note_unblocked();
 bool activity_of_pid(int32_t pid, Activity* out);
 // The host pids of the guest processes that run (up to cap). Returns how many.
 int host_pids(int32_t* out, int cap);
+// The process table's own lock, for a frozen dump: its word holds the owner's thread id.
+uint64_t table_lock_addr();
+uint32_t table_lock_owner();
 
 // This process's credentials (XNU keeps them per process, across fork and exec).
 struct Cred {

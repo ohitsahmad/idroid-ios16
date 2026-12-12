@@ -2432,6 +2432,9 @@ bool describe_name(uint32_t name, int32_t* owner_pid, bool* is_set, uint32_t* qu
   return true;
 }
 
+uint64_t lock_addr() { return reinterpret_cast<uint64_t>(&g->lock.s_); }
+uint32_t lock_owner() { return g->lock.s_.load(std::memory_order_relaxed); }
+
 int thread_port_state(uint32_t name) {
   IpcHold h;
   Entry* e = entry(name);

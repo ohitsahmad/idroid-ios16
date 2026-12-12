@@ -105,6 +105,10 @@ bool describe_port(uint32_t id, int32_t* owner_pid, uint32_t* queued);
 // dies with the thread (kobject_destroy), so a lock word that names one says whether the thread
 // that took the lock is still there.
 int thread_port_state(uint32_t name);
+// The global IPC lock, for a frozen dump: its word holds the owner's thread id, so a thread
+// parked on it is told from a thread parked on anything else, and the owner can be named.
+uint64_t lock_addr();
+uint32_t lock_owner();
 // The same question without taking the lock, for the watchdog: racy by design, called only when
 // the log has stopped and the lock may be what stopped it.
 bool owner_nolock(uint32_t name, int32_t* owner_pid, uint32_t* queued);

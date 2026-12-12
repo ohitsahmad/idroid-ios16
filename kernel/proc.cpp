@@ -909,6 +909,9 @@ bool activity_of_pid(int32_t pid, Activity* out) {
 // thread parked on something, and which guest thread that is cannot be read from /proc/self/task,
 // because every guest process is its own host process and only the caller's own threads are there.
 // The futex address, mapped to a port where one owns it, says what the thread waits for.
+uint64_t table_lock_addr() { return reinterpret_cast<uint64_t>(&g->lock.s_); }
+uint32_t table_lock_owner() { return g->lock.s_.load(std::memory_order_relaxed); }
+
 void log_thread_parks(const Proc& p) {
   if (p.host_pid <= 0) return;
   char dir[64];
@@ -939,6 +942,17 @@ void log_thread_parks(const Proc& p) {
       if (FILE* g2 = fopen(path, "r")) {
         if (fscanf(g2, "%ld %llx", &nr, &a0) != 2) nr = -1;
         fclose(g2);
+      }
+      // A parked thread's address, named where we can: a port's arrival futex, the IPC lock or
+      // the process table's lock. The two locks carry their owner's thread id in the word, so a
+      // frozen boot says not only who waits but who holds it.
+      if (nr == 98 /*futex*/ && (a0 == ipc::lock_addr() || a0 == table_lock_addr())) {
+        const bool is_ipc = a0 == ipc::lock_addr();
+        logf("ikernel: watchdog: pid %d %s thread %s%s:%c:%ld@%s lock(owner tid %u)", p.pid, p.comm, de->d_name,
+             is_main ? "!" : "", state, nr, is_ipc ? "ipc" : "process table",
+             is_ipc ? ipc::lock_owner() : table_lock_owner());
+        if (++shown >= 6) break;
+        continue;
       }
       uint32_t port = 0;
       const char* what = nullptr;
