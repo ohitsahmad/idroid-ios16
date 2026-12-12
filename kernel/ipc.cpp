@@ -1513,7 +1513,11 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
           proc::Info who;
           snprintf(who_comm, sizeof who_comm, "%s", proc::info_of_pid(who_pid, &who) ? who.comm : "?");
         }
-        if (strcmp(who_comm, "launchd") == 0 || strcmp(who_comm, "SpringBoard") == 0)
+        // bluetoothd is in the list because SpringBoard's last messages in a boot are a display
+        // configuration addressed to it: whether it ever takes one decides between "the service
+        // does not answer" and "the message was addressed to the wrong task".
+        if (strcmp(who_comm, "launchd") == 0 || strcmp(who_comm, "SpringBoard") == 0 ||
+            strcmp(who_comm, "bluetoothd") == 0)
           logf("ipc take: %s pid %d takes id %u on name %#x from pid %d", who_comm, proc::self_pid(), got->id,
                name, got->sender_pid);
       }

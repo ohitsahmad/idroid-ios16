@@ -445,3 +445,11 @@ leaving it to inference.
 - 2026-12-12 morning, first change: SpringBoard's takes are logged as well as launchd's, and a
   receive that does not fit its buffer now names the message, the sender, the size it needs and the
   buffer offered, and says whether it stayed queued or was dropped.
+- b4725d5, run 48922919221: named the too-large receives. Killed the "message lost" theory: every
+  one of SpringBoard's 30 too-large receives is a launchd reply ("id 536870912 from pid 1 needs 4240
+  bytes, buffer 60, kept queued (MACH_RCV_LARGE)") and it takes each one afterwards, 1,558 takes in
+  the boot. What is left is the last exchange: SpringBoard sends id 536870912 and then the display
+  configuration (id 268435456) to what the log calls bluetoothd pid 108, bluetoothd answers the
+  configuration twice, and the log ends with a third configuration sent and no answer.
+- next: bluetoothd's takes are logged too, so the next boot says whether bluetoothd ever takes the
+  message it is being blamed for not answering.
