@@ -800,3 +800,24 @@ leaving it to inference.
   still running and the killer is not that thread. The port then dies with its thread, on that
   thread's own bsdthread_terminate, or with the task. The kill line says so when it declines:
   ": NOT killed, its thread still runs".
+- 556ae5b, samples 1 and 2, runs 48985330696 and 48986699892 (the fix): both boots ran their whole
+  window and neither shows the fault the probe was built for. 114,222 and 118,056 lines, no
+  "os_unfair_lock is corrupt" line, port 14 never dies, xpcproxy never exits, SpringBoard five
+  lines, and the mechanism moved: 56 kill lines with 39 declined in the first, 96 with 80 declined
+  in the second, against 82 cross-thread kills before the fix. What it does not do is separate the
+  fix from the revert, because the two boots of c72d285 were also clean on all three markers.
+- 556ae5b also moved the question. SpringBoard's main thread does not stop after its five log
+  lines: it keeps calling the kernel for another 34,000 lines and its last call is ulock_wait on
+  0x1dda0de98 (log line 49795). The owner in that word is not the main thread, which is what
+  earlier boots were read as saying:
+    ulock wait pid 23 tid 4667 addr 0x1dda0de98 value 0x2602 owner name 0x2603 known 1 owner pid -1
+    ... thread port state 0 owner owner tid 4692 alive as SpringBoard in tgid 4667 (S, parked on
+    0xb400ffa08a60be7c) type 2 timeout 0 ns
+  tid 4692 is a libdispatch worker whose own last call was workq_kernreturn, so it is idle. Either
+  that worker went to sleep holding an unfair lock, or name 0x2603 is a recycled port name and the
+  owner it resolves to is the wrong thread. thread_port_state() returns the port's recorded tid
+  with no generation check (ipc.cpp:2508), so the second cannot be ruled out.
+- this change (instrument): kobject_port logs every thread port SpringBoard creates, with its name,
+  its tid and its slot generation, next to the kill line that already logs its death. A name that
+  appears twice then names two threads on the record, and the recycled-name question above is
+  answered by grep instead of by argument. No fix in this commit.

@@ -1989,6 +1989,19 @@ uint32_t kobject_port(mig::Kobj kind, uint64_t data) {
     logf("ikernel: pid %d (%s) semaphore_create port %u name %u value %llu", pid,
          proc::info_of_pid_nolock(pid, &who) ? who.comm : "?", id, name, static_cast<unsigned long long>(data));
   }
+  if (kind == mig::Kobj::kThread) {
+    // A lock word names a thread port, so the name is the whole of the owner's identity. A name
+    // that is freed and handed to another thread turns "the owner is gone" into "the owner is
+    // some other thread, alive and idle", and the locker then waits for a thread that has no
+    // reason to unlock anything. Every thread port SpringBoard makes is logged with its name and
+    // its tid, next to the kill lines that already log their death, so a name that appears twice
+    // names two different threads on the record instead of by inference.
+    proc::Info who;
+    const int pid = proc::self_pid();
+    if (proc::info_of_pid_nolock(pid, &who) && strcmp(who.comm, "SpringBoard") == 0)
+      logf("ikernel: pid %d (%s) thread port %u name %#x tid %u gen %u created", pid, who.comm, id, name,
+           static_cast<unsigned>(gettid()), g->ports[id].gen);
+  }
   return name;
 }
 
