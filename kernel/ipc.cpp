@@ -2267,8 +2267,15 @@ int port_destruct(uint32_t name, int32_t srdelta, uint64_t) {
 }
 
 bool fixed_kobj(const Port& p) {
-  return p.kind == Kind::kKobj && p.kobj != mig::Kobj::kThread && p.kobj != mig::Kobj::kSemaphore &&
-         !handle_object(p.kobj);
+  // A thread port is the thread's identity in every lock word libplatform writes, so it must not
+  // go away when the guest lets go of the last name it holds for it. XNU keeps one self port per
+  // thread for the thread's whole life (osfmk/kern/ipc_tt.c:1235 retrieve_thread_self_fast hands
+  // out a send right for that same port on every thread_self_trap). Here the name went with the
+  // last send right, so the next thread_self_trap made a second port for the same thread: the
+  // ledger shows seven for SpringBoard's main thread. libplatform caches one name as "self" and
+  // compares it with the owner in a lock word (src/os/lock.c:435-441), so two names for one thread
+  // means that check stops matching, and a lock the thread already holds parks it forever.
+  return p.kind == Kind::kKobj && p.kobj != mig::Kobj::kSemaphore && !handle_object(p.kobj);
 }
 
 int port_deallocate(uint32_t name) {

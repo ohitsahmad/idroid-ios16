@@ -821,3 +821,29 @@ leaving it to inference.
   its tid and its slot generation, next to the kill line that already logs its death. A name that
   appears twice then names two threads on the record, and the recycled-name question above is
   answered by grep instead of by argument. No fix in this commit.
+- 3a763b9, run 48989152172 (the ledger): the ledger answered it, and not where the four kernel gaps
+  pointed. 116,546 lines, no corrupt-lock line, "port 14 dies" zero times, xpcproxy never exits,
+  SpringBoard five lines, 95 kill lines with 79 declined. Ten thread ports created, and every
+  owner attribution the log makes agrees with the ledger (0x1d03 made for 4903 and resolving to
+  4903, 0x2603 for 4927, 0x7203 for 5192), so name-to-thread resolution is sound. Name 0x2603 was
+  created once, so no recycling there.
+- The park moved to the front: SpringBoard's main thread stops in ulock_wait on 0x1dda0de98 with a
+  word that names ITSELF, and there is no "done" line for it:
+    [4903] > ulock_wait(0x1000002, 0x1dda0de98, 0x6802, 0)
+    ulock wait pid 24 tid 4903 addr 0x1dda0de98 value 0x6802 owner name 0x6803 known 1 ...
+      owner tid 4903 alive as SpringBoard in tgid 4903 (R, in syscall 63) type 2
+  The ledger says 0x6803 was created for tid 4903, which is the thread that is waiting.
+- That raised the question of why libplatform did not catch it: it aborts before it waits when the
+  word names itself (libplatform src/os/lock.c:575, OS_ULOCK_IS_OWNER at 435-441, and the comment
+  there assumes every thread port value is one stable number). It did not catch it because a thread
+  here has SEVERAL thread ports: the ledger lists seven for tid 4903 (0x1003, 0x1d03, 0x6803,
+  0x6e03, 0x6f03, 0x7003, 0x7103). mach.cpp:127 reused the cached name only while that name still
+  held a reference and made a new port otherwise, so the name cached as "self" and the name written
+  into the lock word diverge. XNU never does this: thread_self_trap returns a send right for the
+  thread's one self port every time (osfmk/kern/ipc_tt.c:1302, retrieve_thread_self_fast at 1235).
+- this change (the fix): a thread port is a fixed kernel object, so its name survives the guest
+  releasing its last send right for it, and thread_self_trap keeps returning the same name for the
+  same thread. The ledger stays, so the fix is visible in it: a tid should appear once, not seven
+  times. If the guest really is taking a lock recursively, the park should become libplatform's
+  named abort ("Trying to recursively lock an os_unfair_lock") instead of a silent stop, and that
+  abort is the next thing to read rather than a failure of this change.
