@@ -44,6 +44,10 @@ struct Hold {
   Lock& l_;
 };
 
+// The arena's own lock, for a frozen dump: a thread parked on it is waiting to allocate.
+uint64_t arena_lock_addr();
+uint32_t arena_lock_owner();
+
 // Shared futex helpers.
 void wake_all(std::atomic<uint32_t>* word);
 // Wakes waiters on *word without modifying *word (for unlock-before-wake after incrementing under lock).

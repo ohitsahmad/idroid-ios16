@@ -170,6 +170,9 @@ void init() {
   g_hdr->bump = (sizeof(Header) + 63) & ~63ull;
 }
 
+uint64_t arena_lock_addr() { return reinterpret_cast<uint64_t>(&g_hdr->lock.s_); }
+uint32_t arena_lock_owner() { return g_hdr->lock.s_.load(std::memory_order_relaxed); }
+
 void* alloc(size_t n) {
   int c = class_of(n + sizeof(Block));
   Block* b;

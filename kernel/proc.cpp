@@ -909,10 +909,22 @@ bool activity_of_pid(int32_t pid, Activity* out) {
 // thread parked on something, and which guest thread that is cannot be read from /proc/self/task,
 // because every guest process is its own host process and only the caller's own threads are there.
 // The futex address, mapped to a port where one owns it, says what the thread waits for.
-// What the lock word's owner thread id is now: a thread that is gone, or one that is alive and
-// whose process says whether the id still means the thread that took the lock. Thread ids are
-// reused, so an id that belongs to a different program is a lock whose owner died and whose id
-// came back, which the lock's own recovery cannot tell from a live holder.
+// What a parked thread's address is, as far as this kernel can name it: one of the shared locks,
+// a port's arrival futex, or just the address. Used for the threads that hold a lock, so a
+// deadlock reads as a cycle instead of a list of strangers.
+void name_park(uint64_t addr, char* out, size_t n) {
+  if (addr == ipc::lock_addr()) return (void)snprintf(out, n, "the ipc lock");
+  if (addr == table_lock_addr()) return (void)snprintf(out, n, "the process table lock");
+  if (addr == shm::arena_lock_addr()) return (void)snprintf(out, n, "the arena lock");
+  uint32_t port = 0;
+  const char* what = nullptr;
+  if (ipc::port_of_futex(addr, &port, &what)) return (void)snprintf(out, n, "port %u's %s futex", port, what);
+  snprintf(out, n, "%#llx", static_cast<unsigned long long>(addr));
+}
+
+// The holder of a lock as it stands right now: alive or gone, and if alive, the syscall it is in
+// and what that address is. A holder that is itself parked on another shared lock is the edge of
+// the deadlock, and this is the only place it can be seen.
 void owner_note(uint32_t tid, char* out, size_t n) {
   char path[64], buf[512];
   snprintf(path, sizeof path, "/proc/%u/comm", tid);
@@ -931,17 +943,40 @@ void owner_note(uint32_t tid, char* out, size_t n) {
     snprintf(comm, sizeof comm, "%s", buf);
   }
   long tgid = -1;
+  char state = '?';
   snprintf(path, sizeof path, "/proc/%u/status", tid);
   if (FILE* f = fopen(path, "r")) {
     while (fgets(buf, sizeof buf, f)) {
-      if (strncmp(buf, "Tgid:", 5) == 0) {
-        tgid = strtol(buf + 5, nullptr, 10);
-        break;
-      }
+      if (strncmp(buf, "Tgid:", 5) == 0) tgid = strtol(buf + 5, nullptr, 10);
     }
     fclose(f);
   }
-  snprintf(out, n, "owner tid %u alive as %s in tgid %ld", tid, comm, tgid);
+  snprintf(path, sizeof path, "/proc/%u/stat", tid);
+  if (FILE* f = fopen(path, "r")) {
+    if (fgets(buf, sizeof buf, f)) {
+      char* q = strrchr(buf, ')');
+      if (q && q[1] == ' ') state = q[2];
+    }
+    fclose(f);
+  }
+  long nr = -1;
+  unsigned long long a0 = 0;
+  snprintf(path, sizeof path, "/proc/%u/syscall", tid);
+  if (FILE* f = fopen(path, "r")) {
+    if (fscanf(f, "%ld %llx", &nr, &a0) != 2) nr = -1;
+    fclose(f);
+  }
+  char park[96] = "";
+  if (nr >= 0) {
+    if (nr == 98 /*futex*/) {
+      char named[96];
+      name_park(a0, named, sizeof named);
+      snprintf(park, sizeof park, ", parked on %s", named);
+    } else {
+      snprintf(park, sizeof park, ", in syscall %ld", nr);
+    }
+  }
+  snprintf(out, n, "owner tid %u alive as %s in tgid %ld (%c%s)", tid, comm, tgid, state, park);
 }
 
 uint64_t table_lock_addr() { return reinterpret_cast<uint64_t>(&g->lock.s_); }
@@ -981,13 +1016,14 @@ void log_thread_parks(const Proc& p) {
       // A parked thread's address, named where we can: a port's arrival futex, the IPC lock or
       // the process table's lock. The two locks carry their owner's thread id in the word, so a
       // frozen boot says not only who waits but who holds it.
-      if (nr == 98 /*futex*/ && (a0 == ipc::lock_addr() || a0 == table_lock_addr())) {
+      if (nr == 98 /*futex*/ && (a0 == ipc::lock_addr() || a0 == table_lock_addr() || a0 == shm::arena_lock_addr())) {
         const bool is_ipc = a0 == ipc::lock_addr();
-        const uint32_t word = is_ipc ? ipc::lock_owner() : table_lock_owner();
-        char note[160];
+        const bool is_arena = a0 == shm::arena_lock_addr();
+        const uint32_t word = is_ipc ? ipc::lock_owner() : is_arena ? shm::arena_lock_owner() : table_lock_owner();
+        char note[200];
         owner_note(word & 0x3fffffffu, note, sizeof note);
         logf("ikernel: watchdog: pid %d %s thread %s%s:%c:%ld@%s lock(word %#x, %s)", p.pid, p.comm, de->d_name,
-             is_main ? "!" : "", state, nr, is_ipc ? "ipc" : "process table", word, note);
+             is_main ? "!" : "", state, nr, is_ipc ? "ipc" : is_arena ? "arena" : "process table", word, note);
         if (++shown >= 6) break;
         continue;
       }

@@ -664,3 +664,15 @@ leaving it to inference.
   separates them: an owner that is gone means the recovery is not firing, and an owner id alive under
   a different program means the id was reused after the holder died, which thread_alive cannot tell
   from a live holder.
+- 048c546, run 48959347446: froze at 69,674 lines, and the owners are alive, both in launchd:
+    ikernel: watchdog: pid 25 configd thread 4853:S:98@ipc lock(word 0x80001364, owner tid 4964 alive as launchd in tgid 4761)
+    ikernel: watchdog: pid 1 launchd thread 4764:S:98@process table lock(word 0x800012a7, owner tid 4775 alive as launchd in tgid 4761)
+  So neither lock is a stale word: two live launchd threads hold the ipc lock and the process table
+  lock and never let go, and every other process in the boot sits behind one of them. Neither owner
+  id is in launchd's six listed threads (the dump caps a process at six), and a third address,
+  0x74de4c, has its own queue (thread 4772 of launchd waits there), which is the arena's own lock.
+- this change: a lock line now carries what its owner is doing at that moment: alive or gone, its
+  comm and thread group, its host state, and the syscall it is in, with a futex address named as the
+  ipc lock, the process table lock, the arena lock or a port's futex. A holder that is itself parked
+  on another shared lock is the edge of the deadlock, and this is the line where the cycle can be
+  read instead of guessed. The arena lock is named in the parked-thread lines too.
