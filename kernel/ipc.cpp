@@ -2435,14 +2435,16 @@ bool describe_name(uint32_t name, int32_t* owner_pid, bool* is_set, uint32_t* qu
 uint64_t lock_addr() { return reinterpret_cast<uint64_t>(&g->lock.s_); }
 uint32_t lock_owner() { return g->lock.s_.load(std::memory_order_relaxed); }
 
-int thread_port_state(uint32_t name) {
+int thread_port_state(uint32_t name, uint32_t* owner_tid) {
   IpcHold h;
   Entry* e = entry(name);
   if (!e) return 3;
   if (e->dead_urefs || e->port == kDead) return 1;
   const Port& p = g->ports[e->port];
   if (!p.used || !p.alive) return 1;
-  return (p.kind == Kind::kKobj && p.kobj == mig::Kobj::kThread) ? 0 : 2;
+  if (p.kind != Kind::kKobj || p.kobj != mig::Kobj::kThread) return 2;
+  if (owner_tid) *owner_tid = static_cast<uint32_t>(p.kobj_data);
+  return 0;
 }
 
 bool describe_port(uint32_t id, int32_t* owner_pid, uint32_t* queued) {

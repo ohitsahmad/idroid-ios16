@@ -78,6 +78,9 @@ void note_mig(uint32_t id);
 // A dump that takes no lock and reads only the atomics: for a boot that has stopped logging,
 // where the thing that stopped it may be holding the table's lock.
 void dump_frozen_state(const char* why);
+// What thread `tid` is doing right now, for a log line that wants to name a lock's holder: "alive
+// as SpringBoard in tgid 24 (S, parked on the ipc lock)" or "is gone". Reads /proc only.
+void park_note(uint32_t tid, char* out, size_t n);
 void note_syscall(uint32_t nr);
 void note_trap(uint32_t nr);
 // The receive a process last asked for (name and options), recorded at entry: a process

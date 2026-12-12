@@ -860,12 +860,17 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
     bool is_set = false;
     uint32_t queued = 0;
     const bool known = ipc::describe_name(name, &owner_pid, &is_set, &queued);
+    uint32_t owner_tid = 0;
+    const int state = type == 2 ? ipc::thread_port_state(name, &owner_tid) : -1;
+    // The owner thread itself: a lock held by a thread that is parked somewhere is the edge of an
+    // in-process deadlock, and the port alone never said which thread that was.
+    char note[200] = "";
+    if (state == 0 && owner_tid) proc::park_note(owner_tid, note, sizeof note);
     ILOG(kMissing,
          "ulock wait pid %d tid %d addr %#llx value %#x owner name %#x known %d owner pid %d set %d queued %u "
-         "thread port state %d type %u timeout %llu ns",
+         "thread port state %d owner %s type %u timeout %llu ns",
          proc::self_pid(), static_cast<int>(gettid()), addr, word, name, known ? 1 : 0, owner_pid, is_set ? 1 : 0,
-         queued, type == 2 ? ipc::thread_port_state(name) : -1, type,
-         static_cast<unsigned long long>(timeout_ns));
+         queued, state, note[0] ? note : "unknown", type, static_cast<unsigned long long>(timeout_ns));
   }
   if (!vm::range_in_guest(addr, ulock_64(type) ? 8 : 4)) return ulock_result(op, d::EFAULT_);
   if (ulock_64(type)) {

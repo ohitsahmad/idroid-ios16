@@ -690,3 +690,15 @@ leaving it to inference.
   while the caller held the IPC lock, which is the ipc -> process-table edge of the cycle.
   proc::info_of_pid_nolock reads the same fields without that lock, so the edge is gone and the
   remaining direction (a process table holder waiting for the IPC lock) can always be satisfied.
+- 94938ae, samples 1 and 2 (runs 48963808549 and 48965971424): both boots ran without a freeze.
+  116,398 and 117,253 lines, "watchdog: no log line" count 0 in each, 40 status dumps each, where
+  every recent boot froze inside its first fifteen seconds. The cycle itself cannot be shown absent
+  (no dump means no lock lines), but the boot now runs its whole ten-minute window with every
+  process alive. SpringBoard is unchanged in both, and identical to before the fix:
+    boot: waits ... 24:SpringBoard w 0 r 1557 m mach_port_is_connection_for_service ... th 4967!:S:98@0x1dda0de98 th 4988:S:98@0x74de4c ... th 5072:S:98@port3206.seq(owner 24 queued 0) ... blk 0
+  Main thread on 0x1dda0de98, a second thread on 0x74de4c, a third on its own port with nothing
+  queued, finishedstartup never posted, and its own log still stops at the same five lines.
+- this change: a thread port carries its thread's id in its data slot (kobject_port(kThread, ...) at
+  every creation site), thread_port_state hands that id back, and the traced unfair-lock wait prints
+  what the owner thread is doing at that moment, read from /proc. The lock word is a port name, so
+  this is what turns "held by a live thread" into "held by thread N, which is parked on X".

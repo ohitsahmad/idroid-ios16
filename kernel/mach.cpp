@@ -124,7 +124,7 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
       // XNU's thread_self_trap copies out a new send right on every call; callers balance
       // it with mach_port_deallocate(mach_task_self(), port).
       if (!th->thread_port || ipc::port_mod_refs(th->thread_port, 0 /*MACH_PORT_RIGHT_SEND*/, 1) != 0)
-        th->thread_port = ipc::kobject_port(mig::Kobj::kThread, 0);
+        th->thread_port = ipc::kobject_port(mig::Kobj::kThread, static_cast<uint64_t>(gettid()));
       return th->thread_port;
     }
     case M_mach_reply_port: return ipc::port_allocate(1);
