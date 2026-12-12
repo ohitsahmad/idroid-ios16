@@ -746,3 +746,14 @@ leaving it to inference.
   whether that thread is STILL RUNNING or gone at that moment, and the port's send-right count, so
   the next boot names the thread whose port dies under a lock instead of leaving libplatform's
   sentence as the only evidence.
+- Revert of d4cb09d, on top of 28c7273: the self-owner branch is gone, e075acb and the thread-port
+  death probe stay. The reason it is a revert and not a tune, from Apple's own user space
+  (apple-oss-distributions/libplatform, src/os/lock.c): _os_unfair_lock_lock_slow treats EOWNERDEAD
+  from __ulock_wait2 as corruption and calls _os_unfair_lock_corruption_abort(current) (case
+  EOWNERDEAD, lock.c:594), which prints "os_unfair_lock is corrupt, or owner thread exited without
+  unlocking" whenever the value is in 0x200..0x40000 (lock.c:511). So on Apple a non-robust
+  os_unfair_lock can never survive an EOWNERDEAD return: the client aborts. libplatform also checks
+  OS_ULOCK_IS_OWNER before it ever waits (lock.c:580, _os_unfair_lock_recursive_abort), so a lock
+  whose word names the calling thread never reaches the kernel on a real device.
+  Run record, for the timeline: 48970930776 and 48972839206 are both head=d4cb09d, and
+  48973662950 is head=e075acb. The same commit lived once and died twice.
