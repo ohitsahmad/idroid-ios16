@@ -453,3 +453,13 @@ leaving it to inference.
   configuration twice, and the log ends with a third configuration sent and no answer.
 - next: bluetoothd's takes are logged too, so the next boot says whether bluetoothd ever takes the
   message it is being blamed for not answering.
+- 2cfae9b, run 48924413840: bluetoothd's takes are logged. Killed "the message is addressed to the
+  wrong task by a stale port": bluetoothd does take SpringBoard's messages (42 takes from pid 24,
+  id 536870912) but never the display configuration (0 takes of id 268435456 from pid 24), and the
+  same send repeats once per bluetoothd instance: "sb send id 268435456 to port 37509 recv
+  bluetoothd pid 102", then 37859/pid 104, 38200/pid 106, 38561/pid 108, 38919/pid 110. Each of
+  those ports is created by that instance ("receive right of port 38919 arrives in task 16 (pid
+  110)"), so SpringBoard holds only a send right to it, and where that send right came from is the
+  next question: launchd's bootstrap answer.
+- next: log the send rights launchd hands out, with the port's owner, so the next boot shows whether
+  launchd answers SpringBoard's service lookup with a port owned by bluetoothd.

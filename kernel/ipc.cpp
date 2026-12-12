@@ -771,10 +771,25 @@ void enqueue(uint32_t id, Msg* m) {
     }
   }
   if (log_on(Log::kLoad)) {
-    for (uint32_t i = 0; i < m->ndesc; ++i)
+    for (uint32_t i = 0; i < m->ndesc; ++i) {
       if ((m->descs[i].type == 0 || m->descs[i].type == 4) && m->descs[i].right == R_RECEIVE)
         logf("ipc: msg id %#x from pid %d carries receive right of port %u to port %u (recv task %d, kind %d)",
              m->id, m->sender_pid, m->descs[i].port, id, p.recv_task, static_cast<int>(p.kind));
+      // A send right handed out by launchd is a service being given to a client, and the port's
+      // owner is the whole question: SpringBoard ends the boot sending a display configuration to
+      // whatever launchd answered its lookup with, and that task never takes it.
+      else if (m->sender_pid == 1 && (m->descs[i].type == 0 || m->descs[i].type == 4) &&
+               (m->descs[i].right == R_SEND || m->descs[i].right == R_SEND_ONCE)) {
+        const uint32_t port = m->descs[i].port;
+        const Port& q = g->ports[port];
+        int32_t op = q.recv_task >= 0 && g->tasks[q.recv_task].used ? g->tasks[q.recv_task].pid : -1;
+        char ocomm[20] = "?";
+        proc::Info oi;
+        if (op > 0 && proc::info_of_pid(op, &oi)) snprintf(ocomm, sizeof ocomm, "%s", oi.comm);
+        logf("ipc: launchd hands out a %s right to port %u (owner %s pid %d) in msg id %#x to port %u",
+             m->descs[i].right == R_SEND ? "send" : "send-once", port, ocomm, op, m->id, id);
+      }
+    }
   }
   m->next = nullptr;
   if (p.tail) p.tail->next = m;
