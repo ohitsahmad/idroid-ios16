@@ -584,3 +584,25 @@ leaving it to inference.
   Four boots end SpringBoard's main thread in ulock_wait on 0x1dda0de98 with different lock words,
   and one boot with these lines says whether the holder is a live thread of the process or one that
   left the lock behind, and whether any wake ever reaches that address.
+- ae9c58d, run 48946989845: the lock lines answered it, and the answer moved the question. That boot
+  ran 93,531 lines with 15 status dumps and only 6 watchdog dumps, so it did not freeze early.
+  SpringBoard's main thread waited once, and nothing ever woke it:
+    ulock wait pid 24 tid 5281 addr 0x1dda0de98 value 0x1d02 owner 1856 type 2 timeout 0 ns
+  That is the only line in the whole boot naming 0x1dda0de98 apart from status dumps: no "ulock
+  wake" for it ever arrives, and there is no "done" line for that wait. Every wait that did finish
+  returned "left 0". Traced across the boot: 67 waits, 66 wakes, 9 completions, lock words 0x1002,
+  0x2602, 0x1d02, 0x6502, 0x6802, and completions whose word moved to 0x2603 and 0x1d03. Read
+  against Apple's own source (xnu-12377.121.6, bsd/sys/ulock.h and bsd/kern/sys_ulock.c), the word
+  is a mach port name with the low two bits as flags: ulock_owner_value_to_port_name(value) is
+  ipc_entry_name_mask(value), i.e. value | 0x3, and ulock_wait resolves that name in the calling
+  task to the owner thread (ulock_resolve_owner -> port_name_to_thread) and answers EOWNERDEAD, or
+  ESRCH when the name is dead, instead of waiting when it cannot. So 0x1d02 is name 0x1d03 with the
+  lock bit clear and the waiters bit set, and our wait blocked on it where XNU would have resolved
+  the owner first.
+- this change: the traced wait logs the name XNU would resolve (value | 0x3), whether that name is
+  known in the task, its owner pid, whether it is a port set and how many messages are queued on
+  it, so one boot says whether SpringBoard's lock word names a live thread of its own process or a
+  name that no longer means one. The pid-keyed waiters table is held back for its own commit: the
+  collision is real (the table is keyed by address only, so two processes that map the same image
+  count each other's waiters), but every completed wait in this boot returned left 0, so it is not
+  what this lock is waiting on.
