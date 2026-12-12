@@ -885,7 +885,19 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
   // the no-tsd pthread lock"). Without this a word naming anything else parks the locker forever.
   if (type == 2) {
     const uint32_t name = static_cast<uint32_t>(value) | 0x3u;
-    const int state = ipc::thread_port_state(name);
+    uint32_t holder = 0;
+    const int state = ipc::thread_port_state(name, &holder);
+    // XNU resolves the owner with PORT_INTRANS_THREAD_NOT_CURRENT_THREAD (bsd/kern/sys_ulock.c,
+    // ulock_resolve_owner), so a thread that asks to wait on a lock whose word names itself gets
+    // no owner back and is answered EOWNERDEAD instead of sleeping. That is the one case a
+    // non-recursive lock can still recover from, and it is the case SpringBoard is in: every boot
+    // its main thread waits on a word whose owner name is its own thread port.
+    if (state == 0 && holder && holder == static_cast<uint32_t>(gettid())) {
+      if (traced)
+        ILOG(kMissing, "ulock wait pid %d tid %d addr %#llx word %#x: the owner is this thread: EOWNERDEAD",
+             proc::self_pid(), static_cast<int>(gettid()), addr, static_cast<uint32_t>(value));
+      return ulock_result(op, d::EOWNERDEAD_);
+    }
     if (state == 2 || state == 3) {
       if (traced)
         ILOG(kMissing, "ulock wait pid %d tid %d addr %#llx word %#x owner name %#x state %d: EOWNERDEAD",

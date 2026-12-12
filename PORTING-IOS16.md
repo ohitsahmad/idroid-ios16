@@ -702,3 +702,14 @@ leaving it to inference.
   every creation site), thread_port_state hands that id back, and the traced unfair-lock wait prints
   what the owner thread is doing at that moment, read from /proc. The lock word is a port name, so
   this is what turns "held by a live thread" into "held by thread N, which is parked on X".
+- 951dcca, run 48968466735: no freeze again (117,509 lines, watchdog count 0, 40 status dumps) and
+  the lock's holder is the thread that is waiting on it:
+    ulock wait pid 24 tid 4592 addr 0x1dda0de98 value 0x3002 owner name 0x3003 ... thread port state 0 owner owner tid 4592 alive as SpringBoard in tgid 4592 (R, in syscall 63) type 2 timeout 0 ns
+  The port in the word resolves to thread 4592, which is the caller. It is the only event on that
+  address in the whole boot: one wait, no wake, no completion, and the same shape in every boot
+  (0x1d03, 0x2603, 0x3103, 0x3003 all resolved to the waiting thread's own port).
+- this change (the fix): Apple's ulock_resolve_owner resolves the owner with
+  PORT_INTRANS_THREAD_NOT_CURRENT_THREAD, so a thread that waits on a lock whose word names itself
+  is answered EOWNERDEAD rather than sleeping; that is the only recovery a non-recursive lock has
+  from its own thread holding it. do_ulock_wait now does the same: if the owner the word names is
+  the calling thread, it returns EOWNERDEAD instead of parking.
