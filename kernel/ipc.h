@@ -97,6 +97,9 @@ int port_type(uint32_t name, uint32_t* type);
 // What a name in this task's space stands for, for the log: the pid holding the receive right
 // (-1 when this table has none), whether it is a port set, and how many messages are waiting.
 bool describe_name(uint32_t name, int32_t* owner_pid, bool* is_set, uint32_t* queued);
+// The same facts for a port by object id, which is all a thread parked on that port's arrival
+// futex carries.
+bool describe_port(uint32_t id, int32_t* owner_pid, uint32_t* queued);
 // The same question without taking the lock, for the watchdog: racy by design, called only when
 // the log has stopped and the lock may be what stopped it.
 bool owner_nolock(uint32_t name, int32_t* owner_pid, uint32_t* queued);

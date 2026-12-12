@@ -542,3 +542,18 @@ leaving it to inference.
   contain the asked-for name or are contained by it, each with its parent, plus the total node
   count. That tells a transport the registry never got from one filed under another parent, which
   is the marconi-bt question.
+- 7795078, run 48940916822: the registry holds 336 nodes and nothing near the Bluetooth transport
+  ("near: none of 336" for marconi-bt), so that node is absent outright, not filed elsewhere. That
+  is the deliberate drop(tree, "wlan") at work: with no Wi-Fi chip emulated there is no combo
+  transport to publish, and BlueTool and bluetoothd churn is a consequence of that decision, not a
+  porting gap to close. That boot froze early (6,755 lines, 10 watchdog dumps, SpringBoard at 31
+  receives), so it says nothing about the Home Screen. Across the two boots, the guest notify
+  self-test separates notifyd from SpringBoard: in run 48939403652 the whole chain ran ("test:
+  registering", "test: registered", "test: posted", "test: delivered") and the marker still never
+  fired, so notifyd delivers and SpringBoard never posts com.apple.springboard.finishedstartup;
+  in 48940916822 it stopped at "test: registering" because that boot was frozen.
+- this change: the parked-thread list for SpringBoard leads with the main thread (marked !), shows
+  sixteen threads instead of twelve, and for a thread parked on a futex that belongs to a port
+  prints that port's owner and queued count. The twelve-thread list had hidden the main thread
+  behind worker threads in every boot so far, and only one thread ever carried a port tag
+  (port5119.seq), so which port SpringBoard's main thread waits on was not in the log.

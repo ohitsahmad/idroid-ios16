@@ -75,7 +75,9 @@ void* boot_status(void*) {
     logf("%s", line);
     // What the programs a start waits on are doing: a receive they are stuck in, and how many
     // messages they have taken (a number that stops moving is a process that stopped).
-    char waits[2000];
+    // Room for the whole line: sixteen parked threads of SpringBoard with a port owner each
+    // add about 900 characters to the processes ahead of them.
+    char waits[3200];
     int at2 = snprintf(waits, sizeof waits, "boot: waits");
     for (int k = 0; k < n && at2 < 1700; ++k) {
       proc::Info info;
@@ -117,36 +119,51 @@ void* boot_status(void*) {
           char dir[64];
           snprintf(dir, sizeof dir, "/proc/%d/task", proc::host_pid_of(pids[k]));
           if (DIR* d = opendir(dir)) {
+            // The main thread first: it is the one whose park stops the program, and a
+            // truncated list of twelve has hidden it behind worker threads every time.
+            const long main_tid = proc::host_pid_of(pids[k]);
             int shown = 0;
-            while (struct dirent* de = readdir(d)) {
-              if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
-              char path[160], buf[256];
-              snprintf(path, sizeof path, "%s/%s/stat", dir, de->d_name);
-              FILE* f = fopen(path, "r");
-              if (!f) continue;
-              char state = '?';
-              if (fgets(buf, sizeof buf, f)) {
-                char* p2 = strrchr(buf, ')');
-                if (p2 && p2[1] == ' ') state = p2[2];
+            for (int pass = 0; pass < 2; ++pass) {
+              rewinddir(d);
+              while (struct dirent* de = readdir(d)) {
+                if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+                const bool is_main = atol(de->d_name) == main_tid;
+                if (is_main != (pass == 0)) continue;
+                char path[160], buf[256];
+                snprintf(path, sizeof path, "%s/%s/stat", dir, de->d_name);
+                FILE* f = fopen(path, "r");
+                if (!f) continue;
+                char state = '?';
+                if (fgets(buf, sizeof buf, f)) {
+                  char* p2 = strrchr(buf, ')');
+                  if (p2 && p2[1] == ' ') state = p2[2];
+                }
+                fclose(f);
+                if (state != 'S' && state != 'D') continue;  // only what is parked
+                long nr = -1;
+                unsigned long long a0 = 0;
+                snprintf(path, sizeof path, "%s/%s/syscall", dir, de->d_name);
+                if (FILE* g = fopen(path, "r")) {
+                  if (fscanf(g, "%ld %llx", &nr, &a0) != 2) nr = -1;
+                  fclose(g);
+                }
+                uint32_t port = 0;
+                const char* what = nullptr;
+                if (nr == 98 /*futex*/ && ipc::port_of_futex(a0, &port, &what)) {
+                  // A futex that belongs to a port is a receive in progress: the port's owner
+                  // and the messages waiting on it say what the thread is really waiting for.
+                  int32_t owner = -1;
+                  uint32_t queued = 0;
+                  ipc::describe_port(port, &owner, &queued);
+                  at2 += snprintf(waits + at2, sizeof waits - at2, " th %s%s:%c:%ld@port%u.%s(owner %d queued %u)",
+                                  de->d_name, is_main ? "!" : "", state, nr, port, what, owner, queued);
+                } else {
+                  at2 += snprintf(waits + at2, sizeof waits - at2, " th %s%s:%c:%ld@%#llx", de->d_name,
+                                  is_main ? "!" : "", state, nr, a0);
+                }
+                if (++shown >= 16) break;
               }
-              fclose(f);
-              if (state != 'S' && state != 'D') continue;  // only what is parked
-              long nr = -1;
-              unsigned long long a0 = 0;
-              snprintf(path, sizeof path, "%s/%s/syscall", dir, de->d_name);
-              if (FILE* g = fopen(path, "r")) {
-                if (fscanf(g, "%ld %llx", &nr, &a0) != 2) nr = -1;
-                fclose(g);
-              }
-              uint32_t pid2 = 0;
-              const char* what = nullptr;
-              if (nr == 98 /*futex*/ && ipc::port_of_futex(a0, &pid2, &what))
-                at2 += snprintf(waits + at2, sizeof waits - at2, " th %s:%c:%ld@port%u.%s", de->d_name,
-                                state, nr, pid2, what);
-              else
-                at2 += snprintf(waits + at2, sizeof waits - at2, " th %s:%c:%ld@%#llx", de->d_name, state,
-                                nr, a0);
-              if (++shown >= 12) break;
+              if (shown >= 16) break;
             }
             closedir(d);
           }

@@ -2423,6 +2423,16 @@ bool describe_name(uint32_t name, int32_t* owner_pid, bool* is_set, uint32_t* qu
   return true;
 }
 
+bool describe_port(uint32_t id, int32_t* owner_pid, uint32_t* queued) {
+  IpcHold h;
+  if (id >= kMaxPorts) return false;
+  const Port& p = g->ports[id];
+  if (!p.used) return false;
+  if (owner_pid) *owner_pid = (p.recv_task >= 0 && g->tasks[p.recv_task].used) ? g->tasks[p.recv_task].pid : -1;
+  if (queued) *queued = p.alive ? p.count : 0;
+  return true;
+}
+
 int port_request_notification(uint32_t name, int32_t msgid, uint32_t sync, uint32_t notify_name,
                               uint32_t disposition, uint32_t* previous) {
   IpcHold h;
