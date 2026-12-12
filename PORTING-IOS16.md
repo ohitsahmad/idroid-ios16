@@ -638,3 +638,17 @@ leaving it to inference.
   /proc/self/task before, which holds only the caller's own threads: every guest process is its own
   host process, so it listed launchd's threads under launchd's name and never showed SpringBoard's,
   and a frozen boot could not say which guest thread was parked where.
+- 44f2d5a, run 48955094296: froze at 12,017 lines, and the dump is readable for the first time.
+    ikernel: watchdog: pid 24 SpringBoard task 3 host 4613 exited 0 wait 0x1a03 recvs 35 mig 3405
+    ikernel: watchdog: pid 24 SpringBoard thread 4613!:S:98@port873.seq(owner 24 queued 0)
+    ikernel: watchdog: pid 24 SpringBoard thread 4613 blocked receiving on 0x1a03: known, owner pid 1, queued 1
+  So the main thread, marked !, waits on port 873, a port SpringBoard itself owns, with nothing
+  queued on it. Across the whole first dump, 29 processes and their threads pile onto a handful of
+  addresses: 26 threads on 0x74de4c, 25 on 0xff663c2d4014, 23 on 0x3, 20 on 0xff65eb201010. 0x74de4c
+  is a fixed address in the shared arena (shm.h: the arena is mapped before fork and inherited at
+  the same address in every guest process), so that pile is one shared lock with a queue on it, not
+  per-process waits.
+- b30879c, this change: the dump names the two shared locks by address, the IPC lock and the process
+  table's, and prints the owner thread id held in the lock word (shm::Lock's word is the owner's
+  tid), so a frozen boot says who holds the lock everyone is queued on instead of only who is
+  queued.
