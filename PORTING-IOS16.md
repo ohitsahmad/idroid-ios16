@@ -442,3 +442,6 @@ The next change, one commit: log SpringBoard's takes as well as launchd's (same 
 dequeue, message id and sender pid), and log at the TOO_LARGE which message was refused and how big
 it was against the buffer offered. That names the request that never gets an answer instead of
 leaving it to inference.
+- 2026-12-12 morning, first change: SpringBoard's takes are logged as well as launchd's, and a
+  receive that does not fit its buffer now names the message, the sender, the size it needs and the
+  buffer offered, and says whether it stayed queued or was dropped.

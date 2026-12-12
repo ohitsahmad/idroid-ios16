@@ -1425,6 +1425,25 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
         Msg* m = p.head;
         uint32_t need = msg_size(m) + trailer_size(options);
         if (need > cap) {
+          // Which message did not fit, and whether it survives: a reply that is too large for the
+          // buffer the receiver offered is what SpringBoard's last receive in a boot looks like,
+          // and whether the message stays queued decides if the retry can still find it.
+          {
+            static thread_local char too_comm[20];
+            static thread_local int32_t too_pid = -1;
+            if (too_pid != proc::self_pid()) {
+              too_pid = proc::self_pid();
+              proc::Info me;
+              snprintf(too_comm, sizeof too_comm, "%s", proc::info_of_pid(too_pid, &me) ? me.comm : "?");
+            }
+            const bool watched = strcmp(too_comm, "SpringBoard") == 0 || strcmp(too_comm, "launchd") == 0;
+            static std::atomic<uint32_t> dropped_logged{0};
+            const bool dropping = !(options & 0x4);
+            if (watched || (dropping && dropped_logged.fetch_add(1) < 50))
+              logf("ipc too large: %s pid %d receive on name %#x: id %u from pid %d needs %u bytes, buffer %u, %s",
+                   too_comm, proc::self_pid(), name, m->id, m->sender_pid, need, cap,
+                   dropping ? "dropped" : "kept queued (MACH_RCV_LARGE)");
+          }
           if (options & 0x4 /*MACH_RCV_LARGE*/) {
             // The message stays queued. The header gets the size to come back with
             // (trailer included) and, with MACH_RCV_LARGE_IDENTITY, the name of the
@@ -1494,8 +1513,8 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
           proc::Info who;
           snprintf(who_comm, sizeof who_comm, "%s", proc::info_of_pid(who_pid, &who) ? who.comm : "?");
         }
-        if (strcmp(who_comm, "launchd") == 0)
-          logf("ipc launchd: launchd pid %d takes id %u on port %u from pid %d", proc::self_pid(), got->id,
+        if (strcmp(who_comm, "launchd") == 0 || strcmp(who_comm, "SpringBoard") == 0)
+          logf("ipc take: %s pid %d takes id %u on name %#x from pid %d", who_comm, proc::self_pid(), got->id,
                name, got->sender_pid);
       }
       if (meta.io_interest) {
