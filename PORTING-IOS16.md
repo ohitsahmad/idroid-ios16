@@ -514,3 +514,14 @@ leaving it to inference.
   is one sample of a variable system and none of this is settled by it alone.
 - this change: a carried receive right now names the receiving program and the port's owner, so one
   boot can say how SpringBoard came to hold a port whose owner is a Bluetooth daemon.
+- 01b0140, run 48938010210: within that boot, every bluetoothd instance hands SpringBoard a
+  receive right to a port it created ("carries receive right of port 42202 (owner ? pid -1) to
+  SpringBoard pid 25"), and SpringBoard's display configuration goes to a port that same instance
+  created ("receive right of port 42201 arrives in task 16 (pid 224)"). So SpringBoard is answering
+  a Bluetooth daemon, not a window server, and that is a peer connection, not a wrong lookup.
+  AF_UNIX is live in this build and works ("ipc unix: profiled pid 63 connects
+  <root>/private/var/run/lockdown.sock: No such file or directory"), and bluetoothd still exits
+  status 1, 19 times, saying nothing of its own.
+- this change: a process that exits with a failure status prints the last eight kernel calls it made
+  and its last syscall, from the ring the status dump already keeps, so the churn has a cause in the
+  log instead of an absence.

@@ -397,6 +397,21 @@ void on_exit(int status) {
   if (!g) return;
   if (self().pid == 1 || log_on(Log::kLoad))
     logf("ikernel: pid %d (%s) exits, status %#x", self().pid, self().path, status);
+  // A daemon that exits status 1 and says nothing of its own leaves only its last kernel calls:
+  // the ring is already kept, so an exit with a failure status prints it.
+  if (status != 0) {
+    Proc& p = self();
+    const uint32_t made = p.mig_at.load(std::memory_order_relaxed);
+    char hist[256];
+    int at = 0;
+    for (uint32_t k = 0; k < 8 && k < made; ++k) {
+      const uint32_t id = p.mig_hist[(made - 1 - k) % 8].load(std::memory_order_relaxed);
+      at += snprintf(hist + at, sizeof hist - at, "%s%s", k ? " <- " : "", mig::name_of_routine(id));
+      if (at >= static_cast<int>(sizeof hist) - 40) break;
+    }
+    logf("ikernel: pid %d (%s) exits status %#x after %u kernel calls, last first: %s; last syscall %s", p.pid,
+         p.comm, status, made, at ? hist : "none", trap::bsd_name(static_cast<int>(p.last_sys.load())));
+  }
   {
     shm::Hold h(g->lock);
     self().status = status;
