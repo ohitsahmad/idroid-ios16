@@ -620,3 +620,21 @@ leaving it to inference.
   EOWNERDEAD when that name is a live port that is not a thread's, or no name at all; a dead name
   and a live thread port block as before, as XNU does. The traced wait line carries the state, so
   the next boot says which case SpringBoard's lock word is in.
+- a807984, sample 1 of 2, run 48951187295: froze (35,185 lines, no status dump). 36 of 36 traced
+  unfair-lock waits were "thread port state 0" (a live thread's port), zero EOWNERDEAD lines, and
+  there is no wait at 0x1dda0de98 at all: SpringBoard never reached the lock in that boot.
+- a807984, sample 2 of 2, run 48953274721: froze as well (60,084 lines, no status dump), and this
+  one did reach the lock:
+    ulock wait pid 23 tid 4860 addr 0x1dda0de98 value 0x3102 owner name 0x3103 known 1 owner pid -1 set 0 queued 0 thread port state 0 type 2 timeout 0 ns
+  State 0 is a live thread's port, so the lock word names a thread of SpringBoard that still exists,
+  and XNU would block there too. 82 of 82 traced waits in the boot were state 0 and there is not one
+  EOWNERDEAD line. So EOWNERDEAD is not what this lock needs: the holder is alive and never
+  releases, and the fix stays only because it corrects a real divergence from XNU (a word naming a
+  non-thread port must not sleep). SpringBoard's main thread again ends at
+  "ulock_wait(0x1000002, 0x1dda0de98, 0x3102, 0)" and finishedstartup never appears.
+- this change: the frozen dump lists each guest process's parked threads, read from
+  /proc/<host_pid>/task, main thread first, up to six, with the syscall, the address, and for a
+  futex that belongs to a port the port, its owner and its queued count. The dump read
+  /proc/self/task before, which holds only the caller's own threads: every guest process is its own
+  host process, so it listed launchd's threads under launchd's name and never showed SpringBoard's,
+  and a frozen boot could not say which guest thread was parked where.
