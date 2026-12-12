@@ -365,7 +365,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   ThreadHost* th = current_thread();
   if (!th) th = thread_prepare();
   th->host_tid = static_cast<int32_t>(gettid());
-  th->thread_port = ipc::kobject_port(mig::Kobj::kThread, static_cast<uint64_t>(gettid()));
+  th->thread_port = ipc::kobject_port(mig::Kobj::kThread, 0);
   th->reply_port = 0;
   // An execve's call does not return to the old image: the thread is in no call.
   th->in_call = nullptr;
@@ -755,7 +755,7 @@ trap::Sys fork() {
   trap::reset_sync_after_fork();
   if (ThreadHost* th = current_thread()) {
     th->host_tid = static_cast<int32_t>(gettid());
-    th->thread_port = ipc::kobject_port(mig::Kobj::kThread, static_cast<uint64_t>(gettid()));
+    th->thread_port = ipc::kobject_port(mig::Kobj::kThread, 0);
     th->reply_port = 0;
   }
   return trap::Sys::ok(static_cast<uint64_t>(pid), 1);

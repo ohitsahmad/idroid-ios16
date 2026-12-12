@@ -713,3 +713,17 @@ leaving it to inference.
   is answered EOWNERDEAD rather than sleeping; that is the only recovery a non-recursive lock has
   from its own thread holding it. do_ulock_wait now does the same: if the owner the word names is
   the calling thread, it returns EOWNERDEAD instead of parking.
+- d4cb09d, sample 2 of 2, run 48972839206: the boot died. "ikernel died before the guest reported
+  Home Screen readiness (status 133)", 1,329 log lines, no status dump, no SpringBoard line at all,
+  so the 34 startup lines and the main-CADisplay failure did not repeat because SpringBoard never
+  got that far. The last lines of that boot:
+    ikernel: pid 22 send id 0x40000388 to 0x1903: invalid dest (dead name, was port 14)
+    ikernel: pid 22 (xpcproxy) exits status 0x4200 after 8 kernel calls, last first: host_get_special_port_from_user <- task_set_special_port_from_user <- mach_ports_lookup <- ? <- semaphore_create
+  Status 133 is 128 + SIGTRAP, so the kernel process itself was killed by a trap about fifty seconds
+  in. So the two samples of this commit disagree: one ran its whole window and got SpringBoard
+  further than ever, the other died early.
+- this change: the thread-port tid moves out of Port::kobj_data into a side table. kobj_data is
+  handed to MIG as a request's kobj_data for every kobject port (ipc.cpp, the kdata path), so a tid
+  there would change what thread routines receive; that is a risk this commit removes without
+  losing the naming. Whether it is what trapped in sample 2 is not established, and the next boot
+  is the test.

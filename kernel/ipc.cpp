@@ -178,6 +178,10 @@ struct Ipc {
   uint32_t host_special[64];  // host special ports set by launchd (port ids, a send right each)
   uint32_t port_free_q[kMaxPorts];  // O(1) FIFO reuse maximizes reuse distance (avoids send-once/queued ABA)
   Port ports[kMaxPorts];
+  // The thread each thread port belongs to. Kept out of Port::kobj_data on purpose: that field
+  // is handed to MIG as the request's kobj_data for every kobject port, so putting a tid there
+  // would change what thread routines receive.
+  uint32_t thread_tid[kMaxPorts];
   Task tasks[kMaxTasks];
 };
 
@@ -1964,6 +1968,7 @@ uint32_t kobject_port(mig::Kobj kind, uint64_t data) {
   uint32_t id = alloc_port(Kind::kKobj);
   g->ports[id].kobj = kind;
   g->ports[id].kobj_data = data;
+  if (kind == mig::Kobj::kThread) g->thread_tid[id] = static_cast<uint32_t>(gettid());
   g->ports[id].srights = 1;
   if (kind == mig::Kobj::kThread || kind == mig::Kobj::kSemaphore)
     owner_link(g_task, id);
@@ -2443,7 +2448,7 @@ int thread_port_state(uint32_t name, uint32_t* owner_tid) {
   const Port& p = g->ports[e->port];
   if (!p.used || !p.alive) return 1;
   if (p.kind != Kind::kKobj || p.kobj != mig::Kobj::kThread) return 2;
-  if (owner_tid) *owner_tid = static_cast<uint32_t>(p.kobj_data);
+  if (owner_tid) *owner_tid = g->thread_tid[e->port];
   return 0;
 }
 

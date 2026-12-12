@@ -209,7 +209,7 @@ Worker* new_worker() {
   vm::protect(base, vm::kPage, 0);  // guard
   auto* w = new Worker;
   w->stack_base = base;
-  w->port = ipc::kobject_port(mig::Kobj::kThread, static_cast<uint64_t>(gettid()));
+  w->port = ipc::kobject_port(mig::Kobj::kThread, 0);
   g_workers[g_nworkers++] = w;
   return w;
 }
@@ -399,7 +399,7 @@ trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a) {
   if (!(flags & 0x01000000)) return trap::Sys::fail(darwin::EINVAL_);  // PTHREAD_START_CUSTOM
   flags &= ~0x20000000u;                                               // SUSPENDED
   flags |= 0x10000000;                                                 // TSD_BASE_SET
-  uint32_t port = ipc::kobject_port(mig::Kobj::kThread, static_cast<uint64_t>(gettid()));
+  uint32_t port = ipc::kobject_port(mig::Kobj::kThread, 0);
   GuestRegs r{};
   r.pc = g_reg.thread_start;
   r.x[0] = a[3];  // pthread_t
