@@ -752,3 +752,18 @@ leaving it to inference.
   whose word names the calling thread never reaches the kernel on a real device.
   Run record, for the timeline: 48970930776 and 48972839206 are both head=d4cb09d, and
   48973662950 is head=e075acb. The same commit lived once and died twice.
+- c72d285, sample 1 of 2, run 48975098936 (the reverted tree): ran its whole window. 116,735 lines,
+  0 watchdog lines, "Timed out waiting for the guest to report Home Screen readiness" and "ikernel
+  exit status 137" (the step's own kill), no "os_unfair_lock is corrupt" line, no crash report.
+  Against the two deaths: port 14 never dies here at all (no line in 116,735), xpcproxy starts at
+  line 1,082 and never exits (zero "xpcproxy) exits status"), and launchd's abort is absent.
+  SpringBoard back to its five lines, so the 34-line run did not repeat.
+- The probe earned its place: 98 "kills thread port" lines, 97 of them naming a thread that is
+  STILL RUNNING, e.g.
+    ikernel: pid 1 (launchd) kills thread port 5 (name 4099) of tid 4766, that thread is STILL RUNNING, 1 send rights
+  which is exactly the state libplatform cannot survive: it resolves a lock word's owner to a
+  thread port, finds it dead, and aborts.
+- this change: the kill line now also carries who made the port and in which slot generation, plus
+  the thread group that tid lives in now, and says which of three things it is: "this thread's own
+  port", "a REUSED tid (that tid is another process's thread now)", or "a recycled slot (stale
+  entry)". No fix in this commit, only the discriminator.

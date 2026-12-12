@@ -182,6 +182,12 @@ struct Ipc {
   // is handed to MIG as the request's kobj_data for every kobject port, so putting a tid there
   // would change what thread routines receive.
   uint32_t thread_tid[kMaxPorts];
+  // Who made the thread port and which generation of the slot it was made in: a port slot is
+  // recycled, so a tid read from this table at kill time may belong to a port long gone, and a
+  // tid itself is reused by another thread once its owner exits. Both must be told apart from
+  // the case that matters, a live thread's own port being killed.
+  int32_t thread_tid_pid[kMaxPorts];
+  uint32_t thread_tid_gen[kMaxPorts];
   Task tasks[kMaxTasks];
 };
 
@@ -1968,7 +1974,11 @@ uint32_t kobject_port(mig::Kobj kind, uint64_t data) {
   uint32_t id = alloc_port(Kind::kKobj);
   g->ports[id].kobj = kind;
   g->ports[id].kobj_data = data;
-  if (kind == mig::Kobj::kThread) g->thread_tid[id] = static_cast<uint32_t>(gettid());
+  if (kind == mig::Kobj::kThread) {
+    g->thread_tid[id] = static_cast<uint32_t>(gettid());
+    g->thread_tid_pid[id] = proc::self_pid();
+    g->thread_tid_gen[id] = g->ports[id].gen;
+  }
   g->ports[id].srights = 1;
   if (kind == mig::Kobj::kThread || kind == mig::Kobj::kSemaphore)
     owner_link(g_task, id);
@@ -2015,9 +2025,29 @@ void kobject_destroy(uint32_t name) {
     }
     proc::Info who;
     const int pid = proc::self_pid();
-    logf("ikernel: pid %d (%s) kills thread port %u (name %u) of tid %u, that thread is %s, %d send rights",
-         pid, proc::info_of_pid_nolock(pid, &who) ? who.comm : "?", e->port, name, tid,
-         alive ? "STILL RUNNING" : "gone", static_cast<int>(p.srights));
+    const int32_t made_pid = g->thread_tid_pid[e->port];
+    const uint32_t made_gen = g->thread_tid_gen[e->port];
+    // Where that tid lives now: its thread group. The same process that made the port means the
+    // port is that thread's own; a different one means the tid was reused after its thread
+    // exited; a different slot generation means this entry is from an earlier port entirely.
+    long now_tgid = -1;
+    snprintf(path, sizeof path, "/proc/%u/status", tid);
+    if (FILE* f = fopen(path, "r")) {
+      char line[256];
+      while (fgets(line, sizeof line, f))
+        if (strncmp(line, "Tgid:", 5) == 0) {
+          now_tgid = strtol(line + 5, nullptr, 10);
+          break;
+        }
+      fclose(f);
+    }
+    const char* verdict = p.gen != made_gen ? "a recycled slot (stale entry)"
+                          : now_tgid != made_pid ? "a REUSED tid (that tid is another process's thread now)"
+                                                 : "this thread's own port";
+    logf("ikernel: pid %d (%s) kills thread port %u (name %u) of tid %u made by pid %d in slot gen %u "
+         "(now gen %u, tid now in tgid %ld): %s, thread is %s, %d send rights",
+         pid, proc::info_of_pid_nolock(pid, &who) ? who.comm : "?", e->port, name, tid, made_pid, made_gen,
+         p.gen, now_tgid, verdict, alive ? "STILL RUNNING" : "gone", static_cast<int>(p.srights));
   }
   kill_port(e->port);
 }
