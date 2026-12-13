@@ -158,6 +158,11 @@ public final class Card extends LinearLayout {
             return this;
         }
 
+        public Row subtitleColour(int colour) {
+            subtitleView.setTextColor(colour);
+            return this;
+        }
+
         public Row subtitle(CharSequence s) {
             subtitleView.setText(s);
             subtitleView.setVisibility(s == null || s.length() == 0 ? GONE : VISIBLE);

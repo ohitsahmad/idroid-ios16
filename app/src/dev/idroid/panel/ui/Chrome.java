@@ -107,6 +107,17 @@ public final class Chrome {
         return t;
     }
 
+    /** A bar that stays under the page: the one thing a screen wants reachable at its end. */
+    public LinearLayout bottom() {
+        LinearLayout b = new LinearLayout(root.getContext());
+        b.setOrientation(LinearLayout.VERTICAL);
+        int side = Palette.dp(root.getContext(), 20);
+        b.setPadding(side, Palette.dp(root.getContext(), 8), side, Palette.dp(root.getContext(), 16));
+        b.setBackgroundColor(Palette.BG);
+        root.addView(b);
+        return b;
+    }
+
     public Chrome title(CharSequence s) {
         inline.setText(s);
         return this;

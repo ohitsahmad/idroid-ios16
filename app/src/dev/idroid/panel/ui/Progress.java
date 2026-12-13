@@ -20,10 +20,17 @@ public final class Progress extends View {
     private float shown, target = -1f, phase;
     private int colour = Palette.ACCENT;
     private boolean indeterminate;
+    private float thickness = 6f;
     private ValueAnimator fill, sweep;
 
     public Progress(Context c) {
         super(c);
+    }
+
+    public Progress thickness(float dp) {
+        thickness = dp;
+        requestLayout();
+        return this;
     }
 
     public Progress colour(int colour) {
@@ -72,7 +79,7 @@ public final class Progress extends View {
 
     @Override
     protected void onMeasure(int w, int h) {
-        setMeasuredDimension(MeasureSpec.getSize(w), Palette.dp(getContext(), 6));
+        setMeasuredDimension(MeasureSpec.getSize(w), Palette.dp(getContext(), thickness));
     }
 
     @Override

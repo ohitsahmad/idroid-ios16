@@ -8,10 +8,6 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.content.res.ColorStateList;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Build;
@@ -19,14 +15,19 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.util.TypedValue;
-import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.ScrollView;
 import android.widget.TextView;
+
+import dev.idroid.panel.ui.Capsule;
+import dev.idroid.panel.ui.Card;
+import dev.idroid.panel.ui.Chrome;
+import dev.idroid.panel.ui.Icons;
+import dev.idroid.panel.ui.Motion;
+import dev.idroid.panel.ui.Palette;
+import dev.idroid.panel.ui.Progress;
+import dev.idroid.panel.ui.Section;
+import dev.idroid.panel.ui.Type;
 
 import java.util.Locale;
 
@@ -39,59 +40,29 @@ import java.util.Locale;
 public final class SetupActivity extends Activity {
     private enum Step { WELCOME, DEVICE, GPU, BACKGROUND, FIRMWARE, FIRST_BOOT }
 
-    private static final int WHITE = 0xFFF5F5F7, GREY = 0xFF8E8E93, GREEN = 0xFF3DDC84, AMBER = 0xFFFFB340,
-            RED = 0xFFFF453A, CARD = 0xFF1C1C1E;
-
     private Step step = Step.WELCOME;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private TextView stepLabel, title;
-    private LinearLayout body;
-    private ScrollView scroll;
-    private Button back, next;
+    private Chrome chrome;
+    private Capsule next;
+    private Progress steps;
 
     /** The GPU's answer, once asked (it takes a few seconds). */
     private static Gpu.Probe gpu;
     private static boolean probing;
 
     // The firmware step's moving parts, updated in place while a download runs.
-    private ProgressBar progress;
+    private Progress progress;
     private TextView progressText, progressDetail;
     private String firmwareShape;
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.BLACK);
-        int pad = dp(24);
-        root.setPadding(pad, dp(32), pad, dp(16));
-
-        stepLabel = text(root, "", 13, GREY);
-        title = text(root, "", 28, WHITE);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setPadding(0, dp(4), 0, dp(16));
-
-        scroll = new ScrollView(this);
-        body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(body);
-        root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
-
-        LinearLayout bar = new LinearLayout(this);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(0, dp(12), 0, 0);
-        back = new Button(this);
-        back.setText(R.string.back);
-        back.setOnClickListener(v -> go(Step.values()[step.ordinal() - 1]));
-        flat(back);
-        bar.addView(back);
-        bar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-        next = new Button(this);
-        primary(next);
-        bar.addView(next);
-        root.addView(bar);
-        setContentView(root);
+        chrome = Chrome.of(this);
+        chrome.onBack(this::back);
+        next = new Capsule(this, Capsule.FILLED, getString(R.string.next));
+        next.wide().onTap(this::forward);
+        chrome.bottom().addView(next);
 
         if (saved != null) step = Step.valueOf(saved.getString("step", Step.WELCOME.name()));
         else if (DownloadService.running()) step = Step.FIRMWARE;
@@ -135,21 +106,49 @@ public final class SetupActivity extends Activity {
         }
     };
 
+    private void forward() {
+        if (step.ordinal() + 1 < Step.values().length) go(Step.values()[step.ordinal() + 1]);
+    }
+
+    private void back() {
+        if (step.ordinal() > 0) go(Step.values()[step.ordinal() - 1]);
+    }
+
     private void go(Step s) {
         step = s;
         render();
-        scroll.scrollTo(0, 0);
+        chrome.top();
+    }
+
+    /** The step's name, for the bar once the page has scrolled under it. */
+    private String name(Step s) {
+        switch (s) {
+            case DEVICE: return getString(R.string.device_title);
+            case GPU: return getString(R.string.gpu_title);
+            case BACKGROUND: return getString(R.string.background_title);
+            case FIRMWARE: return getString(R.string.firmware_title);
+            case FIRST_BOOT: return getString(R.string.first_boot_title);
+            default: return getString(R.string.welcome_title);
+        }
     }
 
     private void render() {
-        body.removeAllViews();
+        chrome.body.removeAllViews();
         progress = null;
         int n = step.ordinal(), of = Step.values().length - 1;
-        stepLabel.setText(n == 0 ? "" : getString(R.string.setup_step, n, of));
-        back.setVisibility(n == 0 ? View.INVISIBLE : View.VISIBLE);
-        next.setText(R.string.next);
+        chrome.title(name(step)).showBack(n > 0);
+        chrome.largeTitle(name(step));
+
+        steps = new Progress(this).thickness(4f);
+        steps.fraction(of == 0 ? 1f : n / (float) of);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                Palette.dp(this, 4));
+        slp.bottomMargin = Palette.dp(this, 18);
+        chrome.body.addView(steps, slp);
+        Motion.enter(steps, 0);
+
         next.setEnabled(true);
-        next.setOnClickListener(v -> go(Step.values()[step.ordinal() + 1]));
+        next.onTap(this::forward);
         switch (step) {
             case WELCOME: welcome(); break;
             case DEVICE: device(); break;
@@ -158,41 +157,70 @@ public final class SetupActivity extends Activity {
             case FIRMWARE: firmware(); break;
             case FIRST_BOOT: firstBoot(); break;
         }
-        next.setAlpha(next.isEnabled() ? 1 : 0.4f);
     }
 
     // ---- the steps ----
 
     private void welcome() {
-        title.setText(R.string.welcome_title);
-        text(body, getString(R.string.welcome_body, Setup.bytes(FirmwareDownload.TOTAL)), 16, WHITE);
-        next.setText(R.string.welcome_start);
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        hero.setPadding(0, Palette.dp(this, 8), 0, Palette.dp(this, 22));
+        android.widget.ImageView icon = new android.widget.ImageView(this);
+        icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
+        android.graphics.drawable.GradientDrawable plate = new android.graphics.drawable.GradientDrawable();
+        plate.setColor(Palette.CARD);
+        plate.setCornerRadius(Palette.dp(this, 18));
+        icon.setBackground(plate);
+        icon.setClipToOutline(true);
+        hero.addView(icon, new LinearLayout.LayoutParams(Palette.dp(this, 76), Palette.dp(this, 76)));
+        TextView name = Type.text(this, Type.TITLE, Type.BOLD, Palette.LABEL);
+        name.setText("iDroid");
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = Palette.dp(this, 10);
+        hero.addView(name, nlp);
+        chrome.body.addView(hero);
+        Motion.enter(hero, 1);
+
+        TextView body = chrome.paragraph(getString(R.string.welcome_body, Setup.bytes(FirmwareDownload.TOTAL)));
+        Motion.enter(body, 2);
+        next.label(getString(R.string.welcome_start));
     }
 
     private void device() {
-        title.setText(R.string.device_title);
-        text(body, getText(R.string.device_body), 16, WHITE);
         boolean ok = true;
+        Section s = new Section(this, 0);
+        Card c = s.card();
+        chrome.body.addView(s);
+        Motion.enter(s, 1);
 
         Setup.CpuCheck cpu = Setup.checkCpu();
         String missing = cpu.missingRequired;
         ok &= missing == null;
+        String finding;
+        int colour;
         if (missing != null) {
-            item(R.string.device_cpu, missing.isEmpty() ? getString(R.string.device_cpu_not64)
-                    : getString(R.string.device_cpu_bad, missing), RED);
+            finding = missing.isEmpty() ? getString(R.string.device_cpu_not64)
+                    : getString(R.string.device_cpu_bad, missing);
+            colour = Palette.BAD;
         } else if (cpu.emulated != null) {
-            item(R.string.device_cpu, getString(R.string.device_cpu_emulated, cpu.emulated), AMBER);
+            finding = getString(R.string.device_cpu_emulated, cpu.emulated);
+            colour = Palette.WARN;
         } else {
-            item(R.string.device_cpu, getString(R.string.device_cpu_ok), GREEN);
+            finding = getString(R.string.device_cpu_ok);
+            colour = Palette.OK;
         }
+        check(c, Icons.CHIP, Palette.TILE_BLUE, getString(R.string.device_cpu), finding, colour);
 
         boolean kernel = Setup.kernelOk(cpu.pauth);
         ok &= kernel;
         String release = Setup.kernelRelease();
         String shortRelease = release.split("-")[0];
-        item(R.string.device_kernel, kernel ? getString(R.string.device_kernel_ok, shortRelease)
-                : getString(R.string.device_kernel_bad, shortRelease, "5." + Setup.kernelMinor(cpu.pauth)),
-                kernel ? GREEN : RED);
+        check(c, Icons.SHIELD, Palette.TILE_PURPLE, getString(R.string.device_kernel),
+                kernel ? getString(R.string.device_kernel_ok, shortRelease)
+                        : getString(R.string.device_kernel_bad, shortRelease, "5." + Setup.kernelMinor(cpu.pauth)),
+                kernel ? Palette.OK : Palette.BAD);
 
         long mem = Setup.totalMemory(this);
         double gib = mem / (double) (1L << 30);
@@ -200,43 +228,57 @@ public final class SetupActivity extends Activity {
         for (int g : new int[] {2, 3, 4, 6, 8, 10, 12, 16, 18, 20, 24}) if (g >= gib) { sold = g; break; }
         String memText = sold + " GB";
         boolean memOk = mem >= Setup.MEMORY_RECOMMENDED;
-        item(R.string.device_memory, getString(memOk ? R.string.device_memory_ok : R.string.device_memory_low, memText),
-                memOk ? GREEN : AMBER);
+        check(c, Icons.LAYERS, Palette.TILE_TEAL, getString(R.string.device_memory),
+                getString(memOk ? R.string.device_memory_ok : R.string.device_memory_low, memText),
+                memOk ? Palette.OK : Palette.WARN);
 
         // Enough for a download, or only for an IPSW already on the phone (amber), or neither.
         boolean storage = Setup.storageOk(this), storageLocal = Setup.storageOkLocal(this);
         ok &= storageLocal;
         String free = Setup.bytes(Setup.freeStorage(this));
-        item(R.string.device_storage, Kernel.hasFirmware(this) ? getString(R.string.device_storage_installed, free)
-                : storage ? getString(R.string.device_storage_ok, free)
-                : storageLocal ? getString(R.string.device_storage_local, free, Setup.bytes(Setup.STORAGE_NEEDED))
-                : getString(R.string.device_storage_low, free, Setup.bytes(Setup.STORAGE_NEEDED_LOCAL)),
-                storage ? GREEN : storageLocal ? AMBER : RED);
+        check(c, Icons.FOLDER, Palette.TILE_ORANGE, getString(R.string.device_storage),
+                Kernel.hasFirmware(this) ? getString(R.string.device_storage_installed, free)
+                        : storage ? getString(R.string.device_storage_ok, free)
+                        : storageLocal ? getString(R.string.device_storage_local, free, Setup.bytes(Setup.STORAGE_NEEDED))
+                        : getString(R.string.device_storage_low, free, Setup.bytes(Setup.STORAGE_NEEDED_LOCAL)),
+                storage ? Palette.OK : storageLocal ? Palette.WARN : Palette.BAD);
+
+        TextView why = chrome.paragraph(getString(R.string.device_body));
+        Motion.enter(why, 0);
 
         if (!ok) {
             boolean onlySpace = missing == null && kernel;
-            if (onlySpace) button(body, getString(R.string.retry), v -> render());
-            else text(body, getString(R.string.device_unsupported), 16, RED);
+            if (onlySpace) action(getString(R.string.retry), this::render);
+            else {
+                TextView no = chrome.paragraph(getString(R.string.device_unsupported));
+                no.setTextColor(Palette.BAD);
+            }
         }
         next.setEnabled(ok);
     }
 
     private void gpu() {
-        title.setText(R.string.gpu_title);
-        text(body, getString(R.string.gpu_body), 16, WHITE);
+        Section s = new Section(this, 0);
+        Card c = s.card();
+        chrome.body.addView(s);
+        Motion.enter(s, 1);
+        TextView why = chrome.paragraph(getString(R.string.gpu_body));
+        Motion.enter(why, 0);
+
         if (gpu == null) {
-            ProgressBar spinner = new ProgressBar(this);
-            spinner.setIndeterminateTintList(ColorStateList.valueOf(GREEN));
-            body.addView(spinner, wrap(dp(16)));
-            text(body, getString(R.string.gpu_checking), 15, GREY);
+            check(c, Icons.DISPLAY, Palette.TILE_BLUE, getString(R.string.gpu_title),
+                    getString(R.string.gpu_checking), Palette.LABEL_2);
+            Progress p = new Progress(this).thickness(4f);
+            p.indeterminate(true);
+            c.custom(padded(p, 16, 0, 16, 14));
             next.setEnabled(false);
             if (!probing) {
                 probing = true;
                 final android.content.Context app = getApplicationContext();
                 new Thread(() -> {
-                    Gpu.Probe p = Gpu.probe(app);
+                    Gpu.Probe p2 = Gpu.probe(app);
                     main.post(() -> {
-                        gpu = p;
+                        gpu = p2;
                         probing = false;
                         if (step == Step.GPU && !isFinishing()) render();
                     });
@@ -244,70 +286,89 @@ public final class SetupActivity extends Activity {
             }
             return;
         }
-        int what = gpu == Gpu.Probe.YES ? R.string.gpu_ok : gpu == Gpu.Probe.NO_HOST ? R.string.gpu_no_host : R.string.gpu_refused;
-        item(R.string.gpu_title, getString(what), gpu == Gpu.Probe.YES ? GREEN : AMBER);
+        int what = gpu == Gpu.Probe.YES ? R.string.gpu_ok
+                : gpu == Gpu.Probe.NO_HOST ? R.string.gpu_no_host : R.string.gpu_refused;
+        check(c, Icons.DISPLAY, Palette.TILE_BLUE, getString(R.string.gpu_title), getString(what),
+                gpu == Gpu.Probe.YES ? Palette.OK : Palette.WARN);
     }
 
     private void background() {
-        title.setText(R.string.background_title);
-        text(body, getString(R.string.background_body), 16, WHITE);
-
         Setup.Phantom p = Setup.phantom(this);
         shownPhantom = p;
+        TextView why = chrome.paragraph(getString(R.string.background_body));
+        Motion.enter(why, 0);
+
+        Section s = new Section(this, 0);
+        Card c = s.card();
+        chrome.body.addView(s);
+        Motion.enter(s, 1);
         switch (p) {
-            case NONE: item(R.string.phantom_item, getString(R.string.phantom_not_needed), GREEN); break;
-            case OFF: item(R.string.phantom_item, getString(R.string.phantom_off), GREEN); break;
-            case ADB: item(R.string.phantom_item, getString(R.string.phantom_adb_confirmed), GREEN); break;
-            case ON: item(R.string.phantom_item, getString(R.string.phantom_on), RED); break;
+            case NONE:
+                check(c, Icons.SLIDERS, Palette.TILE_PURPLE, getString(R.string.phantom_item),
+                        getString(R.string.phantom_not_needed), Palette.OK);
+                break;
+            case OFF:
+                check(c, Icons.SLIDERS, Palette.TILE_PURPLE, getString(R.string.phantom_item),
+                        getString(R.string.phantom_off), Palette.OK);
+                break;
+            case ADB:
+                check(c, Icons.SLIDERS, Palette.TILE_PURPLE, getString(R.string.phantom_item),
+                        getString(R.string.phantom_adb_confirmed), Palette.OK);
+                break;
+            default:
+                check(c, Icons.SLIDERS, Palette.TILE_PURPLE, getString(R.string.phantom_item),
+                        getString(R.string.phantom_on), Palette.BAD);
+                break;
         }
+
+        boolean battery = Setup.batteryUnrestricted(this);
+        check(c, Icons.BATTERY, Palette.TILE_GREEN, getString(R.string.battery_item),
+                getString(battery ? R.string.battery_off : R.string.battery_on), battery ? Palette.OK : Palette.WARN);
+
         if (p == Setup.Phantom.ON) {
             // Android 14 has a switch for it in Developer options (some 13s too); 12 only ADB.
             if (Build.VERSION.SDK_INT >= 33) {
                 if (!Setup.developerOptions(this)) {
-                    text(body, getText(R.string.phantom_how_devoptions), 15, WHITE);
-                    button(body, getString(R.string.phantom_open_about), v -> open(Settings.ACTION_DEVICE_INFO_SETTINGS));
+                    Motion.enter(chrome.paragraph(getText(R.string.phantom_how_devoptions)), 2);
+                    action(getString(R.string.phantom_open_about), () -> open(Settings.ACTION_DEVICE_INFO_SETTINGS));
                 } else {
-                    text(body, getText(R.string.phantom_how_settings), 15, WHITE);
-                    button(body, getString(R.string.phantom_open_devoptions),
-                            v -> open(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+                    Motion.enter(chrome.paragraph(getText(R.string.phantom_how_settings)), 2);
+                    action(getString(R.string.phantom_open_devoptions),
+                            () -> open(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
                 }
-                text(body, getString(R.string.phantom_how_adb_fallback), 15, GREY);
+                Motion.enter(chrome.paragraph(getString(R.string.phantom_how_adb_fallback)), 3);
             } else {
-                text(body, getString(R.string.phantom_how_adb), 15, WHITE);
+                Motion.enter(chrome.paragraph(getString(R.string.phantom_how_adb)), 2);
             }
             String maker = Build.MANUFACTURER.toLowerCase(Locale.ROOT);
-            if (maker.contains("xiaomi") || maker.contains("redmi") || maker.contains("poco"))
-                text(body, getText(R.string.phantom_adb_xiaomi), 15, AMBER);
+            if (maker.contains("xiaomi") || maker.contains("redmi") || maker.contains("poco")) {
+                TextView hint = chrome.paragraph(getText(R.string.phantom_adb_xiaomi));
+                hint.setTextColor(Palette.WARN);
+            }
             code(Setup.PHANTOM_ADB_COMMANDS);
-            LinearLayout row = new LinearLayout(this);
-            Button copy = button(row, getString(R.string.phantom_copy), null);
-            copy.setOnClickListener(v -> {
+            action(getString(R.string.phantom_copy), () -> {
                 getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("adb", Setup.PHANTOM_ADB_COMMANDS));
-                copy.setText(R.string.phantom_copied);
+                main.postDelayed(this::render, 120);
             });
-            button(row, getString(R.string.phantom_did_adb), v -> {
+            action(getString(R.string.phantom_did_adb), () -> {
                 Setup.phantomLiftedWithAdb(this);
                 render();
             });
-            body.addView(row);
-            text(body, getString(R.string.phantom_adb_note), 13, GREY);
+            Motion.enter(chrome.paragraph(getString(R.string.phantom_adb_note)), 6);
         }
 
-        boolean battery = Setup.batteryUnrestricted(this);
-        item(R.string.battery_item, getString(battery ? R.string.battery_off : R.string.battery_on), battery ? GREEN : AMBER);
-        if (!battery)
-            button(body, getString(R.string.battery_allow), v -> {
-                try {
-                    startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                            Uri.parse("package:" + getPackageName())));
-                } catch (RuntimeException e) {
-                    open(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-                }
-            });
+        if (!battery) action(getString(R.string.battery_allow), () -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (RuntimeException e) {
+                open(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            }
+        });
         String vendor = Build.MANUFACTURER.toLowerCase(Locale.ROOT);
         for (String m : new String[] {"xiaomi", "redmi", "huawei", "honor", "oppo", "vivo", "realme", "oneplus", "meizu"})
             if (vendor.contains(m)) {
-                text(body, getString(R.string.vendor_hint), 13, GREY);
+                Motion.enter(chrome.paragraph(getString(R.string.vendor_hint)), 7);
                 break;
             }
         next.setEnabled(p != Setup.Phantom.ON);
@@ -336,59 +397,63 @@ public final class SetupActivity extends Activity {
     }
 
     private void firmware() {
-        title.setText(R.string.firmware_title);
         firmwareShape = firmwareShape();
         if (Kernel.hasFirmware(this)) {
-            item(R.string.firmware_title, getString(R.string.firmware_installed), GREEN);
+            Section done = new Section(this, 0);
+            Card card = done.card();
+            chrome.body.addView(done);
+            Motion.enter(done, 1);
+            check(card, Icons.DOWNLOAD, Palette.TILE_BLUE, getString(R.string.firmware_title),
+                    getString(R.string.firmware_installed), Palette.OK);
             return;
         }
         next.setEnabled(false);
         String total = Setup.bytes(FirmwareDownload.TOTAL);
-        text(body, getString(R.string.firmware_body, FirmwareDownload.VERSION, FirmwareDownload.BUILD,
-                FirmwareDownload.DEVICE_NAME, total), 16, WHITE);
+        Motion.enter(chrome.paragraph(getString(R.string.firmware_body, FirmwareDownload.VERSION,
+                FirmwareDownload.BUILD, FirmwareDownload.DEVICE_NAME, total)), 0);
+
+        Section s = new Section(this, 0);
+        Card c = s.card();
+        chrome.body.addView(s);
+        Motion.enter(s, 1);
+
         if (DownloadService.localRunning()) {
-            text(body, getString(R.string.local_install), 15, WHITE);
-            progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-            progress.setMax(1000);
-            body.addView(progress, wrap(dp(20)));
-            progressText = text(body, "", 15, WHITE);
-            progressDetail = text(body, "", 14, GREY);
-            button(body, getString(R.string.local_cancel), v -> DownloadService.pause(this));
-            updateProgress();
+            check(c, Icons.FOLDER, Palette.TILE_ORANGE, getString(R.string.local_install), null, Palette.LABEL_2);
+            bar(c);
+            action(getString(R.string.local_cancel), () -> DownloadService.pause(this));
             return;
         }
         if (!DownloadService.running() && !FirmwareDownload.downloaded(this)
                 && FirmwareDownload.have(this) == 0 && Setup.storageOkLocal(this)) {
-            if (FirmwareInstall.status.phase == FirmwareInstall.Phase.FAILED && !FirmwareDownload.downloaded(this))
-                text(body, getString(R.string.install_failed, FirmwareInstall.status.error), 15, RED);
-            button(body, getString(R.string.local_open), v -> {
+            if (FirmwareInstall.status.phase == FirmwareInstall.Phase.FAILED && !FirmwareDownload.downloaded(this)) {
+                TextView failed = chrome.paragraph(getString(R.string.install_failed, FirmwareInstall.status.error));
+                failed.setTextColor(Palette.BAD);
+            }
+            action(getString(R.string.local_open), () -> {
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
                 pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 startActivityForResult(pick, 42);
             });
-            text(body, getString(R.string.local_hint), 14, GREY);
+            Motion.enter(chrome.paragraph(getString(R.string.local_hint)), 2);
         }
         if (FirmwareDownload.downloaded(this)) {
             // Downloaded: made into the root on this device (FirmwareInstall), which takes minutes.
-            item(R.string.firmware_title, getString(R.string.firmware_downloaded), GREEN);
-            text(body, getString(R.string.install_body), 15, WHITE);
+            check(c, Icons.DOWNLOAD, Palette.TILE_BLUE, getString(R.string.firmware_title),
+                    getString(R.string.firmware_downloaded), Palette.OK);
+            Motion.enter(chrome.paragraph(getString(R.string.install_body)), 2);
             if (DownloadService.installing() || DownloadService.running()) {
-                progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-                progress.setMax(1000);
-                progress.setProgressTintList(ColorStateList.valueOf(GREEN));
-                body.addView(progress, wrap(dp(20)));
-                progressText = text(body, "", 15, WHITE);
-                progressDetail = text(body, "", 14, GREY);
-                updateProgress();
+                bar(c);
             } else {
-                if (FirmwareInstall.status.phase == FirmwareInstall.Phase.FAILED)
-                    text(body, getString(R.string.install_failed, FirmwareInstall.status.error), 15, RED);
-                button(body, getString(R.string.install_start), v -> {
+                if (FirmwareInstall.status.phase == FirmwareInstall.Phase.FAILED) {
+                    TextView failed = chrome.paragraph(getString(R.string.install_failed, FirmwareInstall.status.error));
+                    failed.setTextColor(Palette.BAD);
+                }
+                action(getString(R.string.install_start), () -> {
                     DownloadService.start(this);
                     FirmwareInstall.status.phase = FirmwareInstall.Phase.RUNNING;
                     main.postDelayed(this::render, 100);
                 });
-                button(body, getString(R.string.firmware_delete), v -> {
+                action(getString(R.string.firmware_delete), () -> {
                     FirmwareDownload.delete(this);
                     render();
                 });
@@ -396,26 +461,25 @@ public final class SetupActivity extends Activity {
             return;
         }
         boolean running = DownloadService.running();
-        if (!running && getSystemService(ConnectivityManager.class).isActiveNetworkMetered())
-            text(body, getString(R.string.firmware_metered, total), 15, AMBER);
-
-        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setMax(1000);
-        progress.setProgressTintList(ColorStateList.valueOf(GREEN));
-        body.addView(progress, wrap(dp(20)));
-        progressText = text(body, "", 15, WHITE);
-        progressDetail = text(body, "", 14, GREY);
-        updateProgress();
+        if (!running && getSystemService(ConnectivityManager.class).isActiveNetworkMetered()) {
+            TextView metered = chrome.paragraph(getString(R.string.firmware_metered, total));
+            metered.setTextColor(Palette.WARN);
+        }
+        check(c, Icons.DOWNLOAD, Palette.TILE_BLUE,
+                FirmwareDownload.VERSION + " (" + FirmwareDownload.BUILD + ")",
+                FirmwareDownload.DEVICE_NAME + " · " + total, Palette.LABEL_2);
+        bar(c);
 
         if (running) {
-            button(body, getString(R.string.firmware_pause), v -> DownloadService.pause(this));
+            action(getString(R.string.firmware_pause), () -> DownloadService.pause(this));
         } else if (!Setup.storageOk(this)) {
-            text(body, getString(R.string.device_storage_low, Setup.bytes(Setup.freeStorage(this)),
-                    Setup.bytes(Setup.STORAGE_NEEDED)), 15, RED);
-            button(body, getString(R.string.retry), v -> render());
+            TextView low = chrome.paragraph(getString(R.string.device_storage_low, Setup.bytes(Setup.freeStorage(this)),
+                    Setup.bytes(Setup.STORAGE_NEEDED)));
+            low.setTextColor(Palette.BAD);
+            action(getString(R.string.retry), this::render);
         } else {
             boolean started = FirmwareDownload.have(this) > 0;
-            button(body, getString(started ? R.string.firmware_resume : R.string.firmware_download), v -> {
+            action(getString(started ? R.string.firmware_resume : R.string.firmware_download), () -> {
                 if (Build.VERSION.SDK_INT >= 33
                         && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                     requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
@@ -438,61 +502,129 @@ public final class SetupActivity extends Activity {
         }
     }
 
-    private void updateProgress() {
-        if (progress == null) return;
-        if (FirmwareDownload.downloaded(this) || DownloadService.localRunning()) {
-            FirmwareInstall.Status i = FirmwareInstall.status;
-            boolean on = DownloadService.installing();
-            int permille = on ? (int) (i.done * 1000 / FirmwareInstall.total()) : 0;
-            progress.setProgress(permille);
-            progressText.setText(on ? installStep(this) + " · " + permille / 10 + " %" : "");
-            progressDetail.setText(on && i.rate > 0
-                    ? getString(R.string.time_left, Setup.duration(this, (long) ((FirmwareInstall.total() - i.done) / i.rate)))
-                    : on ? getString(R.string.install_keep_open) : "");
-            progressDetail.setTextColor(GREY);
-            return;
-        }
-        FirmwareDownload.Status s = FirmwareDownload.status;
-        boolean running = DownloadService.running();
-        long done = running ? s.done : FirmwareDownload.have(this);
-        progress.setProgress((int) (done * 1000 / FirmwareDownload.TOTAL));
-        progressText.setText(getString(R.string.firmware_progress, Setup.bytes(done), Setup.bytes(FirmwareDownload.TOTAL)));
-        String detail = "";
-        int color = GREY;
-        switch (s.phase) {
-            case CONNECTING: detail = getString(R.string.firmware_connecting); break;
-            case DOWNLOADING:
-                if (s.speed > 0) detail = getString(R.string.firmware_speed, Setup.bytes((long) s.speed),
-                        Setup.duration(this, (long) ((FirmwareDownload.TOTAL - done) / s.speed)));
-                break;
-            case WAITING: detail = getString(R.string.firmware_waiting, s.retryIn); color = AMBER; break;
-            case VERIFYING: detail = getString(R.string.firmware_verifying); break;
-            case PAUSED: detail = getString(R.string.firmware_paused); break;
-            case FAILED:
-                detail = getString(R.string.firmware_error, s.noSpace ? getString(R.string.firmware_no_space) : s.error);
-                color = RED;
-                break;
-            default: break;
-        }
-        progressDetail.setText(detail);
-        progressDetail.setTextColor(color);
-    }
-
     private void firstBoot() {
-        title.setText(R.string.first_boot_title);
-        text(body, getText(R.string.first_boot_body), 16, WHITE);
         boolean firmware = Kernel.hasFirmware(this);
-        if (!firmware) text(body, getString(R.string.first_boot_no_firmware), 15, RED);
-        next.setText(R.string.first_boot_start);
+        Motion.enter(chrome.paragraph(getText(R.string.first_boot_body)), 0);
+        Section s = new Section(this, 0);
+        Card c = s.card();
+        chrome.body.addView(s);
+        Motion.enter(s, 1);
+        check(c, Icons.CLOCK, Palette.TILE_BLUE, getString(R.string.first_boot_title),
+                firmware ? getString(R.string.firmware_installed) : getString(R.string.first_boot_no_firmware),
+                firmware ? Palette.OK : Palette.BAD);
+        next.label(getString(R.string.first_boot_start));
         next.setEnabled(firmware);
-        next.setOnClickListener(v -> {
+        next.onTap(() -> {
             Setup.markDone(this);
             startActivity(new Intent(this, MainActivity.class));
             finish();
         });
     }
 
-    // ---- views ----
+    private void updateProgress() {
+        if (progress == null) return;
+        if (FirmwareDownload.downloaded(this) || DownloadService.localRunning()) {
+            FirmwareInstall.Status i = FirmwareInstall.status;
+            boolean on = DownloadService.installing();
+            float f = on ? (float) (i.done / (double) Math.max(1L, FirmwareInstall.total())) : 0f;
+            progress.fraction(f);
+            progressText.setText(on ? installStep(this) + " · " + Math.round(f * 100) + " %" : "");
+            progressDetail.setText(on && i.rate > 0
+                    ? getString(R.string.time_left, Setup.duration(this, (long) ((FirmwareInstall.total() - i.done) / i.rate)))
+                    : on ? getString(R.string.install_keep_open) : "");
+            progressDetail.setTextColor(Palette.LABEL_2);
+            return;
+        }
+        FirmwareDownload.Status s = FirmwareDownload.status;
+        boolean running = DownloadService.running();
+        long done = running ? s.done : FirmwareDownload.have(this);
+        progress.fraction((float) (done / (double) Math.max(1L, FirmwareDownload.TOTAL)));
+        progressText.setText(getString(R.string.firmware_progress, Setup.bytes(done), Setup.bytes(FirmwareDownload.TOTAL)));
+        String detail = "";
+        int colour = Palette.LABEL_2;
+        switch (s.phase) {
+            case CONNECTING: detail = getString(R.string.firmware_connecting); break;
+            case DOWNLOADING:
+                if (s.speed > 0) detail = getString(R.string.firmware_speed, Setup.bytes((long) s.speed),
+                        Setup.duration(this, (long) ((FirmwareDownload.TOTAL - done) / s.speed)));
+                break;
+            case WAITING: detail = getString(R.string.firmware_waiting, s.retryIn); colour = Palette.WARN; break;
+            case VERIFYING: detail = getString(R.string.firmware_verifying); break;
+            case PAUSED: detail = getString(R.string.firmware_paused); break;
+            case FAILED:
+                detail = getString(R.string.firmware_error, s.noSpace ? getString(R.string.firmware_no_space) : s.error);
+                colour = Palette.BAD;
+                break;
+            default: break;
+        }
+        progressDetail.setText(detail);
+        progressDetail.setTextColor(colour);
+    }
+
+    // ---- the pieces ----
+
+    /** A check's line: what was looked at, what was found, and the verdict at its end. */
+    private void check(Card c, int icon, int tile, String label, String finding, int colour) {
+        Card.Row r = c.row(icon, tile, label, finding);
+        if (colour != Palette.OK) r.subtitleColour(colour);
+        int mark = colour == Palette.OK ? Icons.CHECK : colour == Palette.BAD ? Icons.XMARK : Icons.EXCLAMATION;
+        r.mark(mark, colour);
+    }
+
+    /** The progress line of the firmware step, with what it is doing under it. */
+    private void bar(Card c) {
+        progress = new Progress(this);
+        LinearLayout stack = new LinearLayout(this);
+        stack.setOrientation(LinearLayout.VERTICAL);
+        stack.setPadding(Palette.dp(this, 16), 0, Palette.dp(this, 16), Palette.dp(this, 16));
+        stack.addView(progress, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        progressText = Type.text(this, Type.SUBHEAD, Type.MEDIUM, Palette.LABEL);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = Palette.dp(this, 10);
+        stack.addView(progressText, tlp);
+        progressDetail = Type.text(this, Type.FOOTNOTE, Type.REGULAR, Palette.LABEL_2);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = Palette.dp(this, 3);
+        stack.addView(progressDetail, dlp);
+        c.custom(stack);
+        updateProgress();
+    }
+
+    /** A choice of the page, under its card: a command to copy, a file to pick, a switch to open. */
+    private void action(String label, final Runnable r) {
+        Capsule b = new Capsule(this, Capsule.TINTED, label);
+        b.wide().onTap(r);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Palette.dp(this, 10);
+        chrome.body.addView(b, lp);
+        Motion.enter(b, chrome.body.getChildCount());
+    }
+
+    /** The ADB commands, in a card of their own, to read or copy. */
+    private void code(String s) {
+        Section section = new Section(this, 14);
+        Card c = section.card();
+        chrome.body.addView(section);
+        Motion.enter(section, chrome.body.getChildCount() - 1);
+        TextView t = Type.text(this, Type.CAPTION, Type.MONO, Palette.LABEL);
+        t.setText(s);
+        t.setTextIsSelectable(true);
+        t.setLineSpacing(0f, 1.35f);
+        t.setPadding(Palette.dp(this, 14), Palette.dp(this, 12), Palette.dp(this, 14), Palette.dp(this, 12));
+        c.custom(t);
+    }
+
+    private View padded(View v, float l, float t, float r, float b) {
+        android.widget.FrameLayout f = new android.widget.FrameLayout(this);
+        f.setPadding(Palette.dp(this, l), Palette.dp(this, t), Palette.dp(this, r), Palette.dp(this, b));
+        f.addView(v, new android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
+        return f;
+    }
 
     private void open(String action) {
         try {
@@ -500,92 +632,5 @@ public final class SetupActivity extends Activity {
         } catch (RuntimeException e) {
             startActivity(new Intent(Settings.ACTION_SETTINGS));
         }
-    }
-
-    private int dp(float v) {
-        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
-    }
-
-    private LinearLayout.LayoutParams wrap(int top) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = top;
-        return lp;
-    }
-
-    private TextView text(LinearLayout parent, CharSequence s, float sp, int color) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        t.setTextColor(color);
-        t.setLineSpacing(0, 1.2f);
-        parent.addView(t, wrap(parent == body ? dp(12) : 0));
-        return t;
-    }
-
-    /** A line of the checks: a mark in the colour of the verdict, what was checked, the finding. */
-    private void item(int label, String finding, int color) {
-        LinearLayout row = new LinearLayout(this);
-        TextView mark = new TextView(this);
-        mark.setText(color == GREEN ? "✓" : color == RED ? "✕" : "!");
-        mark.setTextColor(color);
-        mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        mark.setTypeface(Typeface.DEFAULT_BOLD);
-        mark.setMinWidth(dp(28));
-        row.addView(mark);
-        LinearLayout words = new LinearLayout(this);
-        words.setOrientation(LinearLayout.VERTICAL);
-        TextView l = new TextView(this);
-        l.setText(label);
-        l.setTextColor(WHITE);
-        l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        l.setTypeface(Typeface.DEFAULT_BOLD);
-        words.addView(l);
-        TextView f = new TextView(this);
-        f.setText(finding);
-        f.setTextColor(color == GREEN ? GREY : color);
-        f.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        words.addView(f);
-        row.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        body.addView(row, wrap(dp(16)));
-    }
-
-    private void code(String s) {
-        TextView t = text(body, s, 12, WHITE);
-        t.setTypeface(Typeface.MONOSPACE);
-        t.setTextIsSelectable(true);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(CARD);
-        bg.setCornerRadius(dp(8));
-        t.setBackground(bg);
-        t.setPadding(dp(12), dp(10), dp(12), dp(10));
-    }
-
-    private Button button(LinearLayout parent, String label, View.OnClickListener click) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setAllCaps(false);
-        b.setOnClickListener(click);
-        b.setBackgroundTintList(ColorStateList.valueOf(CARD));
-        b.setTextColor(GREEN);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(8);
-        lp.rightMargin = dp(8);
-        parent.addView(b, lp);
-        return b;
-    }
-
-    private void primary(Button b) {
-        b.setAllCaps(false);
-        b.setBackgroundTintList(ColorStateList.valueOf(GREEN));
-        b.setTextColor(Color.BLACK);
-        b.setMinWidth(dp(120));
-    }
-
-    private void flat(Button b) {
-        b.setAllCaps(false);
-        b.setBackgroundTintList(ColorStateList.valueOf(Color.BLACK));
-        b.setTextColor(GREY);
     }
 }
