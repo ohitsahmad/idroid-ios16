@@ -1055,3 +1055,9 @@ leaving it to inference.
 - The status dump prints the global IPC lock's owner next to SpringBoard. SpringBoard's main thread's
   last MIG routine is mach_port_is_connection_for_service, whose only blocking step is that lock, so
   the owner names what it waits behind instead of leaving it as an inference.
+- Path resolution falls back to the provider property when the child walk cannot find a
+  component: the resource services are published with IOProviderClass IOResources but do not hang
+  under that node here, so "IOService:/IOResources/AppleKeyStore" walked to nothing and logged -1
+  forty-two times in one boot while the class match for the same service worked. The fallback is
+  in from_path, not in the registry, because the path clients use is the true one and the tree
+  layout is not what they are asking about.

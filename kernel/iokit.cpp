@@ -672,6 +672,22 @@ int from_path(const std::string& path) {
     int found = -1;
     for (int c : children_in(cur, bit))
       if (name_matches(g_nodes[c], comp) || g_nodes[c].cls == comp) { found = c; break; }
+    if (found < 0 && bit == 1 && cur >= 0 && cur < static_cast<int>(g_nodes.size())) {
+      // A resource service is published with IOProviderClass IOResources but does not hang under
+      // it in this registry, so the child walk above cannot reach it. Clients do not care where
+      // the node hangs: "IOService:/IOResources/AppleKeyStore" is the path they use, and the
+      // provider property is what makes that path true. Resolve by it before giving up.
+      const std::string& provider = g_nodes[cur].cls;
+      for (size_t k = 0; k < g_nodes.size(); ++k) {
+        if (!(g_nodes[k].planes & 1)) continue;
+        if (!(name_matches(g_nodes[k], comp) || g_nodes[k].cls == comp)) continue;
+        const Value* pc = g_nodes[k].props.get("IOProviderClass");
+        if (pc && pc->t == Value::kString && pc->s == provider) {
+          found = static_cast<int>(k);
+          break;
+        }
+      }
+    }
     if (found < 0) return -1;
     cur = found;
   }
