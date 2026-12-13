@@ -5,8 +5,9 @@ instead of iOS 27.2.1, on the same arm64 Android phones, with no root, no flashi
 emulation. Built for one device in particular: an arm64 Android phone with a MediaTek SoC,
 a 720x1600 panel, Linux 6.12 and no pointer authentication.
 
-**Work in progress.** This is a fork of tiann/iDroid being ported from iOS 27 to iOS 16. It boots
-and it renders - the screen shows Apple's logo - but it does not reach the Home Screen yet.
+**Work in progress.** This is a fork of tiann/iDroid being ported from iOS 27 to iOS 16. It boots,
+SpringBoard starts and posts its startup notification, and the guest draws real content into its own
+surfaces - but the screen still shows Apple's logo, because the window server is handed no renderer.
 Expect breakage, and expect things to change without notice. Nothing here is ready to use.
 
 ---
@@ -32,9 +33,10 @@ Expect breakage, and expect things to change without notice. Nothing here is rea
 > for 16: the IPSW unpacker, the dyld shared cache reader, the code patches, the kernel's Mach and
 > BSD dispatch tables, the firmware table and the guest binaries.
 >
-> **It does not reach the Home Screen yet.** The guest system starts, the display comes up and
-> iOS draws on it - the boot shows Apple's logo - but SpringBoard never finishes starting. See
-> [Status](#status). Treat this as a research port in progress, not a usable app.
+> **It does not reach the Home Screen yet.** The guest system starts, SpringBoard finishes starting
+> and posts `finishedstartup`, and the display comes up and is captured - but the screen stays on
+> Apple's logo because the window server's renderer resolves to NULL on 16. See [Status](#status).
+> Treat this as a research port in progress, not a usable app.
 
 ---
 
@@ -47,8 +49,8 @@ Honest state as of the last boot test:
 | Firmware prepared for iOS 16.6.1 | Works. The 6.8 GB IPSW is read by HTTP range, the UDIF system image and the raw APFS cryptex unpack, and the whole split dyld shared cache is rebased in about four seconds. |
 | `ikernel` builds and starts the guest | Works on CI (arm64 Linux runner). |
 | Guest user space | Works. 48 processes: launchd, SpringBoard, backboardd, runningboardd, usermanagerd, notifyd, lsd and the rest. Notify is proven end to end. |
-| Display | **Works.** Core Animation falls back to its software renderer and draws into the frame buffer surface backboardd makes for it, and the panel link captures it: the boot shows Apple's logo, white on black, centred on 1170x2532. No simulate-crash patch was needed - Core Animation prints `Software renderer! Simulating crash!` and carries on. |
-| Home Screen | **Not reached.** SpringBoard takes messages, answers them, and then stops: its last exchanges are with `bluetoothd`, its receive count creeps a few and stops, and its CPU time is flat at 14 ticks across the whole window - so it is waiting, not spinning. It never posts `finishedstartup`. Which port it is waiting on is the open question. |
+| Display | **The path works, the picture does not.** backboardd opens the framebuffer shim, answers 1170x2532 and 460 ppi, and presents eleven swaps a boot; the panel link receives what it presents and per-present pixel snapshots prove it. What it presents is backboardd's own buffer holding the Apple logo and then a black frame. The guest itself draws real content: PosterBoard renders a full 1170x2532 wallpaper into surface 24, which the display is never asked to show. Cause: on 16 the window server's `renderer()` resolves to NULL, because the `sw_renderer` patch the iOS 27 build makes has no counterpart in the 16 build yet. A null renderer clears its destination and draws nothing, silently. |
+| Home Screen | **Not reached, and the reason is now named.** SpringBoard starts and posts `finishedstartup`, and keeps working after it: FrontBoard bootstrap services, the icon cache, workspace transactions, notification icons. The screen stays on the logo because the window server has no renderer, not because SpringBoard is stuck. The open question is which symbol 16 uses to pick its renderer; `scripts/ca-scan.py` prints the candidates. |
 | Audio | **Works as far as the boot needs.** `mediaserverd` used to abort on `FigPreloadShaders` -> `+[PTDisparityPostProcessing prewarmForMediaserverd]` -> `setComputeFunction:` -> a Metal assert, because there is no Metal device; a cache patch returns at once from the three `prewarmForMediaserverd` methods, and the next boot ran one `mediaserverd` for the whole window instead of six. |
 | Bluetooth | **Fixed.** `bluetoothd` used to abort four or five times a boot on libxpc's `Configuration error: failed to fetch our own audit token`, because `task_info`'s `TASK_AUDIT_TOKEN` failed for a task port the kernel no longer knew. It now answers for the calling process; the next boot ran one `bluetoothd` with zero aborts. |
 | Device boot on real hardware | **Never done.** No build of this fork has been run on the phone. |

@@ -1092,3 +1092,56 @@ leaving it to inference.
   Proven locally before a boot depends on it - "python3 scripts/sym-cache.py --selftest" builds a
   cache with two images and checks both resolve, and that run already caught a bug in the first
   version of that test.
+
+## 2026-12-13: the boot works, the display is proven, and the renderer is the last piece
+
+This is the state to read first. Four runs, one question each, and the display stopped being the
+suspect.
+
+**The kqueue deadlock is fixed and SpringBoard really starts.** usermanagerd used to exhaust its
+event queues and LaunchServices waited on it forever. With that fixed, the boot no longer contains
+a single `LAUNCH_SERVICES_CLIENTS_ARE_WAITING`, processes cycle normally, and SpringBoard posts
+`finishedstartup` and keeps working after it: FrontBoard bootstrap services, the icon cache,
+`SBTransientOverlayDismissToAppsWorkspaceTransaction`, notification icon sizing. The startup marker
+is real. Peak event queues now read 21 to 31 out of 4096 across runs.
+
+**The display path works end to end.** backboardd (pid 32) opens `IOMobileFramebufferShim`, answers
+selectors 8 (1170x2532) and 28 (460 ppi), and presents swaps to the panel link: eleven in the last
+run. Per-present pixel snapshots and a panel-history watcher prove the panel link receives what the
+guest presents.
+
+**The guest draws real content.** PosterBoard (pid 85) created surfaces 22, 23 and 24 at 1170x2532
+and rendered a full blue wallpaper gradient into surface 24. CollectionsPoster (pid 91) created
+sixteen surfaces. So nothing here is "the guest cannot draw".
+
+**What the display actually shows, and why.** The front surface never leaves backboardd's own two
+buffers, 1 and 2, and every swap names exactly one layer, slot 0, which is always one of those two.
+Surface 24 is never named. Surface 1 holds the logo and then changes to a completely black frame.
+So our scanout is faithful and the guest never asks for the wallpaper layer.
+
+**The root cause is a patch the iOS 27 build has and the 16 build does not.**
+`tools/fwprep/cache.go` patches iOS 27 twice: `CA::WindowServer::AccelServer::renderer()` becomes a
+jump to `Server::sw_renderer()`, and `CAMetalContextCreate` returns NULL. For 16.6.1 only the second
+patch exists; the comment says the renderer patch has no counterpart yet because 16 has no
+`AccelServer` symbol and `CA::WindowServer::Server::renderer()` at 0x1887e42ec is already
+`mov x0, #0; ret`. The consequence is that the window server asks for a renderer, gets nothing, and
+a null renderer clears its destination and draws nothing. That is surface 1 going from the logo to
+black, and it is why nothing complains: there is nothing to fail.
+
+The log agrees. In the last boot the whole guest produced seven lines mentioning CoreAnimation,
+WindowServer, CAMetal, OpenGLES or renderer, and none of them is a renderer error. There is no
+`Software renderer! Simulating crash!` line in these runs; the README's older claim that Core
+Animation fell back to software on its own was true of an earlier boot and is not true now. The only
+renderer-shaped line in the boot is SpringBoard's `Failed to get Metal device for GPU rendering`.
+
+**The next step, and it is cheap.** `scripts/ca-scan.py` reads QuartzCore out of the unpacked cache,
+prints every string mentioning a renderer, and finds the code that references
+`Software renderer!` / `Failed to initialize Metal or OpenGLES contexts!` by decoding ADRP+ADD pairs,
+with each candidate's address. If 16 has a preference key that selects the software renderer, its
+name is a string in that binary and it appears in the same list, which would make the fix a
+preference rather than a patch. If it does not, the fix is the same shape as the iOS 27 patch: one
+entry in `codePatches` pointing 16's window server at the software renderer it already carries.
+
+Two things not to do. Do not hand PosterBoard's surface to the display to make the screen look
+right: the guest is not asking for that layer, and it would hide the real bug. And do not claim a
+Home Screen from a changed pixel hash; the frames get looked at.
