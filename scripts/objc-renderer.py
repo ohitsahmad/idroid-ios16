@@ -351,41 +351,52 @@ def main(argv):
                 else:
                     print("  __objc_methname at %#x: %d bytes, none of the renderer names"
                           % (addr, len(blob)))
-            classlist = secs.get("__objc_classlist", [])
-            if not classlist:
+            classlists = secs.get("__objc_classlist", [])
+            if not classlists:
                 print("  no __objc_classlist: the class list is not in this image")
                 continue
-            addr, length, segname, vmaddr, vmsize, fileoff, filesize = classlist[0]
-            slots = min(length // 8, 6000)
-            holders = files.locate(addr, 16)
-            print("  __objc_classlist at %#x: %d slots, in segment %s (vmaddr %#x size %#x, fileoff %#x size %#x)"
-                  % (addr, slots, segname, vmaddr, vmsize, fileoff, filesize))
-            print("  files holding that address: %s"
-                  % (", ".join("%s+%#x" % (os.path.basename(p), o) for p, o in holders) or "none"))
-            print("  first 16 bytes: %s" % hexdump(files, addr, 16))
-            rows, decoded, skipped = [], 0, 0
-            for i in range(slots):
-                ptr = image.pointer(addr + i * 8)
-                if not ptr or not files.locate(ptr):
-                    skipped += 1
-                    continue
-                bits = image.pointer(ptr + 0x20)
-                ro = (bits or 0) & 0x00007FFFFFFFFFF8
-                cname = image.string(image.pointer(ro + 0x18)) if ro else None
-                if not cname:
-                    skipped += 1
-                    continue
-                decoded += 1
-                methods = methods_of(image, ptr, False)
-                meta = image.pointer(ptr)
-                if meta and files.locate(meta):
-                    methods += methods_of(image, meta, True)
-                hits = [(s, imp, is_class) for s, imp, is_class in methods
-                        if s in SELECTORS or "renderer" in s.lower()]
-                if hits:
-                    rows.append((cname, hits))
+            print("  __objc_classlist sections: %d" % len(classlists))
+            rows, names, decoded, skipped, no_methods = [], [], 0, 0, []
+            for addr, length, segname, vmaddr, vmsize, fileoff, filesize in classlists:
+                slots = min(length // 8, 6000)
+                holders = files.locate(addr, 16)
+                print("    %#x: %d slots, segment %s (vmaddr %#x size %#x, fileoff %#x size %#x), in %s"
+                      % (addr, slots, segname, vmaddr, vmsize, fileoff, filesize,
+                         ", ".join("%s+%#x" % (os.path.basename(p), o) for p, o in holders) or "no file"))
+                print("    first 16 bytes: %s" % hexdump(files, addr, 16))
+                for i in range(slots):
+                    ptr = image.pointer(addr + i * 8)
+                    if not ptr or not files.locate(ptr):
+                        skipped += 1
+                        continue
+                    bits = image.pointer(ptr + 0x20)
+                    ro = (bits or 0) & 0x00007FFFFFFFFFF8
+                    cname = image.string(image.pointer(ro + 0x18)) if ro else None
+                    if not cname:
+                        skipped += 1
+                        continue
+                    decoded += 1
+                    methods = methods_of(image, ptr, False)
+                    meta = image.pointer(ptr)
+                    if meta and files.locate(meta):
+                        methods += methods_of(image, meta, True)
+                    hits = [(s, imp, is_class) for s, imp, is_class in methods
+                            if s in SELECTORS or "renderer" in s.lower()]
+                    names.append((cname, len(methods), len(hits)))
+                    if not methods:
+                        no_methods.append(cname)
+                    if hits:
+                        rows.append((cname, hits))
             print("  classlist slots decoded: %d; skipped: %d; classes with a renderer method: %d"
                   % (decoded, skipped, len(rows)))
+            renderer_named = [n for n, _, _ in names if "renderer" in n.lower()]
+            print("  classes whose name mentions a renderer: %s"
+                  % (", ".join(renderer_named) if renderer_named else "none"))
+            print("  classes whose method list read as empty: %d%s"
+                  % (len(no_methods), (" (" + ", ".join(no_methods[:12]) + ")") if no_methods else ""))
+            print("  every class read, with methods parsed and renderer hits:")
+            for cname, count, hits_n in names[:400]:
+                print("    %-56s methods %3d%s" % (cname, count, "  RENDERER" if hits_n else ""))
             if not decoded:
                 print("  first slot raw: %s" % hexdump(files, addr, 8))
                 first = image.pointer(addr)
