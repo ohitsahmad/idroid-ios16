@@ -124,7 +124,48 @@ static pid_t spawn_peer_port(mach_port_t* send_out) {
   return spawn_peer_right(MACH_MSG_TYPE_MAKE_SEND, send_out);
 }
 
-int main(void) {
+// A queued message holds its destination send right until receive or discard.
+static int dest_right_dropped(mach_msg_type_name_t disp, int discard) {
+  mach_port_t self = mach_task_self(), dst = MACH_PORT_NULL, np = MACH_PORT_NULL;
+  mach_port_t prev = MACH_PORT_NULL;
+  int rc = 1;
+  struct { mach_msg_header_t h; char bytes[64]; mach_msg_trailer_t trailer; } m = {0};
+  if (mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &dst) != KERN_SUCCESS ||
+      mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &np) != KERN_SUCCESS ||
+      mach_port_insert_right(self, dst, dst, MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS ||
+      mach_port_request_notification(self, dst, MACH_NOTIFY_NO_SENDERS, 1, np,
+                                     MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev) != KERN_SUCCESS || prev)
+    goto done;
+  m.h.msgh_bits = MACH_MSGH_BITS(disp, 0);
+  m.h.msgh_size = sizeof m - sizeof m.trailer;
+  m.h.msgh_remote_port = dst;
+  m.h.msgh_id = 0x4001;
+  if (mach_msg(&m.h, MACH_SEND_MSG, m.h.msgh_size, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL) != KERN_SUCCESS)
+    goto done;
+  if (disp == MACH_MSG_TYPE_COPY_SEND && mach_port_deallocate(self, dst) != KERN_SUCCESS)
+    goto done;
+  if (expect_empty(np, 0) != 0) goto done;
+  mach_msg_size_t cap = discard ? sizeof m.h + sizeof m.trailer : sizeof m;
+  kern_return_t kr = mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, cap, dst, 1000, MACH_PORT_NULL);
+  if (kr != (discard ? MACH_RCV_TOO_LARGE : KERN_SUCCESS)) goto done;
+  if (recv_notify(np, MACH_NOTIFY_NO_SENDERS, 1 /* make-send count */, 1000) != 0) goto done;
+  rc = expect_empty(np, 0);
+done:
+  if (dst != MACH_PORT_NULL) mach_port_destroy(self, dst);
+  if (np != MACH_PORT_NULL) mach_port_destroy(self, np);
+  return rc;
+}
+
+static int dest_right_regression(void) {
+  int failed = dest_right_dropped(MACH_MSG_TYPE_COPY_SEND, 0) +
+               dest_right_dropped(MACH_MSG_TYPE_MOVE_SEND, 0) +
+               dest_right_dropped(MACH_MSG_TYPE_COPY_SEND, 1);
+  printf("message destination no_senders: %s\n", failed ? "FAIL" : "ok");
+  return failed != 0;
+}
+
+int main(int argc, char** argv) {
+  if (argc == 2 && strcmp(argv[1], "--dest-right-only") == 0) return dest_right_regression();
   int bad = 0;
   mach_port_t self = mach_task_self();
 
@@ -643,6 +684,9 @@ int main(void) {
     printf("dispatch mach_send dead+cancel: %s\n", ok ? "ok" : "FAIL");
     bad += !ok;
   }
+
+  // 10. Consuming or discarding a message releases the destination right exactly once.
+  bad += dest_right_regression();
 
   printf(bad ? "FAILED\n" : "done\n");
   return bad ? 1 : 0;

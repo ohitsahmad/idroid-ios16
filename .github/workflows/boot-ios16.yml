@@ -60,7 +60,8 @@ jobs:
           path: |
             build/guest/hello
             build/guest/iosurf
-          key: guest-ios16-${{ hashFiles('tests/guest/hello.c', 'tests/guest/iosurf.c', 'scripts/build-guest.sh', '.github/workflows/boot-ios16.yml') }}
+            build/guest/machnotify
+          key: guest-ios16-${{ hashFiles('tests/guest/hello.c', 'tests/guest/iosurf.c', 'tests/guest/machnotify.c', 'scripts/build-guest.sh', '.github/workflows/boot-ios16.yml') }}
       - name: Build a minimal iOS 16 guest program
         if: steps.guest-cache.outputs.cache-hit != 'true'
         run: |
@@ -72,6 +73,9 @@ jobs:
             tests/guest/iosurf.c -o build/guest/iosurf \
             -framework IOSurface -framework CoreFoundation
           test "$(xcrun vtool -show-build build/guest/iosurf | awk '/minos/ {print $2}')" = 16.0
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -fblocks \
+            tests/guest/machnotify.c -o build/guest/machnotify
+          test "$(xcrun vtool -show-build build/guest/machnotify | awk '/minos/ {print $2}')" = 16.0
       - name: Build the Home Screen readiness observer
         run: scripts/build-installer.sh
       - uses: actions/upload-artifact@v7
@@ -80,6 +84,7 @@ jobs:
           path: |
             build/guest/hello
             build/guest/iosurf
+            build/guest/machnotify
             build/guest-installer/idroid-installd
           if-no-files-found: error
 
@@ -126,6 +131,12 @@ jobs:
         run: |
           timeout 60s scripts/run.sh --log load,missing /usr/local/bin/hello 2>&1 | tee /tmp/ios16-hello.log
           grep -F 'hello from iOS libSystem:' /tmp/ios16-hello.log
+      - name: Gate boot on destination send-right regression
+        run: |
+          ulimit -c 0
+          log="$RUNNER_TEMP/ios16-destination-right.log"
+          timeout 60s scripts/run.sh /usr/local/bin/machnotify --dest-right-only 2>&1 | tee "$log"
+          grep -Fx 'message destination no_senders: ok' "$log"
       - name: Read an IOSurface back through the framework
         run: |
           ulimit -c 0
@@ -278,5 +289,6 @@ jobs:
             ${{ runner.temp }}/ios16-launchd.log.gz
             ${{ runner.temp }}/ios16-screen.png
             ${{ runner.temp }}/ios16-iosurf.log
+            ${{ runner.temp }}/ios16-destination-right.log
             ${{ runner.temp }}/ios16-frames.txt
           if-no-files-found: ignore

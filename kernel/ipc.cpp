@@ -57,6 +57,7 @@ struct Msg {
   uint32_t bits;
   uint32_t id;
   uint32_t dest_right;
+  uint32_t held_dest_send;  // only real send rights taken by copyin, not synthetic headers
   uint32_t reply_port;
   uint8_t reply_right;
   uint64_t io_notifier;  // the weak notifier reference carried by an IOKit callback
@@ -739,8 +740,17 @@ void release_right(uint32_t id, uint8_t right) {
   else if (right == R_SEND_ONCE) notify_send_once(id);
 }
 
+void release_msg_destination(Msg* m) {
+  const uint32_t dest = m->held_dest_send;
+  m->held_dest_send = 0;
+  // A dead destination is already being torn down. In particular, discarding
+  // its queue must not send NO_SENDERS for the destroyed receive right.
+  if (dest && g->ports[dest].alive) drop_send(dest);
+}
+
 void destroy_msg(Msg* m) {
   if (!m) return;
+  release_msg_destination(m);
   if (m->io_notifier) {
     // An unread callback gone: the next change sends another.
     if (const uint32_t id = port_for_key(m->io_notifier)) g->ports[id].interest_queued = false;
@@ -1388,6 +1398,9 @@ CopyoutMeta prepare_copyout_msg(Msg* m, uint32_t dest_id) {
       }
     }
   }
+  // Like XNU header copyout, consume the message's destination right. The
+  // receiver gets its existing receive name, not another send right.
+  release_msg_destination(m);
   return meta;
 }
 
@@ -2907,12 +2920,14 @@ uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_
   Msg* m;
   uint64_t r = copyin_msg(msg, size, bits & ~0x1F1Fu, 0, id, &m);
   if (r) {
+    if (right == R_SEND) drop_send(dest_id);
     drop_send(notifier);
     return r;
   }
   m->sender_pid = 0;
   m->sender_uid = m->sender_gid = 0;
   m->dest_right = right;
+  if (right == R_SEND) m->held_dest_send = dest_id;
   if (notifier) {
     m->descs[0].port = notifier;
     m->starts_io_interest = true;
@@ -2950,7 +2965,10 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
           send_err = copyin_msg(buf, a.send_size, a.bits, a.local, a.id, &m, &deallocs);
           if (!send_err) {
             m->dest_right = right == R_RECEIVE ? R_SEND : right;
+            if (right == R_SEND) m->held_dest_send = dest_id;
             enqueue(dest_id, m);
+          } else if (right == R_SEND) {
+            drop_send(dest_id);
           }
         }
       }
