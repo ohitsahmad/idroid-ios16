@@ -310,6 +310,23 @@ jobs:
             echo 'ipsw unavailable: image and offset only' | tee -a "$out"
           fi
           exit 0
+      # Where Core Animation picks the window server's renderer: a no-boot read of the cache the
+      # boot already unpacked. It prints the strings in the selection code and the code that
+      # references them, so the iOS 16 patch site is picked from evidence rather than a guess.
+      - name: Scan QuartzCore's renderer code
+        if: always()
+        continue-on-error: true
+        run: |
+          out="$RUNNER_TEMP/ios16-ca-scan.txt"
+          cache="$IDROID_LOCAL_DIR/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e"
+          : > "$out"
+          if [[ ! -r "$cache" ]]; then
+            echo "cache missing: $cache" | tee -a "$out"
+            exit 0
+          fi
+          export PATH="$PATH:$(go env GOPATH 2>/dev/null || echo /nonexistent)/bin"
+          timeout 900 python3 scripts/ca-scan.py "$cache" 2>&1 | tee -a "$out" || true
+          exit 0
       - name: Keep the full boot log and screen (no firmware)
         if: always()
         uses: actions/upload-artifact@v7
@@ -325,4 +342,5 @@ jobs:
             ${{ runner.temp }}/ios16-iosurf.log
             ${{ runner.temp }}/ios16-destination-right.log
             ${{ runner.temp }}/ios16-frames.txt
+            ${{ runner.temp }}/ios16-ca-scan.txt
           if-no-files-found: ignore
