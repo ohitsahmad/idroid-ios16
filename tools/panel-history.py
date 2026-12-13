@@ -72,6 +72,25 @@ def finish(store, raw):
         w = csv.writer(out)
         w.writerow(('pid', 'present_index', 'swap_id', 'surface_id', 'guest_log_monotonic_ms', 'pixel_sha256', 'image'))
         w.writerows(samples)
+    surfaces = []
+    for path in sorted(raw.glob('surface-*.bgra')):
+        match = re.fullmatch(r'surface-(\d+)-(\d+)x(\d+)-([0-9a-f]{16})\.bgra', path.name)
+        if not match:
+            continue
+        sid, sw, sh = int(match.group(1)), int(match.group(2)), int(match.group(3))
+        sha = match.group(4)
+        p = bytearray(path.read_bytes())
+        if len(p) != sw * sh * 4:
+            continue
+        p[0::4], p[2::4] = p[2::4], p[0::4]
+        p[3::4] = b'\xff' * (sw * sh)
+        image = f'surface-{sid}-{sw}x{sh}-{sha[:8]}.png'
+        write_png(store / image, sw, sh, p)
+        surfaces.append((sid, sw, sh, sha, image))
+    with (store / 'surfaces.csv').open('w') as out:
+        writer = csv.writer(out)
+        writer.writerow(('surface_id', 'width', 'height', 'pixel_sha256', 'image'))
+        writer.writerows(surfaces)
     wire = store / 'wire.csv'
     rows = list(csv.DictReader(wire.open())) if wire.exists() else []
     with (store / 'wire-correlated.csv').open('w') as out:
@@ -86,6 +105,7 @@ def finish(store, raw):
             w.writerow((*r.values(), *fields))
     print(f'Panel history: {len(rows)} changed wire frames ({sum(bool(r["image"]) for r in rows)} PNGs, cap 64)')
     print(f'At present(): {len(samples)} surface snapshots, {len({s[5] for s in samples})} distinct pixel hashes (cap 16 per process)')
+    print(f'Beyond the front buffer: {len(surfaces)} surface images saved ({len({s[0] for s in surfaces})} surfaces)')
 
 
 if __name__ == '__main__':

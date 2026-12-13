@@ -165,7 +165,7 @@ jobs:
           mkdir -p "$history" "$raw"
           python3 tools/panel-history.py watch "$history" "$stop" &
           panel_watcher=$!
-          IDROID_PANEL_PRESENT_DIR="$raw" setsid build/android/ikernel --root "$root" --panel-port 27042 \
+          IDROID_PANEL_PRESENT_DIR="$raw" IDROID_SURFACE_DIR="$raw" setsid build/android/ikernel --root "$root" --panel-port 27042 \
             --guest-env OS_ACTIVITY_DT_MODE=1 --guest-env _OS_ACTIVITY_DT_MODE=1 --guest-env IDROID_GUEST_STDERR=SpringBoard,lsd,mediaserverd,backboardd,runningboardd,bluetoothd,BlueTool,idroid-installd \
             --log frames,missing,enter,load,trap,caller --only SpringBoard,lsd /sbin/launchd > "$log" 2>&1 &
           pid=$!

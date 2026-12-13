@@ -76,6 +76,7 @@ void* boot_status(void*) {
     // Ports a stalled thread waits on, and how many messages each has seen: a zero that keeps
     // being printed is evidence, and a number that starts moving is the answer arriving.
     ipc::watch_report();
+    iosurface::report_content();
     // What the programs a start waits on are doing: a receive they are stuck in, and how many
     // messages they have taken (a number that stops moving is a process that stopped).
     // Room for the whole line: sixteen parked threads of SpringBoard with a port owner each

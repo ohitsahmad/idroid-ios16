@@ -1025,6 +1025,8 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
       g_front.picture = {static_cast<const uint8_t*>(base), w, h, lay.bytes_per_row};
     }
     if (old) iosurface::unhold(old);
+    logf("framebuffer evidence: front surface %u -> %u %ux%u swap %u by pid %d", old, surface_id, w, h, swap_id,
+         proc::self_pid());
   }
   hostlink::set_scanout(front_lock, front_unlock);
   // The GPU's picture, where the host shows those: the surface's pages are not read at all.
@@ -1035,7 +1037,7 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
     record_present(swap_id, surface_id);
     static std::atomic<uint32_t> presents{0};
     const uint32_t n = presents.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (n <= 8 || (n & (n - 1)) == 0)
+    if (n <= 64)
       logf("framebuffer evidence: backboardd pid %d presented swap %u surface %u to %s (number %u)",
            proc::self_pid(), swap_id, surface_id, on_host ? "host GPU" : "panel link", n);
   }

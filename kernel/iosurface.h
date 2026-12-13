@@ -61,5 +61,8 @@ bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, ui
 // Before this process reads the pixels of surface `id` without a lock of the client's (the
 // panel link's scan of the front buffer): they hold what the GPU drew.
 void cpu_reads(uint32_t id);
+// CI evidence: a hash of each big surface's pixels on every other status line, and the pixels
+// themselves once per distinct hash, so a surface drawn into but never shown can be looked at.
+void report_content();
 
 }  // namespace idroid::iosurface

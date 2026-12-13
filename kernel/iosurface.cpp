@@ -23,6 +23,7 @@
 #include "ipc.h"
 #include "log.h"
 #include "path.h"
+#include "proc.h"
 #include "shm.h"
 #include "vm.h"
 
@@ -423,9 +424,11 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       *reinterpret_cast<uint8_t*>(l.addr + kStDisplayable) = 1;
       word(l, kStSeed)->store(1);
       reply(p, id, l, struct_out);
-      ILOG(kMissing, "IOSurface create id %u %llux%llu fmt %#x planes %u size %#llx at %#llx", id,
+      proc::Info who;
+      const bool known = proc::info_of_pid(proc::self_pid(), &who);
+      ILOG(kMissing, "IOSurface create id %u %llux%llu fmt %#x planes %u size %#llx at %#llx by %s pid %d", id,
            (unsigned long long)p.width, (unsigned long long)p.height, p.pixel_format, p.plane_count,
-           (unsigned long long)p.alloc_size, (unsigned long long)l.addr);
+           (unsigned long long)p.alloc_size, (unsigned long long)l.addr, known ? who.comm : "?", proc::self_pid());
       return 0;
     }
     case 4:  // lookup(id) -> lock result
@@ -560,6 +563,92 @@ bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, ui
 void cpu_reads(uint32_t id) {
   Local l;
   if (local(id, &l) && word(l, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, true);
+}
+
+// CI evidence: what each big surface holds, read straight from its file. A hash that moves is a
+// surface a program drew into, and its pixels are saved once per distinct hash, so a surface that
+// is drawn into but never shown can be looked at. Every other status line (30 s), eight at most.
+void report_content() {
+  if (!g) return;
+  static unsigned calls;
+  if (++calls % 2) return;
+  struct Item {
+    uint32_t id, width, height, stride;
+    uint64_t bytes;
+  };
+  static thread_local std::vector<Item> items;
+  items.clear();
+  {
+    shm::Hold h(g->lock);
+    for (const auto& s : g->s) {
+      if (!s.used || s.dying || s.in_ram) continue;
+      if (s.p.alloc_size < 0x400000 || s.p.plane_count || s.p.bytes_per_element != 4) continue;
+      if (items.size() == 8) break;
+      items.push_back({s.id, static_cast<uint32_t>(s.p.width), static_cast<uint32_t>(s.p.height),
+                       static_cast<uint32_t>(s.p.bytes_per_row), s.p.alloc_size});
+    }
+  }
+  static std::vector<std::pair<uint32_t, uint64_t>> last;
+  static unsigned saved;
+  for (const auto& it : items) {
+    char f[path::kMax + 64];
+    file_of(it.id, f, sizeof f);
+    const uint64_t len = kStatePage + it.bytes;
+    const int fd = open(f, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) continue;
+    void* m = mmap(nullptr, len, PROT_READ, MAP_PRIVATE, fd, 0);
+    ::close(fd);
+    if (m == MAP_FAILED) continue;
+    const uint8_t* p = static_cast<const uint8_t*>(m) + kStatePage;
+    uint64_t hash = 0xcbf29ce484222325ull;
+    for (uint64_t at = 0; at + 8 <= it.bytes; at += 8) {
+      uint64_t v;
+      memcpy(&v, p + at, 8);
+      hash = (hash ^ v) * 0x100000001b3ull;
+    }
+    bool seen = false, moved = false;
+    for (auto& known : last) {
+      if (known.first != it.id) continue;
+      seen = true;
+      moved = known.second != hash;
+      known.second = hash;
+      break;
+    }
+    if (!seen) last.emplace_back(it.id, hash);
+    logf("surface content: id %u %ux%u stride %u hash %016llx %s", it.id, it.width, it.height, it.stride,
+         (unsigned long long)hash, seen ? (moved ? "changed" : "same") : "first");
+    const char* dir = getenv("IDROID_SURFACE_DIR");
+    if ((!seen || moved) && dir && *dir && saved < 12 && it.stride >= it.width * 4) {
+      char name[1024];
+      const int at = snprintf(name, sizeof name, "%s/surface-%u-%ux%u-%016llx.bgra", dir, it.id, it.width,
+                              it.height, (unsigned long long)hash);
+      const int out = at > 0 && static_cast<size_t>(at) < sizeof name
+                          ? open(name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)
+                          : -1;
+      if (out >= 0) {
+        bool ok = true;
+        const size_t bytes = static_cast<size_t>(it.width) * 4;
+        for (uint32_t y = 0; ok && y < it.height; ++y) {
+          const uint8_t* row = p + static_cast<uint64_t>(y) * it.stride;
+          size_t written = 0;
+          while (written < bytes) {
+            const ssize_t got = write(out, row + written, bytes - written);
+            if (got < 0 && errno == EINTR) continue;
+            if (got <= 0) {
+              ok = false;
+              break;
+            }
+            written += static_cast<size_t>(got);
+          }
+        }
+        if (close(out) != 0) ok = false;
+        if (!ok) unlink(name);
+        ++saved;
+        logf("surface content: id %u %s", it.id, ok ? name : "save failed");
+      }
+    }
+    munmap(m, len);
+  }
 }
 
 }  // namespace idroid::iosurface
