@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: APK (iOS 16 CPU test build)
 
-on: workflow_dispatch
+# Also called by .github/workflows/emulator-ios16.yml, which installs this build on an
+# emulator: one build of the APK, used by both.
+on:
+  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -38,6 +42,10 @@ jobs:
         shell: bash
     env:
       NDK_VERSION: 29.0.14206865
+      # The version this build carries, whatever git would have said (scripts/build-apk.sh):
+      # the iOS 16 port's first number.
+      VERSION_NAME: 0.0.1
+      VERSION_CODE: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -65,7 +73,7 @@ jobs:
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           "$BT/apksigner" verify build/apk/idroid.apk
           mkdir -p out
-          name="iDroid-ios16-cpu-$(git rev-parse --short HEAD).apk"
+          name="iDroid-$VERSION_NAME-ios16-cpu.apk"
           cp build/apk/idroid.apk "out/$name"
           (cd out && sha256sum "$name" > "$name.sha256")
       - uses: actions/upload-artifact@v7
@@ -73,3 +81,34 @@ jobs:
           name: iDroid-ios16-cpu
           path: out/
           if-no-files-found: error
+
+  # A dispatch publishes this build as a release, so that the APK has a link that opens on a
+  # phone rather than an artifact that needs a GitHub login. A called run (the emulator) only
+  # builds. The notes here are a placeholder: the full ones are written by hand.
+  release:
+    if: github.event_name == 'workflow_dispatch'
+    needs: apk
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: iDroid-ios16-cpu
+          path: out
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v0.0.1-ios16-cpu
+        run: |
+          ls -l out
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/*.apk out/*.sha256 --clobber
+          else
+            gh release create "$TAG" out/*.apk out/*.sha256 \
+              --target "$GITHUB_SHA" \
+              --title "iDroid 0.0.1 (iOS 16, CPU)" \
+              --notes "The iOS 16 port's first build: the app with its new design, and the CPU-only path. Full notes follow."
+          fi
+          gh release view "$TAG" --json url,tagName,assets -q '.url, (.assets[] | .name + " " + (.size|tostring))'
