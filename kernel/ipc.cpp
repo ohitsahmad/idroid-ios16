@@ -555,7 +555,7 @@ void leave_sets(uint32_t id) {
       g_pset_log.fetch_add(1, std::memory_order_relaxed);
       const int32_t op = s.recv_task >= 0 && g->tasks[s.recv_task].used ? g->tasks[s.recv_task].pid : -1;
       const int32_t mp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
-      logf("pset leave: set %u (owner pid %d) drops member port %u (owner pid %d) with %u queued", s->port, op, id,
+      logf("pset leave: set %u (owner pid %d) drops member port %u (owner pid %d) with %u queued", p.sets[i], op, id,
            mp, p.count);
     }
     list_remove(s.members, s.nmembers, id);
