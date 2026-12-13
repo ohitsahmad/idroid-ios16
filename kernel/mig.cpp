@@ -211,10 +211,64 @@ uint32_t host_info(int32_t flavor, int32_t* out, uint32_t cap) {
       return 2;
     }
     default: {
+      // HOST_VM_INFO64: the memory statistics. Zeroes here read as "no memory free", which is a
+      // plausible reason for a caller to wait and ask again, so the numbers come from the host this
+      // kernel runs on. The guest shares that memory, so the host's figures are the true ones; what
+      // is mapped where is in the struct below, field by field.
+      if (flavor == 4) {
+        struct {
+          uint32_t free_count, active_count, inactive_count, wire_count;
+          uint64_t zero_fill_count, reactivations, pageins, pageouts, faults, cow_faults;
+          uint64_t lookups, hits, purges;
+          uint32_t purgeable_count, speculative_count;
+          uint64_t decompressions, compressions, swapins, swapouts;
+          uint32_t compressor_page_count, throttled_count, external_page_count, internal_page_count;
+          uint64_t total_uncompressed_pages_in_compressor;
+        } __attribute__((packed)) vm{};
+        unsigned long long total_kb = 0, free_kb = 0, buffers_kb = 0, cached_kb = 0, shmem_kb = 0;
+        if (FILE* f = fopen("/proc/meminfo", "r")) {
+          char line[256];
+          while (fgets(line, sizeof line, f)) {
+            unsigned long long v = 0;
+            if (sscanf(line, "MemTotal: %llu", &v) == 1) total_kb = v;
+            else if (sscanf(line, "MemFree: %llu", &v) == 1) free_kb = v;
+            else if (sscanf(line, "Buffers: %llu", &v) == 1) buffers_kb = v;
+            else if (sscanf(line, "Cached: %llu", &v) == 1) cached_kb = v;
+            else if (sscanf(line, "Shmem: %llu", &v) == 1) shmem_kb = v;
+          }
+          fclose(f);
+        }
+        const unsigned long long page_kb = 4;  // the guest's 16 KiB page, in kB
+        const unsigned long long reclaimable = cached_kb + buffers_kb;
+        vm.free_count = static_cast<uint32_t>(free_kb / page_kb);
+        vm.inactive_count = static_cast<uint32_t>(reclaimable / page_kb);
+        vm.active_count = static_cast<uint32_t>(total_kb > free_kb + reclaimable
+                                                    ? (total_kb - free_kb - reclaimable) / page_kb
+                                                    : 0);
+        vm.wire_count = static_cast<uint32_t>(shmem_kb / page_kb);
+        vm.external_page_count = vm.inactive_count;
+        vm.internal_page_count = vm.active_count;
+        const uint32_t words = sizeof vm / 4;
+        uint32_t n = cap < words ? cap : words;
+        memset(out, 0, n * 4);
+        if (n) memcpy(out, &vm, n * 4);
+        proc::Info who;
+        const bool known = proc::info_of_pid(proc::self_pid(), &who);
+        ILOG(kMissing,
+             "host_info flavor 4: total %llu kB free %llu kB cached %llu kB -> free %u active %u inactive %u "
+             "wire %u pages (pid %d %s)",
+             total_kb, free_kb, reclaimable, vm.free_count, vm.active_count, vm.inactive_count, vm.wire_count,
+             proc::self_pid(), known ? who.comm : "?");
+        return n;
+      }
       // Statistics flavors: zeroes of the requested size.
       uint32_t n = cap > 64 ? 64 : cap;
       memset(out, 0, n * 4);
-      ILOG(kMissing, "host_info flavor %d: zeroes", flavor);
+      // Which process asked: a loop that waits for memory to appear reads a zero as "none yet",
+      // and the flavor alone does not say whether that loop is SpringBoard's.
+      proc::Info who;
+      const bool known = proc::info_of_pid(proc::self_pid(), &who);
+      ILOG(kMissing, "host_info flavor %d: zeroes (pid %d %s)", flavor, proc::self_pid(), known ? who.comm : "?");
       return n;
     }
   }
