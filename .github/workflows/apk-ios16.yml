@@ -4,8 +4,21 @@ name: APK (iOS 16 CPU test build)
 # Also called by .github/workflows/emulator-ios16.yml, which installs this build on an
 # emulator: one build of the APK, used by both.
 on:
+  # A dispatch publishes the build as a release; a called run (the emulator workflow) only
+  # builds. The flag is an input rather than a condition on the event, because a called
+  # workflow sees its caller's event and cannot tell the two apart.
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish this build as a release'
+        type: boolean
+        default: true
   workflow_call:
+    inputs:
+      publish:
+        description: 'Publish this build as a release'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -86,7 +99,7 @@ jobs:
   # phone rather than an artifact that needs a GitHub login. A called run (the emulator) only
   # builds. The notes here are a placeholder: the full ones are written by hand.
   release:
-    if: github.event_name == 'workflow_dispatch'
+    if: inputs.publish
     needs: apk
     runs-on: ubuntu-24.04
     permissions:

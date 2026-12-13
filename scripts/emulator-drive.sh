@@ -82,8 +82,10 @@ shot 01-welcome
 say "the guide: $(has_text 'Welcome to iDroid' && echo shown || echo 'not the welcome page')"
 
 # Through the guide: Start, then Next until the firmware step (or the device says no).
+CAN=1
 tap_text "Start" && sleep 5 && shot 02-device
 if has_text "This device cannot run iOS."; then
+    CAN=0
     say "this emulator cannot run iOS (not arm64): the guide says so and stops here"
 else
     tap_text "Next" && sleep 4 && shot 03-graphics
@@ -93,7 +95,9 @@ else
 fi
 
 # iOS 16 itself, where asked for: the firmware, then the first start.
-if [ "$FIRMWARE" = "1" ] || [ "$FIRMWARE" = "true" ]; then
+if [ "$CAN" = "0" ]; then
+    say "no firmware on this architecture: there is nothing here that could run it"
+elif [ "$FIRMWARE" = "1" ] || [ "$FIRMWARE" = "true" ]; then
     if tap_text "Download"; then
         say "downloading the firmware: up to $MINUTES minutes of screenshots"
         left=$((MINUTES * 60))
