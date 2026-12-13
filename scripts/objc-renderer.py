@@ -250,17 +250,18 @@ class Image:
         self.note = "format %d, %d chained pointers decoded" % (self.format, decoded)
 
 
-def method_list(image, addr, is_class):
+def method_list(image, addr, is_class, who=""):
+    """Every entry, unresolved ones included: a count with no names is not evidence."""
     head = image.read(addr, 8)
     if not head:
-        return []
+        return [], {"list": addr, "error": "unreadable head"}
     entsize_flags, count = struct.unpack("<II", head)
-    if count > 5000:
-        return []
     relative = bool(entsize_flags & 0x80000000)
     step = entsize_flags & 0xFFFC
-    if step < 12:
-        return []
+    info = {"list": addr, "entsize_flags": entsize_flags, "count": count, "relative": relative, "step": step}
+    if count > 5000 or step < 12:
+        info["error"] = "count or entsize out of range"
+        return [], info
     out = []
     for i in range(count):
         at = addr + 8 + i * step
@@ -274,22 +275,38 @@ def method_list(image, addr, is_class):
         else:
             name_addr = image.pointer(at)
             imp = image.pointer(at + 16)
-        name = image.string(name_addr)
-        if not name:
-            continue
-        out.append((name, imp, is_class))
-    return out
+        name = image.string(name_addr) if name_addr else None
+        out.append((name, imp, is_class, name_addr, at))
+    return out, info
 
 
-def methods_of(image, class_addr, is_class):
+def ro_of(image, class_addr):
     bits = image.pointer(class_addr + 0x20)
     if not bits:
-        return []
-    ro = bits & 0x00007FFFFFFFFFF8
+        return None, None
+    return bits, bits & 0x00007FFFFFFFFFF8
+
+
+def describe_ro(image, ro):
+    raw = image.read(ro, 0x48) if ro else None
+    if not raw:
+        return "unreadable"
+    flags, start, size, reserved = struct.unpack_from("<IIII", raw, 0)
+    name = image.pointer(ro + 0x18)
+    methods = image.pointer(ro + 0x20)
+    return ("flags %#x instanceStart %d instanceSize %d name %#x baseMethods %#x"
+            % (flags, start, size, name or 0, methods or 0))
+
+
+def methods_of(image, class_addr, is_class, who=""):
+    bits, ro = ro_of(image, class_addr)
     if not ro:
-        return []
+        return [], [{"list": 0, "error": "no class_ro_t"}]
     list_addr = image.pointer(ro + 0x20)
-    return method_list(image, list_addr, is_class) if list_addr else []
+    if not list_addr:
+        return [], [{"list": 0, "error": "no baseMethods"}]
+    methods, info = method_list(image, list_addr, is_class, who)
+    return methods, [info]
 
 
 def hexdump(files, addr, n):
@@ -357,6 +374,8 @@ def main(argv):
                 continue
             print("  __objc_classlist sections: %d" % len(classlists))
             rows, names, decoded, skipped, no_methods = [], [], 0, 0, []
+            detail = []
+            watched = ("CARenderer", "CAWindowServer", "CAWindowServerDisplay")
             for addr, length, segname, vmaddr, vmsize, fileoff, filesize in classlists:
                 slots = min(length // 8, 6000)
                 holders = files.locate(addr, 16)
@@ -369,24 +388,28 @@ def main(argv):
                     if not ptr or not files.locate(ptr):
                         skipped += 1
                         continue
-                    bits = image.pointer(ptr + 0x20)
-                    ro = (bits or 0) & 0x00007FFFFFFFFFF8
+                    bits, ro = ro_of(image, ptr)
                     cname = image.string(image.pointer(ro + 0x18)) if ro else None
                     if not cname:
                         skipped += 1
                         continue
                     decoded += 1
-                    methods = methods_of(image, ptr, False)
+                    methods, infos = methods_of(image, ptr, False)
                     meta = image.pointer(ptr)
+                    meta_ro = None
                     if meta and files.locate(meta):
-                        methods += methods_of(image, meta, True)
-                    hits = [(s, imp, is_class) for s, imp, is_class in methods
-                            if s in SELECTORS or "renderer" in s.lower()]
+                        meta_bits, meta_ro = ro_of(image, meta)
+                        more, meta_infos = methods_of(image, meta, True)
+                        methods += more
+                        infos += meta_infos
+                    hits = [(s, imp, is_class) for s, imp, is_class, _, _ in methods
+                            if s and (s in SELECTORS or "renderer" in s.lower())]
                     names.append((cname, len(methods), len(hits)))
                     if not methods:
                         no_methods.append(cname)
                     if hits:
                         rows.append((cname, hits))
+                    detail.append((cname, ptr, bits, ro, meta, meta_ro, methods, infos))
             print("  classlist slots decoded: %d; skipped: %d; classes with a renderer method: %d"
                   % (decoded, skipped, len(rows)))
             renderer_named = [n for n, _, _ in names if "renderer" in n.lower()]
@@ -394,9 +417,43 @@ def main(argv):
                   % (", ".join(renderer_named) if renderer_named else "none"))
             print("  classes whose method list read as empty: %d%s"
                   % (len(no_methods), (" (" + ", ".join(no_methods[:12]) + ")") if no_methods else ""))
-            print("  every class read, with methods parsed and renderer hits:")
-            for cname, count, hits_n in names[:400]:
-                print("    %-56s methods %3d%s" % (cname, count, "  RENDERER" if hits_n else ""))
+            print("  every class read, with its selectors (%d shown per class):" % 12)
+            for cname, ptr, bits, ro, meta, meta_ro, methods, infos in detail[:400]:
+                print("    %s  (%d methods)" % (cname, len(methods)))
+                for name, imp, is_class, name_addr, at in methods[:12]:
+                    if name:
+                        print("      %s%s" % ("+" if is_class else "-", name))
+                    else:
+                        print("      ? unresolved selector: selref %#x, bytes %s"
+                              % (name_addr or 0, hexdump(files, at, 12)))
+                if len(methods) > 12:
+                    print("      ... %d more" % (len(methods) - 12))
+            print("  the classes that choose a renderer, in full:")
+            for cname, ptr, bits, ro, meta, meta_ro, methods, infos in detail:
+                if cname not in watched:
+                    continue
+                print("    class %s at %#x" % (cname, ptr))
+                print("      bits %#x -> class_ro_t %#x: %s" % (bits or 0, ro or 0, describe_ro(image, ro)))
+                if meta_ro:
+                    print("      metaclass %#x -> class_ro_t %#x: %s"
+                          % (meta, meta_ro, describe_ro(image, meta_ro)))
+                else:
+                    print("      metaclass %#x: no class_ro_t" % (meta or 0))
+                for info in infos:
+                    print("      method list %#x: entsize_flags %#x (relative %s, step %d), count %d%s"
+                          % (info.get("list", 0), info.get("entsize_flags", 0),
+                             info.get("relative", False), info.get("step", 0), info.get("count", 0),
+                             ("  " + info["error"]) if info.get("error") else ""))
+                for name, imp, is_class, name_addr, at in methods:
+                    if name:
+                        head = image.read(imp, 8) if imp else None
+                        words = struct.unpack("<II", head) if head else (0, 0)
+                        stub = " STUB(returns 0)" if words == (0xD2800000, 0xD65F03C0) else ""
+                        print("      %s%s IMP %#x %08x %08x%s"
+                              % ("+" if is_class else "-", name, imp or 0, words[0], words[1], stub))
+                    else:
+                        print("      ? unresolved selector: selref %#x, bytes %s"
+                              % (name_addr or 0, hexdump(files, at, 12)))
             if not decoded:
                 print("  first slot raw: %s" % hexdump(files, addr, 8))
                 first = image.pointer(addr)
