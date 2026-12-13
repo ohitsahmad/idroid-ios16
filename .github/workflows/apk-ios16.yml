@@ -295,12 +295,19 @@ jobs:
   # phone rather than an artifact that needs a GitHub login. A called run only builds. The
   # notes here are a placeholder: the full ones are written by hand.
   release:
-    if: inputs.publish
+    # A dispatch that says nothing about publishing publishes (that is what a dispatch is for);
+    # a called run publishes only if its caller asked. Hence null counts as yes, and the
+    # comparison tolerates the string a REST dispatch may send instead of a boolean.
+    if: ${{ !cancelled() && needs.apk.result == 'success' && (inputs.publish == null || inputs.publish == true || inputs.publish == 'true') }}
     needs: apk
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - name: What this run was asked for
+        run: |
+          echo "event=${{ github.event_name }} gpu=${{ inputs.gpu }} publish=${{ inputs.publish }}"
+          echo "inputs as GitHub recorded them: $(jq -c .inputs "$GITHUB_EVENT_PATH" 2>/dev/null || echo none)"
       - uses: actions/download-artifact@v8
         with:
           name: iDroid-ios16-${{ inputs.gpu && 'gpu' || 'cpu' }}
