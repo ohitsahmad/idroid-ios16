@@ -562,19 +562,26 @@ void watch_port_impl(uint32_t id) {
     uint32_t expect = 0;
     if (g_watch_port[i].compare_exchange_strong(expect, id, std::memory_order_relaxed)) {
       g_watch_seen[i].store(0, std::memory_order_relaxed);
-      logf("watch: port %u is watched (a stalled thread waits on it), sends counted from now, seen %u", id,
-           g_watch_seen[i].load(std::memory_order_relaxed));
+      // The slot's address goes in both lines: a registration that prints here and an empty slot
+      // reported from there is a state split, and the two addresses say so at a glance.
+      logf("watch: slot %d (%p) port %u is watched (a stalled thread waits on it), sends counted from now, seen %u", i,
+           static_cast<const void*>(&g_watch_port[i]), id, g_watch_seen[i].load(std::memory_order_relaxed));
       return;
     }
   }
 }
+
+// Set when lsd takes its first message, so the syscall trace covers the window that matters.
+std::atomic<bool> g_lsd_trace{false};
+void lsd_trace_start_impl() { g_lsd_trace.store(true, std::memory_order_relaxed); }
+bool lsd_trace_on_impl() { return g_lsd_trace.load(std::memory_order_relaxed); }
 
 void watch_report_impl() {
   for (int i = 0; i < kWatchSlots; ++i) {
     // Every slot is reported, empty ones included: a count that never prints cannot be told
     // apart from a report that never runs, and that ambiguity cost a whole boot.
     const uint32_t id = g_watch_port[i].load(std::memory_order_relaxed);
-    if (!id) logf("watch: slot %d empty", i);
+    if (!id) logf("watch: slot %d (%p) empty", i, static_cast<const void*>(&g_watch_port[i]));
     else logf("watch: port %u has seen %u messages", id, g_watch_seen[i].load(std::memory_order_relaxed));
   }
 }
@@ -1671,6 +1678,9 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
           bool is_set = false;
           uint32_t q = 0;
           describe_name(name, &o, &is_set, &q);
+          // lsd's own syscall trace starts here, not at exec: the window that matters is what it
+          // does after it takes the message SpringBoard blocks on.
+          if (strcmp(who_comm, "lsd") == 0) lsd_trace_start();
           logf("ipc take: %s pid %d takes id %u on name %#x from pid %d (port %u%s)", who_comm, proc::self_pid(),
                got->id, name, got->sender_pid, taken_port, is_set ? ", through a port set" : "");
         }
@@ -1871,6 +1881,8 @@ int new_task(int32_t pid) {
 // caller in another translation unit (the ulock chain, the status thread) reaches them here.
 void watch_port(uint32_t id) { watch_port_impl(id); }
 void watch_report() { watch_report_impl(); }
+void lsd_trace_start() { lsd_trace_start_impl(); }
+bool lsd_trace_on() { return lsd_trace_on_impl(); }
 
 void init(int32_t pid) {
   g = shm::make<Ipc>();

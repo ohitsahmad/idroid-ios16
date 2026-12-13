@@ -113,6 +113,9 @@ void thread_port_own(uint32_t name);
 // reported periodically even when it stays zero.
 void watch_port(uint32_t id);
 void watch_report();
+// lsd's syscall trace turns on at its first take, and reports whether it has.
+void lsd_trace_start();
+bool lsd_trace_on();
 // The global IPC lock, for a frozen dump: its word holds the owner's thread id, so a thread
 // parked on it is told from a thread parked on anything else, and the owner can be named.
 uint64_t lock_addr();

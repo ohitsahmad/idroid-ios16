@@ -12,6 +12,7 @@
 #include "gen/trap_names.inc"
 #include "log.h"
 #include "signals.h"
+#include "ipc.h"
 #include "proc.h"
 #include "vm.h"
 
@@ -104,7 +105,9 @@ void dispatch(ucontext_t* uc) {
     proc::Info me;
     lsd_here = proc::info_of_pid_nolock(proc::self_pid(), &me) && strcmp(me.comm, "lsd") == 0;
   }
-  if (lsd_here) {
+  if (lsd_here && !ipc::lsd_trace_on()) {
+    // Before its first take lsd is just starting up; the trace starts at the take.
+  } else if (lsd_here) {
     const uint32_t call = lsd_calls.fetch_add(1, std::memory_order_relaxed);
     if (call < 600) logf("lsd call %u: %s(%#llx, %#llx, %#llx, %#llx)", call, bsd_name(n),
                          (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],

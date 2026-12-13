@@ -113,6 +113,9 @@ void* boot_status(void*) {
           }
           fclose(f);
         }
+        // Who holds the global IPC lock: SpringBoard's main thread's last MIG routine is 3240,
+        // whose only blocking step is that lock, so the owner names what it waits behind.
+        at2 += snprintf(waits + at2, sizeof waits - at2, " lock %u", ipc::lock_owner());
         at2 += snprintf(waits + at2, sizeof waits - at2, " t %s rcv %#x/%#llx",
                         trap::mach_name(static_cast<int>(act.last_trap)), act.rcv_name,
                         (unsigned long long)act.rcv_options);

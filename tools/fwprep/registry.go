@@ -447,7 +447,10 @@ func buildRegistry(dt *dtNode) *regNode {
 				{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)}}})
 	}
 	platform := &regNode{name: "D27AP", class: "AppleARMPE",
-		chain: []string{"AppleARMPE", "IOPlatformExpert", "IOService", "IORegistryEntry", "OSObject"}, planes: 1, id: id.take(),
+		// IOPlatformExpertDevice is in the chain because clients match on it: three processes in
+		// the 82cb662 boot asked for IOProviderClass IOPlatformExpertDevice and got nothing, even
+		// though this node and its IOPlatformUUID were already here. AppleARMPE conforms to it.
+		chain: []string{"AppleARMPE", "IOPlatformExpertDevice", "IOPlatformExpert", "IOService", "IORegistryEntry", "OSObject"}, planes: 1, id: id.take(),
 		props: vDict{{"IOPlatformSerialNumber", vStr("F2LXJ0NN0D27")},
 			{"IOPlatformUUID", vStr("6B0E3C9A-1D27-4F2A-9C11-D27A00000001")},
 			{"model", vData("iPhone14,7\x00")}, {"compatible", vData("D27AP\x00iPhone14,7\x00AppleARM\x00")},

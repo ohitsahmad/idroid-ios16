@@ -1040,3 +1040,18 @@ leaving it to inference.
   publishes never produces anything, while a plain match returns a null port and completes. The
   notification line now names the process that asked ("IOKit notification ... -> 0 (pid 26
   SpringBoard)"), because the service alone cannot say who is parked on one.
+- The platform expert was in the generated registry all along - node D27AP, class AppleARMPE, with
+  IOPlatformUUID 6B0E3C9A-1D27-4F2A-9C11-D27A00000001 - but its conformance chain went AppleARMPE,
+  IOPlatformExpert, IOService, and never named IOPlatformExpertDevice. Clients match on that name:
+  three processes in the 82cb662 boot asked for IOProviderClass IOPlatformExpertDevice and got
+  nothing. The chain now names it, which is what a real device tree carries, rather than adding a
+  node that was already there.
+- The watch lines carry the slot's address now, in the registration and in the report. A boot whose
+  registration prints while every slot reports empty is a state split, and the two addresses settle
+  it without another guess.
+- lsd's syscall trace starts at its first take rather than at exec. The bounded trace in 9ba45f0 ran
+  from log line 6,771 to 10,197 while the first take was at line 21,039, so it covered startup and
+  missed the window the question was about.
+- The status dump prints the global IPC lock's owner next to SpringBoard. SpringBoard's main thread's
+  last MIG routine is mach_port_is_connection_for_service, whose only blocking step is that lock, so
+  the owner names what it waits behind instead of leaving it as an inference.
