@@ -91,6 +91,7 @@ public final class SetupActivity extends Activity {
 
     private int ticks;
     private Setup.Phantom shownPhantom;
+    private boolean shownSpace, shownLocal;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -98,6 +99,11 @@ public final class SetupActivity extends Activity {
             if (step == Step.FIRMWARE) {
                 if (!firmwareShape().equals(firmwareShape)) render();
                 else updateProgress();
+            } else if (step == Step.DEVICE && ++ticks % 2 == 0) {
+                // Room freed, or the file that says to ignore it put there, while the page is
+                // open (Setup.storageOk): the page says so without a tap.
+                if (Setup.storageOk(SetupActivity.this) != shownSpace
+                        || Setup.storageOkLocal(SetupActivity.this) != shownLocal) render();
             } else if (step == Step.BACKGROUND && ++ticks % 2 == 0) {
                 // Lifted with ADB while the page is open: it says so without a round trip.
                 if (Setup.phantom(SetupActivity.this) != shownPhantom) render();
@@ -237,6 +243,8 @@ public final class SetupActivity extends Activity {
         // The space is reported, not enforced: the row says how much there is and whether that is
         // enough, and it does not stop the guide. See Setup.storageOk().
         boolean roomy = Kernel.hasFirmware(this) || Setup.freeStorage(this) >= Setup.STORAGE_NEEDED;
+        shownSpace = roomy;
+        shownLocal = roomy;
         String free = Setup.bytes(Setup.freeStorage(this));
         check(c, Icons.FOLDER, Palette.TILE_ORANGE, getString(R.string.device_storage),
                 Kernel.hasFirmware(this) ? getString(R.string.device_storage_installed, free)
