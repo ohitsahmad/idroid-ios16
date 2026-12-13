@@ -156,6 +156,8 @@
     <!-- New versions (UpdateCheck). -->
     <string name="update_title">iDroid %1$s is available (this is %2$s)</string>
     <string name="update_no_notes">This release has no notes.</string>
+    <string name="update_test_build">This is a test build of the iOS 16 port.</string>
+    <string name="update_no_asset">This release has no APK attached, so it cannot be installed from here. Open its page instead.</string>
     <string name="update_download">Download</string>
     <string name="update_later">Later</string>
     <string name="update_skip">Skip this version</string>

@@ -31,7 +31,8 @@ import java.util.Locale;
  * browser: Android installs it over this one (same signing key).
  */
 final class UpdateCheck {
-    static final String REPO = "tiann/iDroid";
+    /** This fork: its releases are the ones that install over this app, not upstream's. */
+    static final String REPO = "ohitsahmad/idroid-ios16";
     private static final String API = "https://api.github.com/repos/" + REPO + "/releases/latest";
     private static final String PREFS = "update", SKIPPED = "skipped", LATER = "later-version", LATER_UNTIL = "later-until";
     private static final long LATER_FOR = 24 * 3600 * 1000L;
@@ -41,16 +42,22 @@ final class UpdateCheck {
     private static Release pending;
     private static java.lang.ref.WeakReference<Activity> showOn = new java.lang.ref.WeakReference<>(null);
 
-    /** A release: its version ("0.3", no "v"), notes for this language, and where to get it. */
+    /**
+     * A release: its version, the numbers its tag starts with ("v0.0.2-ios16-cpu" is 0.0.2), or
+     * null where the tag has none to compare; notes for this language; where to get it, which is
+     * null where no APK is attached; and whether it is a test build.
+     */
     static final class Release {
         final String version, name, notes, download, page;
+        final boolean test;
 
-        Release(String version, String name, String notes, String download, String page) {
+        Release(String version, String name, String notes, String download, String page, boolean test) {
             this.version = version;
             this.name = name;
             this.notes = notes;
             this.download = download;
             this.page = page;
+            this.test = test;
         }
     }
 
@@ -96,7 +103,8 @@ final class UpdateCheck {
             String error = null;
             try {
                 Release latest = fetch(current, chinese);
-                if (compare(latest.version, current) > 0) newer = latest;
+                // A tag with no version in it is not something to offer: say nothing instead.
+                if (latest.version != null && compare(latest.version, current) > 0) newer = latest;
             } catch (Exception e) {
                 error = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
             }
@@ -109,12 +117,15 @@ final class UpdateCheck {
     /** The sheet that offers a newer release; with "skip this version" at a start's. */
     static void offer(Activity a, Release r, boolean atLaunch) {
         String notes = r.notes.isEmpty() ? a.getString(R.string.update_no_notes) : r.notes;
+        if (r.test) notes = a.getString(R.string.update_test_build) + "\n\n" + notes;
+        if (r.download == null) notes = notes + "\n\n" + a.getString(R.string.update_no_asset);
+        String primary = r.download == null ? a.getString(R.string.update_page) : a.getString(R.string.update_download);
         Sheet sheet = new Sheet(a, a.getString(R.string.update_title, r.version, currentVersion(a)), notes);
         if (atLaunch) {
             // Answered (a choice, or back): not shown again in this process.
-            sheet.action(a.getString(R.string.update_download), Capsule.FILLED, () -> {
+            sheet.action(primary, Capsule.FILLED, () -> {
                 pending = null;
-                open(a, r.download);
+                open(a, r.download == null ? r.page : r.download);
             });
             sheet.action(a.getString(R.string.update_later), Capsule.TINTED, () -> {
                 pending = null;
@@ -126,8 +137,8 @@ final class UpdateCheck {
             });
             sheet.setOnCancelListener(d -> pending = null);
         } else {
-            sheet.action(a.getString(R.string.update_download), Capsule.FILLED, () -> open(a, r.download));
-            sheet.action(a.getString(R.string.update_page), Capsule.TINTED, () -> open(a, r.page));
+            sheet.action(primary, Capsule.FILLED, () -> open(a, r.download == null ? r.page : r.download));
+            if (r.download != null) sheet.action(a.getString(R.string.update_page), Capsule.TINTED, () -> open(a, r.page));
             sheet.action(a.getString(R.string.update_later), Capsule.PLAIN, null);
         }
         sheet.show();
@@ -166,17 +177,19 @@ final class UpdateCheck {
             JSONObject j = new JSONObject(read(h.getInputStream()));
             String tag = j.getString("tag_name");
             String page = j.optString("html_url", "https://github.com/" + REPO + "/releases/latest");
-            String download = page;
+            String download = null;  // where no APK is attached: the page is what can be opened
             JSONArray assets = j.optJSONArray("assets");
             for (int i = 0; assets != null && i < assets.length(); i++) {
                 JSONObject asset = assets.getJSONObject(i);
                 if (asset.optString("name").toLowerCase(Locale.ROOT).endsWith(".apk")) {
-                    download = asset.optString("browser_download_url", page);
+                    download = asset.optString("browser_download_url", null);
                     break;
                 }
             }
-            String version = tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
-            return new Release(version, j.optString("name", tag), notes(j.optString("body", ""), chinese), download, page);
+            String version = versionOf(tag);
+            String name = j.optString("name", tag);
+            boolean test = j.optBoolean("prerelease", false) || isTest(tag) || isTest(name);
+            return new Release(version, name, notes(j.optString("body", ""), chinese), download, page, test);
         } finally {
             h.disconnect();
         }
@@ -232,7 +245,26 @@ final class UpdateCheck {
      * a "-" is not compared: a build after a tag (scripts/build-apk.sh: "0.2-3-gabc1234") is
      * that tag's version, so the next release is offered to it and the same one is not.
      */
+    /**
+     * The version a tag names: the numbers at its start, after an optional "v", and nothing
+     * else. This fork's tags carry the port in them ("v0.0.2-ios16-cpu"), and read as numbers
+     * alone that "16" would make every build newer than the one it is.
+     */
+    static String versionOf(String tag) {
+        if (tag == null) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^[vV]?([0-9]+(?:\\.[0-9]+)*)").matcher(tag.trim());
+        return m.find() ? m.group(1) : null;
+    }
+
+    /** A build of the port rather than a release of the app proper: every one of these is one. */
+    static boolean isTest(String s) {
+        String t = s == null ? "" : s.toLowerCase(Locale.ROOT);
+        return t.contains("-cpu") || t.contains("ios16") || t.contains("(cpu)") || t.contains("test");
+    }
+
     static int compare(String a, String b) {
+        if (a == null || b == null) return 0;
         String[] x = release(a).split("[^0-9]+"), y = release(b).split("[^0-9]+");
         for (int i = 0; i < Math.max(x.length, y.length); i++) {
             long p = i < x.length && !x[i].isEmpty() ? Long.parseLong(x[i]) : 0;
