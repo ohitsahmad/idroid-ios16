@@ -226,6 +226,38 @@ jobs:
           else
             echo 'no boot log was written'
           fi
+      # Frames are addresses until something resolves them against the shared cache the boot
+      # already unpacked. They go in their own small file so the log keeps its size, and the step
+      # can never fail the boot: an address it cannot resolve is printed as it came.
+      - name: Symbolize the guest frames
+        if: always()
+        continue-on-error: true
+        run: |
+          log="$RUNNER_TEMP/ios16-launchd.log"
+          out="$RUNNER_TEMP/ios16-frames.txt"
+          : > "$out"
+          [[ -f "$log" ]] || { echo 'no log'; exit 0; }
+          cache="$(find "$IDROID_LOCAL_DIR/firmware" -name 'dyld_shared_cache_arm64e' -type f 2>/dev/null | head -1)"
+          echo "cache: ${cache:-none}" | tee -a "$out"
+          addrs=$(grep -o -E '^\[[0-9]+\]   from 0x[0-9a-f]+ lr 0x[0-9a-f]+( 0x[0-9a-f]+)*' "$log" 2>/dev/null |
+                  tr ' ' '\n' | grep -E '^0x[0-9a-f]+$' | sort -u | head -200 || true)
+          n=$(printf '%s\n' "$addrs" | grep -c '^0x' || true)
+          echo "frame addresses: ${n:-0}" | tee -a "$out"
+          if [[ -z "$cache" || -z "$addrs" ]]; then echo 'nothing to symbolize'; exit 0; fi
+          if ! command -v ipsw >/dev/null 2>&1; then
+            timeout 300 go install github.com/blacktop/ipsw@latest 2>&1 | tail -3 || true
+            export PATH="$PATH:$(go env GOPATH)/bin"
+          fi
+          if ! command -v ipsw >/dev/null 2>&1; then
+            echo 'symbolizer unavailable, raw addresses only' | tee -a "$out"
+            printf '%s\n' "$addrs" | head -200 | tee -a "$out"
+            exit 0
+          fi
+          printf '%s\n' "$addrs" | while read -r a; do
+            sym="$(ipsw dyld a2s "$cache" "$a" 2>/dev/null | tail -1 || true)"
+            if [[ -n "$sym" ]]; then echo "$a $sym"; else echo "$a ?"; fi
+          done | tee -a "$out"
+          exit 0
       - name: Keep the full boot log and screen (no firmware)
         if: always()
         uses: actions/upload-artifact@v7
@@ -235,4 +267,5 @@ jobs:
             ${{ runner.temp }}/ios16-launchd.log.gz
             ${{ runner.temp }}/ios16-screen.png
             ${{ runner.temp }}/ios16-iosurf.log
+            ${{ runner.temp }}/ios16-frames.txt
           if-no-files-found: ignore

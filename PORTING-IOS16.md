@@ -1074,3 +1074,11 @@ leaving it to inference.
   pid is a fork; the same pid and the same address is a slot that was cleared. How I will know it
   printed: the three registration lines and the eight-per-dump empty lines already print, and this
   only adds a field to each, so a missing field means the binary is stale, not the code.
+- The boot symbolizes its own frames now. log_frames prints addresses only, and the shared cache
+  it would resolve them against is already on the runner because the boot unpacks the firmware, so
+  a step after the log is compressed resolves each unique frame address against it and writes
+  ios16-frames.txt next to the log. It cannot fail the boot (continue-on-error, and every command
+  guarded), it prints an address it cannot resolve as it came, and it keeps the cache index out of
+  the log by living in its own file. How I will know it printed: the file always exists and its
+  first lines are the cache path and the number of addresses, so an empty artifact means the step
+  did not run, not that there were no frames.
