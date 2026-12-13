@@ -67,9 +67,32 @@ public final class Sheet extends Dialog {
             LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT);
             mlp.topMargin = Palette.dp(a, 8);
-            column.addView(m, mlp);
+            // Long words (release notes) scroll in their own part, so the choices stay reachable.
+            if (message.length() > 320) {
+                Capped scroll = new Capped(a, Palette.dp(a, 260));
+                scroll.setVerticalScrollBarEnabled(false);
+                scroll.addView(m);
+                column.addView(scroll, mlp);
+            } else {
+                column.addView(m, mlp);
+            }
         }
         setContentView(column);
+    }
+
+    /** A part of the sheet that scrolls once it is taller than it is allowed to be. */
+    private static final class Capped extends android.widget.ScrollView {
+        private final int max;
+
+        Capped(android.content.Context c, int max) {
+            super(c);
+            this.max = max;
+        }
+
+        @Override
+        protected void onMeasure(int w, int h) {
+            super.onMeasure(w, MeasureSpec.makeMeasureSpec(max, MeasureSpec.AT_MOST));
+        }
     }
 
     /** A choice: filled for the one that goes ahead, tinted for the others. */

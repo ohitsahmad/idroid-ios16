@@ -3,7 +3,6 @@
 package dev.idroid.panel;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -11,8 +10,9 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
-import android.widget.ScrollView;
-import android.widget.TextView;
+
+import dev.idroid.panel.ui.Capsule;
+import dev.idroid.panel.ui.Sheet;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -106,41 +106,31 @@ final class UpdateCheck {
         }, "update-check").start();
     }
 
-    /** The dialog that offers a newer release; with "skip this version" at a start's. */
+    /** The sheet that offers a newer release; with "skip this version" at a start's. */
     static void offer(Activity a, Release r, boolean atLaunch) {
-        TextView notes = new TextView(a);
-        notes.setText(r.notes.isEmpty() ? a.getString(R.string.update_no_notes) : r.notes);
-        notes.setTextSize(14);
-        notes.setTextIsSelectable(true);
-        int pad = (int) (20 * a.getResources().getDisplayMetrics().density);
-        notes.setPadding(pad, pad / 2, pad, 0);
-        ScrollView scroll = new ScrollView(a);
-        scroll.addView(notes);
-
-        AlertDialog.Builder b = new AlertDialog.Builder(a, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle(a.getString(R.string.update_title, r.version, currentVersion(a)))
-                .setView(scroll);
+        String notes = r.notes.isEmpty() ? a.getString(R.string.update_no_notes) : r.notes;
+        Sheet sheet = new Sheet(a, a.getString(R.string.update_title, r.version, currentVersion(a)), notes);
         if (atLaunch) {
-            // Answered (a button, or back): not shown again in this process.
-            b.setPositiveButton(R.string.update_download, (d, w) -> {
+            // Answered (a choice, or back): not shown again in this process.
+            sheet.action(a.getString(R.string.update_download), Capsule.FILLED, () -> {
                 pending = null;
                 open(a, r.download);
             });
-            b.setOnCancelListener(d -> pending = null);
-            b.setNegativeButton(R.string.update_later, (d, w) -> {
+            sheet.action(a.getString(R.string.update_later), Capsule.TINTED, () -> {
                 pending = null;
                 prefs(a).edit().putString(LATER, r.version).putLong(LATER_UNTIL, System.currentTimeMillis() + LATER_FOR).apply();
             });
-            b.setNeutralButton(R.string.update_skip, (d, w) -> {
+            sheet.action(a.getString(R.string.update_skip), Capsule.PLAIN, () -> {
                 pending = null;
                 prefs(a).edit().putString(SKIPPED, r.version).apply();
             });
+            sheet.setOnCancelListener(d -> pending = null);
         } else {
-            b.setPositiveButton(R.string.update_download, (d, w) -> open(a, r.download));
-            b.setNegativeButton(R.string.update_later, null);
-            b.setNeutralButton(R.string.update_page, (d, w) -> open(a, r.page));
+            sheet.action(a.getString(R.string.update_download), Capsule.FILLED, () -> open(a, r.download));
+            sheet.action(a.getString(R.string.update_page), Capsule.TINTED, () -> open(a, r.page));
+            sheet.action(a.getString(R.string.update_later), Capsule.PLAIN, null);
         }
-        b.show();
+        sheet.show();
     }
 
     static String currentVersion(Context c) {
