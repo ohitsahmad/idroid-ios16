@@ -94,8 +94,25 @@ void dispatch(ucontext_t* uc) {
   } else {
     for (int i = 0; i < 9; ++i) a[i] = x[i];
   }
-  ILOG(kEnter, "[%d] > %s(%#llx, %#llx, %#llx, %#llx)", c.th ? c.th->host_tid : 0, bsd_name(n),
-       (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3]);
+  // lsd, bounded: the first 600 BSD calls after it starts say whether lsd is stuck inside one
+  // call, looping, or never asked to do anything once it has taken the message that stalls
+  // SpringBoard. Past the bound its per-call line stops, so the rest of the boot log survives
+  // and every other program's line is unchanged.
+  static std::atomic<uint32_t> lsd_calls{0};
+  bool lsd_here = false;
+  {
+    proc::Info me;
+    lsd_here = proc::info_of_pid_nolock(proc::self_pid(), &me) && strcmp(me.comm, "lsd") == 0;
+  }
+  if (lsd_here) {
+    const uint32_t call = lsd_calls.fetch_add(1, std::memory_order_relaxed);
+    if (call < 600) logf("lsd call %u: %s(%#llx, %#llx, %#llx, %#llx)", call, bsd_name(n),
+                         (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],
+                         (unsigned long long)a[3]);
+  } else {
+    ILOG(kEnter, "[%d] > %s(%#llx, %#llx, %#llx, %#llx)", c.th ? c.th->host_tid : 0, bsd_name(n),
+         (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3]);
+  }
   // --log missing samples this: the last BSD call a process made, so a process that goes quiet
   // can be named by what it was doing when it stopped.
   proc::note_syscall(static_cast<uint32_t>(n));

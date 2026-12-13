@@ -1026,3 +1026,12 @@ leaving it to inference.
 - The gate from here: scripts/local-build.sh, then scripts/syntax-check.sh (parse and export
   checks), then push. A push to ios16 starts no boot, so a broken commit now costs nothing but the
   minute the two checks take.
+- The watch counter reported nothing in 82cb662 while the registration line printed three times, and
+  the same status loop printed its neighbours forty times. The report path now prints every slot,
+  empty ones included, and the registration line carries the count at registration, so the next log
+  cannot be silent about it. Checked by construction: the same code compiled on the host, with the
+  writer on one thread and the report on another, prints the counts (5 after five sends) and the
+  empty slots, which leaves only the kernel environment as a difference.
+- lsd's first 600 BSD calls are traced as "lsd call N: name(args)" and its own per-call line stops
+  there, so the log says whether it is stuck in one call, looping, or never asked to do anything,
+  without burying the rest of the boot. The workflow's --only list now names lsd as well.

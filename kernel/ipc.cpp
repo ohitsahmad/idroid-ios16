@@ -562,7 +562,8 @@ void watch_port_impl(uint32_t id) {
     uint32_t expect = 0;
     if (g_watch_port[i].compare_exchange_strong(expect, id, std::memory_order_relaxed)) {
       g_watch_seen[i].store(0, std::memory_order_relaxed);
-      logf("watch: port %u is watched (a stalled thread waits on it), sends counted from now", id);
+      logf("watch: port %u is watched (a stalled thread waits on it), sends counted from now, seen %u", id,
+           g_watch_seen[i].load(std::memory_order_relaxed));
       return;
     }
   }
@@ -570,9 +571,11 @@ void watch_port_impl(uint32_t id) {
 
 void watch_report_impl() {
   for (int i = 0; i < kWatchSlots; ++i) {
+    // Every slot is reported, empty ones included: a count that never prints cannot be told
+    // apart from a report that never runs, and that ambiguity cost a whole boot.
     const uint32_t id = g_watch_port[i].load(std::memory_order_relaxed);
-    if (!id) continue;
-    logf("watch: port %u has seen %u messages", id, g_watch_seen[i].load(std::memory_order_relaxed));
+    if (!id) logf("watch: slot %d empty", i);
+    else logf("watch: port %u has seen %u messages", id, g_watch_seen[i].load(std::memory_order_relaxed));
   }
 }
 
