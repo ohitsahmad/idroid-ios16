@@ -7,15 +7,17 @@ reads the image's own __objc_classlist and method lists and prints every method 
 names a renderer, with the class it belongs to, the IMP, and the IMP's first instructions, so a
 stub that returns zero is visible next to the software renderer it should have been.
 
-The cache stores its pointers as chained fixups (arm64e authenticated ones included), so every
-pointer here is decoded through the image's own LC_DYLD_CHAINED_FIXUPS table before it is
-followed; a raw read of one of those slots is not an address. When nothing decodes, the raw
-bytes are printed so the format is visible instead of guessed at again.
+A split cache puts an image's __TEXT in one subfile and its __DATA in another, at addresses far
+apart, so every read here goes through one index built from every subfile's own mappings, and
+the file that holds an address is the file that is read. Pointers are chained fixups on 16, so
+they are decoded through the image's own LC_DYLD_CHAINED_FIXUPS table before they are followed.
 
 Classes that have both a renderer method and a sw_renderer method come first: they are the pair
-the iOS 27 patch joins.
+the iOS 27 patch joins. When a byte cannot be read, the candidate files and offsets are printed
+rather than a zero.
 """
 import glob
+import mmap
 import os
 import struct
 import sys
@@ -31,16 +33,15 @@ SECTION_64 = 80
 SELECTORS = ("renderer", "rendererWithMTLTexture:options:", "rendererWithEAGLContext:options:",
              "rendererDidChange:", "sw_renderer")
 WANT = ("renderer", "Renderer")
-# chained pointer formats whose rebase target is an offset from the image base
 FORMAT_OFFSET = (6, 9, 12)
-
-
-def u32(b, o):
-    return struct.unpack_from("<I", b, o)[0]
 
 
 def u16(b, o):
     return struct.unpack_from("<H", b, o)[0]
+
+
+def u32(b, o):
+    return struct.unpack_from("<I", b, o)[0]
 
 
 def u64(b, o):
@@ -69,86 +70,109 @@ def images_text(b):
     return out
 
 
-class Cache:
-    def __init__(self, data, maps, load):
-        self.data, self.maps, self.load = data, maps, load
-        self.fixups, self.format, self.fixup_note = {}, 0, "none"
+class Files:
+    """Every cache subfile, indexed by the address ranges its own header declares."""
 
-    def offset(self, addr):
-        for a, size, foff, _ in self.maps:
-            if a <= addr < a + size:
-                return foff + (addr - a)
-        return None
+    def __init__(self):
+        self.maps = []  # (addr, size, fileoff, path)
+        self.data = {}
+
+    def add(self, path):
+        try:
+            f = open(path, "rb")
+            data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        except (OSError, ValueError):
+            return False
+        if data[:7] != MAGIC:
+            return False
+        self.data[path] = data
+        for addr, size, foff, _ in mappings(data):
+            self.maps.append((addr, size, foff, path))
+        return True
+
+    def locate(self, addr, n=1):
+        out = []
+        for a, size, foff, path in self.maps:
+            if a <= addr and addr + n <= a + size:
+                out.append((path, foff + (addr - a)))
+        return out
 
     def read(self, addr, n):
-        off = self.offset(addr)
-        if off is None or off + n > len(self.data):
+        hits = self.locate(addr, n)
+        if not hits:
             return None
-        return self.data[off:off + n]
+        path, off = hits[0]
+        return self.data[path][off:off + n]
 
-    def file_string(self, off, limit=512):
-        if off < 0 or off >= len(self.data):
+    def path_of(self, addr):
+        hits = self.locate(addr)
+        return hits[0][0] if hits else None
+
+
+class Image:
+    def __init__(self, files, load, name):
+        self.files, self.load, self.name = files, load, name
+        self.fixups, self.format, self.note = {}, 0, "none"
+
+    def read(self, addr, n):
+        return self.files.read(addr, n)
+
+    def q(self, addr):
+        raw = self.read(addr, 8)
+        return struct.unpack("<Q", raw)[0] if raw else None
+
+    def string(self, addr, limit=256):
+        if addr is None:
             return None
-        end = self.data.find(b"\0", off, off + limit)
+        hits = self.files.locate(addr)
+        if not hits:
+            return None
+        path, off = hits[0]
+        data = self.files.data[path]
+        end = data.find(b"\0", off, off + limit)
         if end < 0:
             return None
         try:
-            return self.data[off:end].decode("utf-8")
+            return data[off:end].decode("utf-8")
         except UnicodeDecodeError:
             return None
 
-    def string(self, addr, limit=256):
-        off = self.offset(addr)
-        return self.file_string(off, limit) if off is not None else None
-
     def decode(self, raw):
-        """A chained pointer's target, under the format this image declares."""
         if not raw:
             return None
-        auth = raw >> 63
         if self.format in (1, 9, 12):
-            if auth:
+            if raw >> 63:  # authenticated rebase: the target is the low 32 bits
                 target = raw & 0xFFFFFFFF
                 return self.load + target if self.format in FORMAT_OFFSET else target
             target = raw & 0x7FFFFFFFFFF
             return self.load + target if self.format in FORMAT_OFFSET else target
         if self.format in (2, 6):
             if raw >> 63:
-                return None  # a bind: no address to read here
+                return None
             target = raw & 0xFFFFFFFFF
             return self.load + target if self.format == 6 else target
         return None
 
-    def q(self, addr):
-        if addr in self.fixups:
-            return self.fixups[addr]
-        raw = self.read(addr, 8)
-        return struct.unpack("<Q", raw)[0] if raw else None
-
     def pointer(self, addr):
-        """The pointer stored at `addr`, decoded whether it is a fixup or a plain address."""
         if addr in self.fixups:
             return self.fixups[addr]
         raw = self.read(addr, 8)
         if not raw:
             return None
         value = struct.unpack("<Q", raw)[0]
-        if self.load <= value < self.load + 0x8000000:
+        if self.files.locate(value):
             return value
         decoded = self.decode(value)
-        if decoded and self.offset(decoded) is not None:
-            return decoded
-        return None
+        return decoded if decoded and self.files.locate(decoded) else None
 
-    def load_commands(self):
+    def commands(self):
         head = self.read(self.load, 32)
         if not head:
-            return None, []
+            return []
         magic, _, _, _, ncmds, _, _, _ = struct.unpack("<IiiIIIII", head)
         if magic != 0xFEEDFACF:
-            return None, []
-        out = []
-        at = self.load + 32
+            return []
+        out, at = [], self.load + 32
         for _ in range(ncmds):
             cmd = self.read(at, 8)
             if not cmd:
@@ -156,15 +180,16 @@ class Cache:
             what, size = struct.unpack("<II", cmd)
             out.append((what, at, size))
             at += size
-        return head, out
+        return out
 
     def sections(self):
-        _, cmds = self.load_commands()
         out = {}
-        for what, at, size in cmds:
+        for what, at, size in self.commands():
             if what != LC_SEGMENT_64 or size < 72:
                 continue
             seg = self.read(at, 72)
+            segname = seg[8:24].split(b"\0", 1)[0].decode("ascii", "replace")
+            vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<QQQQ", seg, 24)
             nsects = struct.unpack_from("<I", seg, 64)[0]
             for i in range(nsects):
                 sec = self.read(at + 72 + i * SECTION_64, SECTION_64)
@@ -172,61 +197,61 @@ class Cache:
                     break
                 name = sec[0:16].split(b"\0", 1)[0].decode("ascii", "replace")
                 addr, length = struct.unpack_from("<QQ", sec, 32)
-                out.setdefault(name, []).append((addr, length))
+                out.setdefault(name, []).append((addr, length, segname, vmaddr, vmsize, fileoff, filesize))
         return out
 
     def chained(self):
-        """Decode the image's chained fixups into {location address: target address}."""
-        _, cmds = self.load_commands()
-        cmd = next((c for c in cmds if c[0] == LC_DYLD_CHAINED_FIXUPS), None)
+        cmd = next((c for c in self.commands() if c[0] == LC_DYLD_CHAINED_FIXUPS), None)
         if not cmd:
-            self.fixup_note = "no LC_DYLD_CHAINED_FIXUPS"
+            self.note = "no LC_DYLD_CHAINED_FIXUPS"
             return
         head = self.read(cmd[1], 16)
-        dataoff, datasize = struct.unpack_from("<II", head, 8)
-        if dataoff + datasize > len(self.data):
-            self.fixup_note = "fixups outside the file"
+        if not head:
+            self.note = "the fixups command itself is unreadable"
             return
-        fixups_version, starts_offset = u32(self.data, dataoff), u32(self.data, dataoff + 4)
-        starts = dataoff + starts_offset
-        seg_count = u32(self.data, starts)
+        dataoff, datasize = struct.unpack_from("<II", head, 8)
+        owner = self.files.path_of(self.load)
+        if owner is None or dataoff + datasize > len(self.files.data[owner]):
+            self.note = "the fixups blob is outside the file that holds the header"
+            return
+        data = self.files.data[owner]
+        starts = dataoff + u32(data, dataoff + 4)
+        seg_count = u32(data, starts)
         decoded = 0
         for i in range(min(seg_count, 64)):
-            seg_off = u32(self.data, starts + 4 + 4 * i)
+            seg_off = u32(data, starts + 4 + 4 * i)
             if not seg_off:
                 continue
             info = starts + seg_off
-            size, page_size, pointer_format = u16(self.data, info), u16(self.data, info + 4), u16(self.data, info + 6)
-            seg_vmoff = u64(self.data, info + 8)
-            page_count = u16(self.data, info + 20)
+            page_size, pointer_format = u16(data, info + 4), u16(data, info + 6)
+            seg_vmoff = u64(data, info + 8)
+            page_count = u16(data, info + 20)
             self.format = pointer_format
-            page_start = info + 22
             for page in range(page_count):
-                start = u16(self.data, page_start + 2 * page)
+                start = u16(data, info + 22 + 2 * page)
                 if start == 0xFFFF:
                     continue
-                chain = [start & 0x7FFF] if start & 0x8000 else [start]
-                for at in chain:
-                    while at != 0xFFFF:
-                        loc = seg_vmoff + page * page_size + at
-                        off = self.offset(self.load + loc)
-                        if off is None or off + 8 > len(self.data):
-                            break
-                        raw = u64(self.data, off)
-                        if not (raw >> 62) & 1:  # a bind has no address here
-                            target = self.decode(raw)
-                            if target is not None:
-                                self.fixups[self.load + loc] = target
-                                decoded += 1
-                        nxt = (raw >> 51) & (0xFFFFFF if self.format == 12 else 0x7FF)
-                        if not nxt:
-                            break
-                        at += nxt * 4
-        self.fixup_note = "format %d, %d chained pointers decoded" % (self.format, decoded)
+                at = start & 0x7FFF
+                while at != 0xFFFF:
+                    loc = self.load + seg_vmoff + page * page_size + at
+                    raw = self.read(loc, 8)
+                    if not raw:
+                        break
+                    value = struct.unpack("<Q", raw)[0]
+                    if not (value >> 62) & 1:
+                        target = self.decode(value)
+                        if target is not None:
+                            self.fixups[loc] = target
+                            decoded += 1
+                    nxt = (value >> 51) & (0xFFFFFF if self.format == 12 else 0x7FF)
+                    if not nxt:
+                        break
+                    at += nxt * 4
+        self.note = "format %d, %d chained pointers decoded" % (self.format, decoded)
 
 
-def method_list(cache, addr, is_class):
-    head = cache.read(addr, 8)
+def method_list(image, addr, is_class):
+    head = image.read(addr, 8)
     if not head:
         return []
     entsize_flags, count = struct.unpack("<II", head)
@@ -240,37 +265,35 @@ def method_list(cache, addr, is_class):
     for i in range(count):
         at = addr + 8 + i * step
         if relative:
-            raw = cache.read(at, 12)
+            raw = image.read(at, 12)
             if not raw:
                 break
             name_off, _, imp_off = struct.unpack("<iii", raw)
             name_addr = at + name_off
             imp = at + 8 + imp_off
         else:
-            name_addr = cache.pointer(at)
-            imp = cache.pointer(at + 16)
-        name = cache.string(name_addr) if name_addr else None
+            name_addr = image.pointer(at)
+            imp = image.pointer(at + 16)
+        name = image.string(name_addr)
         if not name:
             continue
         out.append((name, imp, is_class))
     return out
 
 
-def methods_of(cache, class_addr, is_class):
-    bits = cache.pointer(class_addr + 0x20)
+def methods_of(image, class_addr, is_class):
+    bits = image.pointer(class_addr + 0x20)
     if not bits:
         return []
     ro = bits & 0x00007FFFFFFFFFF8
     if not ro:
         return []
-    list_addr = cache.pointer(ro + 0x20)
-    if not list_addr:
-        return []
-    return method_list(cache, list_addr, is_class)
+    list_addr = image.pointer(ro + 0x20)
+    return method_list(image, list_addr, is_class) if list_addr else []
 
 
-def hexdump(cache, addr, n):
-    raw = cache.read(addr, n)
+def hexdump(files, addr, n):
+    raw = files.read(addr, n)
     return " ".join("%02x" % b for b in raw) if raw else "(unreadable)"
 
 
@@ -282,43 +305,37 @@ def main(argv):
     if not os.path.isfile(path):
         print("cache missing: %s" % path)
         return 1
-    files = [path] + [p for p in sorted(glob.glob(path + ".*"))
-                      if not p.endswith((".symbols", ".map", ".atlas", ".img4"))]
+    files = Files()
+    for candidate in [path] + [p for p in sorted(glob.glob(path + ".*"))
+                               if not p.endswith((".symbols", ".map", ".atlas", ".img4"))]:
+        files.add(candidate)
+    print("%d cache file(s) indexed, %d mappings" % (len(files.data), len(files.maps)))
     seen = set()
-    for cache_path in files:
-        with open(cache_path, "rb") as f:
-            data = f.read()
-        if data[:7] != MAGIC:
-            continue
-        maps = mappings(data)
+    for cache_path, data in list(files.data.items()):
         for load, size, pathoff in images_text(data):
-            name = None
-            off = pathoff
-            if off < len(data):
-                end = data.find(b"\0", off, off + 512)
-                if end > off:
-                    try:
-                        name = data[off:end].decode("utf-8")
-                    except UnicodeDecodeError:
-                        name = None
-            if not name or "QuartzCore" not in name or name in seen:
+            end = data.find(b"\0", pathoff, pathoff + 512)
+            if end <= pathoff:
                 continue
-            cache = Cache(data, maps, load)
-            if cache.offset(load) is None:
+            try:
+                name = data[pathoff:end].decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            if "QuartzCore" not in name or name in seen:
                 continue
             seen.add(name)
-            print("== %s in %s (load %#x)" % (name, os.path.basename(cache_path), load))
-            cache.chained()
-            print("  chained fixups: %s" % cache.fixup_note)
-            secs = cache.sections()
+            image = Image(files, load, name)
+            print("== %s (load %#x, header in %s)" % (name, load, os.path.basename(cache_path)))
+            image.chained()
+            print("  chained fixups: %s" % image.note)
+            secs = image.sections()
             if not secs:
-                print("  no Mach-O header here: metadata not reachable")
+                print("  no Mach-O header at the load address: metadata not reachable")
                 continue
-            print("  sections: %d (%s)" % (len(secs), ", ".join(sorted(secs))))
+            print("  sections: %d" % len(secs))
             meth = secs.get("__objc_methname", [])
             if meth:
-                addr, length = meth[0]
-                blob = cache.read(addr, min(length, 1 << 20)) or b""
+                addr, length = meth[0][0], meth[0][1]
+                blob = files.read(addr, min(length, 1 << 20)) or b""
                 found = []
                 for want in WANT:
                     at = blob.find(want.encode())
@@ -331,31 +348,38 @@ def main(argv):
                         at = blob.find(want.encode(), at + 1)
                 if found:
                     print("  selectors in __objc_methname: %s" % ", ".join(found[:40]))
+                else:
+                    print("  __objc_methname at %#x: %d bytes, none of the renderer names"
+                          % (addr, len(blob)))
             classlist = secs.get("__objc_classlist", [])
             if not classlist:
                 print("  no __objc_classlist: the class list is not in this image")
                 continue
-            addr, length = classlist[0]
+            addr, length, segname, vmaddr, vmsize, fileoff, filesize = classlist[0]
             slots = min(length // 8, 6000)
-            print("  __objc_classlist at %#x: %d slots" % (addr, slots))
-            print("  first 16 bytes: %s" % hexdump(cache, addr, 16))
+            holders = files.locate(addr, 16)
+            print("  __objc_classlist at %#x: %d slots, in segment %s (vmaddr %#x size %#x, fileoff %#x size %#x)"
+                  % (addr, slots, segname, vmaddr, vmsize, fileoff, filesize))
+            print("  files holding that address: %s"
+                  % (", ".join("%s+%#x" % (os.path.basename(p), o) for p, o in holders) or "none"))
+            print("  first 16 bytes: %s" % hexdump(files, addr, 16))
             rows, decoded, skipped = [], 0, 0
             for i in range(slots):
-                ptr = cache.pointer(addr + i * 8)
-                if not ptr or cache.offset(ptr) is None:
+                ptr = image.pointer(addr + i * 8)
+                if not ptr or not files.locate(ptr):
                     skipped += 1
                     continue
-                bits = cache.pointer(ptr + 0x20)
+                bits = image.pointer(ptr + 0x20)
                 ro = (bits or 0) & 0x00007FFFFFFFFFF8
-                cname = cache.string(cache.pointer(ro + 0x18)) if ro else None
+                cname = image.string(image.pointer(ro + 0x18)) if ro else None
                 if not cname:
                     skipped += 1
                     continue
                 decoded += 1
-                methods = methods_of(cache, ptr, False)
-                meta = cache.pointer(ptr)
-                if meta and cache.offset(meta) is not None:
-                    methods += methods_of(cache, meta, True)
+                methods = methods_of(image, ptr, False)
+                meta = image.pointer(ptr)
+                if meta and files.locate(meta):
+                    methods += methods_of(image, meta, True)
                 hits = [(s, imp, is_class) for s, imp, is_class in methods
                         if s in SELECTORS or "renderer" in s.lower()]
                 if hits:
@@ -363,22 +387,24 @@ def main(argv):
             print("  classlist slots decoded: %d; skipped: %d; classes with a renderer method: %d"
                   % (decoded, skipped, len(rows)))
             if not decoded:
-                first = cache.pointer(addr)
-                print("  first slot raw: %s" % hexdump(cache, addr, 8))
-                if first and cache.offset(first) is not None:
-                    print("  that class: %s" % hexdump(cache, first, 0x28))
-                    bits = cache.pointer(first + 0x20)
+                print("  first slot raw: %s" % hexdump(files, addr, 8))
+                first = image.pointer(addr)
+                if first and files.locate(first):
+                    print("  that class: %s" % hexdump(files, first, 0x28))
+                    bits = image.pointer(first + 0x20)
                     ro = (bits or 0) & 0x00007FFFFFFFFFF8
                     print("  its bits %#x -> class_ro_t %#x: %s"
-                          % (bits or 0, ro, hexdump(cache, ro, 0x48)))
+                          % (bits or 0, ro, hexdump(files, ro, 0x48)))
+
             def rank(row):
                 sels = {s for s, _, _ in row[1]}
                 both = any("sw_renderer" in s for s in sels) and any("sw_renderer" not in s for s in sels)
                 return (0 if both else 1, 0 if any("renderer" in s for s in sels) else 1, row[0])
+
             for cname, hits in sorted(rows, key=rank)[:60]:
                 print("  class %s" % cname)
                 for sel, imp, is_class in hits[:8]:
-                    head = cache.read(imp, 8) if imp else None
+                    head = image.read(imp, 8) if imp else None
                     words = struct.unpack("<II", head) if head else (0, 0)
                     stub = " STUB(returns 0)" if words == (0xD2800000, 0xD65F03C0) else ""
                     print("    %s%s IMP %#x %08x %08x%s"
