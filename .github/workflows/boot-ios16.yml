@@ -200,16 +200,23 @@ jobs:
             awk '/^ikernel: usermanagerd pid [0-9]+ kqueue watermark / {split($7,a,"/"); if(a[1]>max) max=a[1]; cap=a[2]}
                  END {if(cap) printf "usermanagerd peak event queues: %d/%d\n",max,cap;
                       else print "usermanagerd peak event queues: unverified (no watermark lines)"}' "$log" | tee -a "$verdict"
+            display_log="$RUNNER_TEMP/ios16-framebuffer.txt"
+            if grep '^framebuffer evidence:' "$log" > "$display_log"; then
+              awk '/ presented swap / {present++} / SwapEnd / {swap++} / selector / {calls++}
+                   END {printf "backboardd framebuffer evidence: %d call/reply lines, %d decoded SwapEnd lines, %d presented-swap lines (bounded logging)\n",calls,swap,present}' "$display_log" | tee -a "$verdict"
+            else
+              echo 'backboardd framebuffer evidence: unverified (no tagged calls)' | tee -a "$verdict"
+            fi
             tail -160 "$log"
           }
           trap cleanup EXIT
           # Wait up to 10 minutes for the startup notification, then allow the
-          # panel 15 more seconds to leave the boot logo before teardown.
+          # panel 90 more seconds to leave the boot logo before teardown.
           for ((i=0; i<120; i++)); do
             if [[ -s "$ready" ]] && grep -Fxq 'marker fired' "$root/private/var/idroid/notify-selftest"; then
               startup=yes
               printf 'Startup signal: yes (startup notification callback and fresh guest marker, content %s)\n' "$(cat "$ready")" | tee -a "$verdict"
-              if ! timeout 20s python3 tools/panel-sample.py "$RUNNER_TEMP/ios16-panel" 15 | tee -a "$verdict"; then
+              if ! timeout 100s python3 tools/panel-sample.py "$RUNNER_TEMP/ios16-panel" 90 5 | tee -a "$verdict"; then
                 echo 'Visible UI: unverified (panel sampler failed)' | tee -a "$verdict"
               fi
               exit 0
@@ -301,6 +308,7 @@ jobs:
             ${{ runner.temp }}/ios16-screen.png
             ${{ runner.temp }}/ios16-panel/
             ${{ runner.temp }}/ios16-readiness.txt
+            ${{ runner.temp }}/ios16-framebuffer.txt
             ${{ runner.temp }}/ios16-iosurf.log
             ${{ runner.temp }}/ios16-destination-right.log
             ${{ runner.temp }}/ios16-frames.txt

@@ -952,6 +952,12 @@ std::atomic<bool> g_front_on_host{false};
 
 // `*copied` (with by_host): the host's display holds the picture in a buffer of its own, and
 // reads the surface no more.
+bool framebuffer_trace_backboardd() {
+  if (!log_on(Log::kMissing)) return false;
+  proc::Info who;
+  return proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "backboardd") == 0;
+}
+
 void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* copied = nullptr) {
   if (copied) *copied = false;
   if (surface_id != g_front.id) {
@@ -982,6 +988,13 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
   const bool on_host = by_host && gpu::present_surface(surface_id, copied);
   g_front_on_host.store(on_host);
   if (!on_host) hostlink::changed();
+  if (framebuffer_trace_backboardd()) {
+    static std::atomic<uint32_t> presents{0};
+    const uint32_t n = presents.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 8 || (n & (n - 1)) == 0)
+      logf("framebuffer evidence: backboardd pid %d presented swap %u surface %u to %s (number %u)",
+           proc::self_pid(), swap_id, surface_id, on_host ? "host GPU" : "panel link", n);
+  }
 }
 
 // A swap names, for each layer, a shared event to wait on and one to signal: the GPU's work
@@ -2015,6 +2028,16 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           inband_out = static_cast<uint32_t>(so.size());
         }
       } else if (cls == "IOMobileFramebufferShim") {
+        const bool trace = framebuffer_trace_backboardd();
+        static std::atomic<uint32_t> calls[256]{};
+        uint32_t call_count = 0;
+        if (trace) {
+          call_count = calls[selector < 255 ? selector : 255].fetch_add(1, std::memory_order_relaxed) + 1;
+          if (call_count <= 8 || (call_count & (call_count - 1)) == 0)
+            logf("framebuffer evidence: backboardd pid %d conn %llu selector %u input %zu/%zu output %u/%u (number %u)",
+                 proc::self_pid(), (unsigned long long)rq.kobj_data, selector, scalars.size(), inband.size(),
+                 scalar_out, inband_out, call_count);
+        }
         // The panel of iPhone14,7: 1170 x 2532 at 460 ppi. Everything else answers
         // success with zeros.
         if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
@@ -2101,7 +2124,25 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
               if (uint64_t name = swap_event_name(ports[1])) swap.signals.push_back({name, values[1]});
             }
           }
+          if (trace && (call_count <= 8 || (call_count & (call_count - 1)) == 0)) {
+            uint32_t set = 0, clear = 0;
+            if (inband.size() >= 0x10c) {
+              memcpy(&set, inband.data() + 0x104, 4);
+              memcpy(&clear, inband.data() + 0x108, 4);
+            }
+            logf("framebuffer evidence: backboardd pid %d SwapEnd id %u surface %u set %#x clear %#x waits %zu signals %zu",
+                 proc::self_pid(), swap.id, swap.surface, set, clear, swap.waits.size(), swap.signals.size());
+          }
           swap_end(std::move(swap));
+        }
+        if (trace && call_count <= 4 && (selector == 8 || selector == 15 || selector == 28 || selector == 79)) {
+          size_t nonzero = 0;
+          for (uint8_t b : obytes)
+            if (b) ++nonzero;
+          logf("framebuffer evidence: backboardd pid %d selector %u reply scalar count %u first %#llx second %#llx struct %u bytes (%zu nonzero)",
+               proc::self_pid(), selector, scalar_out,
+               scalar_out ? (unsigned long long)oscal[0] : 0ull, scalar_out > 1 ? (unsigned long long)oscal[1] : 0ull,
+               inband_out, nonzero);
         }
       } else if (cls == "AppleKeyStore" && selector == 7 && scalar_out >= 1) {
         // aks_get_lock_state(handle) -> keybag state bits: locked 1, no passcode set 2,
