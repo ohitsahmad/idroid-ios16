@@ -146,7 +146,75 @@ def function_start(files, addr, low):
     return None
 
 
-def report_address(files, segs, text, addr):
+def image_of(images, addr):
+    for load, size, path in images:
+        if load <= addr < load + size:
+            return path
+    return None
+
+
+def extent_of(files, start, limit=2048):
+    """Bytes from a function's start to its first ret, or to the next pacibsp, capped."""
+    at = start + 8
+    for _ in range(limit // 4):
+        raw = files.read(at, 4)
+        if not raw:
+            return at - start
+        word = struct.unpack("<I", raw)[0]
+        if word == PACIBSP:
+            return at - start
+        if word == 0xD65F03C0:
+            return at - start + 4
+        at += 4
+    return limit
+
+
+def callees(files, start, length, images, cap=12):
+    out = []
+    for at in range(start, start + length, 4):
+        raw = files.read(at, 4)
+        if not raw:
+            break
+        word = struct.unpack("<I", raw)[0]
+        if (word & 0xFC000000) != 0x94000000:
+            continue
+        imm = word & 0x03FFFFFF
+        if imm & (1 << 25):
+            imm -= 1 << 26
+        target = at + imm * 4
+        name = image_of(images, target)
+        out.append((at, target, name))
+        if len(out) >= cap:
+            break
+    return out
+
+
+def vtable_class(files, slot, segs, images):
+    """Walk back for an Itanium vtable header and read its type_info name, if there is one."""
+    for step in range(1, 40):
+        header = slot - step * 8
+        info_raw = files.read(header + 8, 8)
+        if not info_raw:
+            break
+        info = struct.unpack("<Q", info_raw)[0] & 0x0000FFFFFFFFFFFF
+        if not files.locate(info, 16):
+            continue
+        name_ptr = files.read(info + 8, 8)
+        if not name_ptr:
+            continue
+        name_addr = struct.unpack("<Q", name_ptr)[0] & 0x0000FFFFFFFFFFFF
+        if not files.locate(name_addr, 3):
+            continue
+        raw = files.read(name_addr, 200)
+        if not raw or not raw.startswith(b"_Z"):
+            continue
+        end = raw.find(b"\0")
+        name = raw[:end if end > 0 else len(raw)].decode("ascii", "replace")
+        return header, name
+    return None, None
+
+
+def report_address(files, segs, text, addr, images):
     """Everything about one address: where it lives, its bytes, and what calls it."""
     hits = files.locate(addr, 4)
     print("address %#x" % addr)
@@ -200,7 +268,9 @@ def report_address(files, segs, text, addr):
                 slots.append((seg, vmaddr + i * 8))
     print("  slots holding this address (a vtable entry, a function pointer): %d" % len(slots))
     for seg, at in slots[:8]:
-        print("    %s %#x" % (seg, at))
+        header, mangled = vtable_class(files, at, segs, images)
+        print("    %s %#x%s" % (seg, at,
+                                ("  vtable header %#x type_info %s" % (header, mangled)) if mangled else ""))
         # A vtable holds a class's virtuals in order, so the method beside this one is often the
         # implementation we are looking for. Each neighbour is printed with its first instructions.
         for delta in range(-8, 9):
@@ -208,14 +278,20 @@ def report_address(files, segs, text, addr):
             raw = files.read(where, 8)
             if not raw:
                 continue
-            target = struct.unpack("<Q", raw)[0]
-            if not files.locate(target, 4):
+            target = struct.unpack("<Q", raw)[0] & 0x0000FFFFFFFFFFFF
+            # Only code: a vtable also holds a type_info pointer, and its neighbours can hold
+            # data. A target that lands in no image's text is not a method.
+            if not files.locate(target, 4) or not image_of(images, target):
                 continue
             head = files.read(target, 8)
             words = struct.unpack("<II", head) if head else (0, 0)
             mark = " <- the address" if delta == 0 else ""
-            print("      %s%+#x -> %#x %08x %08x%s"
-                  % ("" if delta else "", delta * 8, target, words[0], words[1], mark))
+            length = extent_of(files, target)
+            calls = callees(files, target, min(length, 512), images)
+            where = sorted({c[2] for c in calls if c[2]})
+            print("      %s%+#x -> %#x %08x %08x%s  extent %d%s"
+                  % ("" if delta else "", delta * 8, target, words[0], words[1], mark, length,
+                     ("  calls " + ", ".join(os.path.basename(w) for w in where[:4])) if where else ""))
     print("  direct bl/b targets: %d" % len(callers))
     for pc, kind in callers[:20]:
         start = function_start(files, pc, text[0])
@@ -253,6 +329,12 @@ def main(argv):
         print("QuartzCore is in no image table")
         return 0
     load, size, name, cache_path = image
+    images = []
+    for cache_path2, data in files.data.items():
+        for l, s, pathoff in images_text(data):
+            end = data.find(b"\0", pathoff, pathoff + 512)
+            if end > pathoff:
+                images.append((l, s, data[pathoff:end].decode("utf-8", "replace")))
     segs = segments(files, load)
     print("%s (load %#x), %d segments" % (name, load, len(segs)))
     for seg, vmaddr, vmsize in segs:
@@ -261,7 +343,7 @@ def main(argv):
     addrs = [a for a in argv[2:] if a.lower().startswith("0x")]
     if addrs:
         for a in addrs:
-            report_address(files, segs, text_seg, int(a, 16))
+            report_address(files, segs, text_seg, int(a, 16), images)
         return 0
     strings = {}
     for seg, vmaddr, vmsize in segs:
