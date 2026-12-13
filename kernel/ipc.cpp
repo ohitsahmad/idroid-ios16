@@ -554,7 +554,7 @@ constexpr int kWatchSlots = 8;
 std::atomic<uint32_t> g_watch_port[kWatchSlots];
 std::atomic<uint32_t> g_watch_seen[kWatchSlots];
 
-void watch_port(uint32_t id) {
+void watch_port_impl(uint32_t id) {
   for (int i = 0; i < kWatchSlots; ++i) {
     if (g_watch_port[i].load(std::memory_order_relaxed) == id) return;
   }
@@ -568,7 +568,7 @@ void watch_port(uint32_t id) {
   }
 }
 
-void watch_report() {
+void watch_report_impl() {
   for (int i = 0; i < kWatchSlots; ++i) {
     const uint32_t id = g_watch_port[i].load(std::memory_order_relaxed);
     if (!id) continue;
@@ -1863,6 +1863,11 @@ int new_task(int32_t pid) {
 }  // namespace
 
 // ---- public -------------------------------------------------------------------------------
+
+// Exported wrappers: the state and the counting live in the anonymous namespace above, and a
+// caller in another translation unit (the ulock chain, the status thread) reaches them here.
+void watch_port(uint32_t id) { watch_port_impl(id); }
+void watch_report() { watch_report_impl(); }
 
 void init(int32_t pid) {
   g = shm::make<Ipc>();

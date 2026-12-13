@@ -34,5 +34,12 @@ for f in "${files[@]}"; do
     fail=1
   fi
 done
-[[ $fail -eq 0 ]] && echo "syntax check: ${#files[@]} sources parse"
-exit $fail
+[[ $fail -ne 0 ]] && exit $fail
+
+# Parsing is not enough. A function declared in a header and defined inside the .cpp's anonymous
+# namespace parses cleanly, gets internal linkage and fails at link with "undefined symbol", which
+# is exactly what cost a boot on 6bb9fba. Objects cannot be built here for that check (several
+# sources carry inline aarch64 assembly), so the question is answered on the text: every function a
+# header declares must have a definition outside an anonymous namespace somewhere in kernel/.
+python3 scripts/ci/check-exports.py || exit 1
+echo "syntax check: ${#files[@]} sources parse"

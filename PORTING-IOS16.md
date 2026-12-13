@@ -1001,3 +1001,18 @@ leaving it to inference.
   (IDROID_GUEST_STDERR gains lsd). Also: the syntax check's ucontext stub now pulls in <signal.h>,
   because main.cpp needs siginfo_t and the real header used to provide it. No behaviour change to
   the emulator.
+- 6bb9fba, run 49072133488: did not build. The parse check passed and the LINK failed:
+    ld.lld: error: undefined symbol: idroid::ipc::watch_port(unsigned int)
+    ld.lld: error: undefined symbol: idroid::ipc::watch_report()
+  Both were declared in ipc.h and defined inside ipc.cpp's anonymous namespace: valid C++, internal
+  linkage, unreachable from bsd.cpp and main.cpp. The state and the counting stay internal and two
+  thin wrappers at file scope export them.
+- The check grows a second half because of it: scripts/ci/check-exports.py reads every declaration
+  in kernel/*.h and requires a definition outside an anonymous namespace somewhere in kernel/. It
+  is a text check because objects cannot be built on this box (several sources carry inline aarch64
+  assembly), and it is proven the same way as the first half: putting the definition back inside the
+  namespace makes it fail with exactly the two symbols the linker named, and it reports nothing on
+  the fixed tree (250 header declarations, all reachable).
+- this change: the export fix above, plus lsd's sends logged like SpringBoard's, a watched port whose
+  message count is printed with the status line every 15 seconds even while it stays zero, and lsd's
+  own stderr and stdout captured into the boot log (IDROID_GUEST_STDERR gains lsd).
