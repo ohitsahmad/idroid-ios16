@@ -1465,6 +1465,7 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
     uint32_t seq = 0;
     Port* waitp_ptr = nullptr;
     Msg* got = nullptr;
+    uint32_t taken_port = 0;  // the member port a take actually came off, for the take line
     CopyoutMeta meta{};
     {
       IpcHold h;
@@ -1519,6 +1520,7 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
         p.head = m->next;
         if (!p.head) p.tail = nullptr;
         --p.count;
+        taken_port = id;
         meta = prepare_copyout_msg(m, id);
         *out_size = meta.size;
         got = m;
@@ -1583,7 +1585,7 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
           uint32_t q = 0;
           describe_name(name, &o, &is_set, &q);
           logf("ipc take: %s pid %d takes id %u on name %#x from pid %d (port %u%s)", who_comm, proc::self_pid(),
-               got->id, name, got->sender_pid, id, is_set ? ", through a port set" : "");
+               got->id, name, got->sender_pid, taken_port, is_set ? ", through a port set" : "");
         }
       }
       if (meta.io_interest) {
