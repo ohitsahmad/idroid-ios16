@@ -119,7 +119,9 @@ public final class Card extends LinearLayout {
 
             detailView = Type.text(c, Type.SUBHEAD, Type.REGULAR, Palette.LABEL_2);
             detailView.setGravity(Gravity.END);
-            detailView.setSingleLine(true);
+            // A version, a state, an error: two lines of it rather than a sentence cut off.
+            detailView.setMaxLines(2);
+            detailView.setEllipsize(android.text.TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT);
             dlp.leftMargin = Palette.dp(c, 10);

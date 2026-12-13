@@ -25,7 +25,7 @@ public final class Capsule extends LinearLayout {
         setClickable(true);
         setFocusable(true);
         setMinimumHeight(Palette.dp(c, 50));
-        setPadding(Palette.dp(c, 20), 0, Palette.dp(c, 20), 0);
+        setPadding(Palette.dp(c, 20), Palette.dp(c, 12), Palette.dp(c, 20), Palette.dp(c, 12));
         bg.setCornerRadius(Palette.dp(c, 25));
         setBackground(bg);
         Motion.press(this);
@@ -37,7 +37,10 @@ public final class Capsule extends LinearLayout {
         labelView = Type.text(c, Type.HEADLINE, Type.MEDIUM, Palette.LABEL);
         labelView.setText(text);
         labelView.setGravity(Gravity.CENTER);
-        labelView.setSingleLine(true);
+        // A long word ("Disable child process restrictions") takes a second line rather than
+        // being cut in half.
+        labelView.setMaxLines(2);
+        labelView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = Palette.dp(c, 8);
@@ -100,11 +103,5 @@ public final class Capsule extends LinearLayout {
         setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
         return this;
-    }
-
-    static View spacer(Context c, int width) {
-        View v = new View(c);
-        v.setLayoutParams(new LinearLayout.LayoutParams(Palette.dp(c, width), 1));
-        return v;
     }
 }

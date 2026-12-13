@@ -143,8 +143,9 @@ public final class SetupActivity extends Activity {
         progress = null;
         int n = step.ordinal(), of = Step.values().length - 1;
         chrome.title(name(step)).showBack(n > 0);
-        chrome.largeTitle(name(step));
 
+        // The steps' line is what the page is part of, so it comes before the title that names
+        // this one, not after it.
         steps = new Progress(this).thickness(4f);
         steps.fraction(of == 0 ? 1f : n / (float) of);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
@@ -152,6 +153,7 @@ public final class SetupActivity extends Activity {
         slp.bottomMargin = Palette.dp(this, 18);
         chrome.body.addView(steps, slp);
         Motion.enter(steps, 0);
+        chrome.largeTitle(name(step));
 
         next.setEnabled(true);
         next.onTap(this::forward);
@@ -245,11 +247,14 @@ public final class SetupActivity extends Activity {
         boolean roomy = Kernel.hasFirmware(this) || Setup.freeStorage(this) >= Setup.STORAGE_NEEDED;
         shownSpace = roomy;
         shownLocal = roomy;
+        ok &= Setup.storageOkLocal(this);
         String free = Setup.bytes(Setup.freeStorage(this));
         check(c, Icons.FOLDER, Palette.TILE_ORANGE, getString(R.string.device_storage),
                 Kernel.hasFirmware(this) ? getString(R.string.device_storage_installed, free)
                         : roomy ? getString(R.string.device_storage_ok, free)
-                        : getString(R.string.device_storage_low, free, Setup.bytes(Setup.STORAGE_NEEDED)),
+                        : Setup.STORAGE_ENFORCED
+                                ? getString(R.string.device_storage_low, free, Setup.bytes(Setup.STORAGE_NEEDED))
+                                : getString(R.string.device_storage_tight, free, Setup.bytes(Setup.STORAGE_NEEDED)),
                 roomy ? Palette.OK : Palette.WARN);
 
         if (!ok) {

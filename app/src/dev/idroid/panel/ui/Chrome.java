@@ -46,6 +46,10 @@ public final class Chrome {
         inline = Type.text(a, Type.HEADLINE, Type.MEDIUM, Palette.LABEL);
         inline.setGravity(Gravity.CENTER);
         inline.setSingleLine(true);
+        // Room for the back button at either side, so a long page name shortens instead of
+        // running under it.
+        inline.setMaxWidth(a.getResources().getDisplayMetrics().widthPixels - 2 * Palette.dp(a, 56));
+        inline.setEllipsize(android.text.TextUtils.TruncateAt.END);
         inline.setAlpha(0f);
         bar.addView(inline, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
@@ -130,7 +134,7 @@ public final class Chrome {
 
     /** A line of words under everything, the way iOS says where a version came from. */
     public TextView footnote(CharSequence s) {
-        TextView t = Type.text(body.getContext(), Type.FOOTNOTE, Type.REGULAR, Palette.LABEL_3);
+        TextView t = Type.text(body.getContext(), Type.FOOTNOTE, Type.REGULAR, Palette.LABEL_2);
         t.setText(s);
         t.setPadding(Palette.dp(body.getContext(), 4), Palette.dp(body.getContext(), 22),
                 Palette.dp(body.getContext(), 4), 0);

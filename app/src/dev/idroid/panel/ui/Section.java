@@ -39,7 +39,7 @@ public final class Section extends LinearLayout {
     }
 
     public Section footer(CharSequence s) {
-        TextView t = Type.text(getContext(), Type.FOOTNOTE, Type.REGULAR, Palette.LABEL_3);
+        TextView t = Type.text(getContext(), Type.FOOTNOTE, Type.REGULAR, Palette.LABEL_2);
         t.setText(s);
         t.setPadding(Palette.dp(getContext(), 4), Palette.dp(getContext(), 8),
                 Palette.dp(getContext(), 4), 0);

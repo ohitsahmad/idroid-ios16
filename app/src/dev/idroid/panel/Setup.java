@@ -158,10 +158,16 @@ final class Setup {
         return storageOk(c, STORAGE_NEEDED_LOCAL);
     }
 
+    /**
+     * Whether the room an install needs is a gate or only something to say. Off, the guide says
+     * how much an install needs and lets the user go on; on, it refuses until there is room (or
+     * `setup-ignore-space` is beside the root, for trying the guide on a device without it).
+     */
+    static final boolean STORAGE_ENFORCED = false;
+
     private static boolean storageOk(Context c, long needed) {
-        // Reported, not enforced, for now: the guide shows the free space and lets you go on.
-        // Put the comparison back (freeStorage(c) >= needed) to make it a gate again.
-        return true;
+        return !STORAGE_ENFORCED || Kernel.hasFirmware(c) || freeStorage(c) >= needed
+                || new File(Kernel.home(c), "setup-ignore-space").exists();
     }
 
     // ---- what would stop iOS ----

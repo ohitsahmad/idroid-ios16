@@ -33,6 +33,7 @@
     <string name="device_storage_ok">%1$s free</string>
     <string name="device_storage_low">%1$s free: %2$s are needed. Free some space, then check again.</string>
     <string name="device_storage_local">%1$s free: enough to install from an IPSW on the phone. Downloading it needs %2$s.</string>
+    <string name="device_storage_tight">%1$s free: an install needs about %2$s. The download may not finish.</string>
     <string name="device_storage_installed">%1$s free (the firmware is installed)</string>
     <string name="device_unsupported">This device cannot run iOS.</string>
 
