@@ -1447,7 +1447,8 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
       proc::Info me;
       snprintf(me_comm, sizeof me_comm, "%s", proc::info_of_pid_nolock(me_pid, &me) ? me.comm : "?");
     }
-    if (strcmp(me_comm, "launchd") == 0 || strcmp(me_comm, "SpringBoard") == 0) {
+    if (strcmp(me_comm, "launchd") == 0 || strcmp(me_comm, "SpringBoard") == 0 ||
+        strcmp(me_comm, "lsd") == 0) {
       static thread_local uint32_t last_name = 0xffffffffu;
       if (name != last_name) {
         last_name = name;
@@ -1490,7 +1491,8 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
               proc::Info me;
               snprintf(too_comm, sizeof too_comm, "%s", proc::info_of_pid_nolock(too_pid, &me) ? me.comm : "?");
             }
-            const bool watched = strcmp(too_comm, "SpringBoard") == 0 || strcmp(too_comm, "launchd") == 0;
+            const bool watched = strcmp(too_comm, "SpringBoard") == 0 || strcmp(too_comm, "launchd") == 0 ||
+                                 strcmp(too_comm, "lsd") == 0;
             static std::atomic<uint32_t> dropped_logged{0};
             const bool dropping = !(options & 0x4);
             if (watched || (dropping && dropped_logged.fetch_add(1) < 50))
@@ -1526,7 +1528,23 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
         got = m;
       } else {
         if (!waitp.alive && !e->pset) return MACH_RCV_PORT_DIED;
-        if (timeout_ms == 0) return MACH_RCV_TIMED_OUT;
+        if (timeout_ms == 0) {
+          // A receive that returns nothing is invisible in the log otherwise, and "the message
+          // sits on a port nobody reads" and "the reader asked and was told no" look identical
+          // from the sender's side. lsd is the process this matters for right now.
+          static thread_local char none_comm[20];
+          static thread_local int32_t none_pid = -1;
+          if (none_pid != proc::self_pid()) {
+            none_pid = proc::self_pid();
+            proc::Info me;
+            snprintf(none_comm, sizeof none_comm, "%s", proc::info_of_pid_nolock(none_pid, &me) ? me.comm : "?");
+          }
+          if (strcmp(none_comm, "lsd") == 0 || strcmp(none_comm, "SpringBoard") == 0)
+            logf("ipc nothing: %s pid %d receive on name %#x found nothing, %u queued, %u send rights, options %#llx",
+                 none_comm, proc::self_pid(), name, waitp.count, static_cast<unsigned>(waitp.srights),
+                 static_cast<unsigned long long>(options));
+          return MACH_RCV_TIMED_OUT;
+        }
         waitp_ptr = &waitp;
         seq = waitp.seq.load(std::memory_order_relaxed);
         waitp.waiters.fetch_add(1, std::memory_order_relaxed);

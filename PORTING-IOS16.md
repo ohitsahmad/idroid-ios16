@@ -939,3 +939,21 @@ leaving it to inference.
   "--only SpringBoard", which is a filter inside the kernel, so the file is everything the kernel
   emitted under those flags and not everything it could emit. Dropping that flag would change the
   boot (more lines, more time in the log path) and is a separate decision.
+- be639b8, run 49065651248: the build fix worked, the boot ran, and the artifact is real - the
+  compressed whole log is 722,217 bytes for 138,126 lines, named for the commit and the run.
+  Markers: no corrupt-lock line, "port 14 dies" zero, xpcproxy never exits, SpringBoard five lines.
+  - Counts, not absences: 36,298 take lines, every one carrying the member port, 0 taken through a
+    port set. 4,734 no-receiver messages across 4,589 distinct ports.
+  - Port 10839, the port the blocking getServerStoreBlockingWithCompletionHandler call was queued
+    on, appears in no take line at all and in no park line either ("port10839" zero times in the
+    log). lsd took the endpoint and never read the port.
+  - The test that mattered: of the 4,589 ports that received with no receiver, 321 were later taken
+    off by their new owner. So installing a receive right over a port that already holds a message
+    works, and it works 321 times in one boot. The fix that was queued for this boot - wake the
+    receiver when a right installs - is therefore not needed, and it was not dispatched. XNU agrees:
+    ipc_right.c installs the right and hands back a name; the messages never left the port's own
+    queue, so the next receive finds them.
+- this change (instrument): lsd joins the processes whose receives are logged by name and whose
+  too-large refusals are logged, and a receive that finds nothing now says so with the queue depth,
+  the send rights and the options. One boot then separates "lsd never asks for that port" from "lsd
+  asks and our kernel refuses it". No behaviour change.
