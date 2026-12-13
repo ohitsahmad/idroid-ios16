@@ -23,7 +23,7 @@ if [[ ${#files[@]} -eq 0 ]]; then
   # signals.cpp, loader.cpp and path.cpp need aarch64-only symbols (HWCAP_PACA, and headers this
   # box does not carry), so they are not in the default set; pass them explicitly to try.
   files=(kernel/ipc.cpp kernel/mig.cpp kernel/mach.cpp kernel/bsd.cpp kernel/proc.cpp
-         kernel/threads.cpp kernel/shm.cpp kernel/iokit.cpp)
+         kernel/threads.cpp kernel/shm.cpp kernel/iokit.cpp kernel/main.cpp)
 fi
 fail=0
 for f in "${files[@]}"; do

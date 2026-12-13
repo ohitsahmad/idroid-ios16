@@ -983,3 +983,21 @@ leaving it to inference.
   putting the broken line back: it fails with the same error CI gave, at the same line, in 2.4
   seconds. signals.cpp, loader.cpp and path.cpp are outside it (HWCAP_PACA and headers this box
   lacks), which is stated in the script rather than hidden.
+- c9aa770, run 49070239091: the set question is answered and the answer is "not a set". The
+  blocking call used port 10650, no pset join, move or leave names it, only three pset lines in the
+  boot involve lsd at all, and none of the 1,645 set scans examined it. It did not need to: lsd
+  received on it directly and took the message.
+    18130: ipc: receive right of port 10650 arrives in task 32 (pid 54) as 0xa903 (queued 1)
+    18139: ipc take: lsd pid 54 takes id 1073741824 on name 0xa903 from pid 24 (port 10650)
+  So "lsd never reads the port" was true in two boots and false in this one, which makes the
+  delivery path sound and the variance the thing to explain. The stall moved with it: the main
+  thread now waits on a lock held by tid 5313, blocked receiving on port 9860 (line 49778), and
+  SpringBoard is still five lines. Markers: 148,193 lines, corrupt-lock 0, port 14 dies 0,
+  xpcproxy 0 exits.
+- this change (instrument): lsd's sends are logged like SpringBoard's, with the destination port,
+  its owning pid and the readable strings; a port that a stalled thread is waiting on is watched,
+  every message to it is logged, and the count is printed with the status line every 15 seconds
+  even while it stays zero; and lsd's own stderr and stdout are captured into the boot log
+  (IDROID_GUEST_STDERR gains lsd). Also: the syntax check's ucontext stub now pulls in <signal.h>,
+  because main.cpp needs siginfo_t and the real header used to provide it. No behaviour change to
+  the emulator.

@@ -109,6 +109,10 @@ int thread_port_state(uint32_t name, uint32_t* owner_tid = nullptr);
 // names the creator. When the new thread starts it claims its port here, and the tid the log
 // reports is the thread the port belongs to, which is the one a lock word names.
 void thread_port_own(uint32_t name);
+// A port a stalled thread is waiting on: sends to it are counted and logged, and the count is
+// reported periodically even when it stays zero.
+void watch_port(uint32_t id);
+void watch_report();
 // The global IPC lock, for a frozen dump: its word holds the owner's thread id, so a thread
 // parked on it is told from a thread parked on anything else, and the owner can be named.
 uint64_t lock_addr();

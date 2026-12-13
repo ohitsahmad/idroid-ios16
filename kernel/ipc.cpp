@@ -547,6 +547,35 @@ bool in_set(const Port& p, uint32_t set_id) {
 std::atomic<uint32_t> g_pset_log{0};
 bool pset_log_wanted() { return g_pset_log.load(std::memory_order_relaxed) < 4000; }
 
+// Ports a stalled thread is waiting on. A send to one of these is the answer the whole question
+// turns on, so the watch is explicit and the count is logged even when it stays zero: an absence
+// that is a number is evidence, an absence that is a missing line is not.
+constexpr int kWatchSlots = 8;
+std::atomic<uint32_t> g_watch_port[kWatchSlots];
+std::atomic<uint32_t> g_watch_seen[kWatchSlots];
+
+void watch_port(uint32_t id) {
+  for (int i = 0; i < kWatchSlots; ++i) {
+    if (g_watch_port[i].load(std::memory_order_relaxed) == id) return;
+  }
+  for (int i = 0; i < kWatchSlots; ++i) {
+    uint32_t expect = 0;
+    if (g_watch_port[i].compare_exchange_strong(expect, id, std::memory_order_relaxed)) {
+      g_watch_seen[i].store(0, std::memory_order_relaxed);
+      logf("watch: port %u is watched (a stalled thread waits on it), sends counted from now", id);
+      return;
+    }
+  }
+}
+
+void watch_report() {
+  for (int i = 0; i < kWatchSlots; ++i) {
+    const uint32_t id = g_watch_port[i].load(std::memory_order_relaxed);
+    if (!id) continue;
+    logf("watch: port %u has seen %u messages", id, g_watch_seen[i].load(std::memory_order_relaxed));
+  }
+}
+
 void leave_sets(uint32_t id) {
   Port& p = g->ports[id];
   for (uint32_t i = 0; i < p.nsets; ++i) {
@@ -756,9 +785,13 @@ void enqueue(uint32_t id, Msg* m) {
   }
   if (log_on(Log::kEnter)) {
     // --log enter: what SpringBoard sends and to which task, so a request whose reply never
-    // arrives stands out against the receives it does get.
+    // arrives stands out against the receives it does get. lsd is here for the same reason on the
+    // other side of that request: once it has taken the message, what it sends next, and where,
+    // decides whether the caller is ever answered.
     proc::Info who;
-    if (proc::info_of_pid_nolock(proc::self_pid(), &who) && strcmp(who.comm, "SpringBoard") == 0) {
+    const bool sb_sender = proc::info_of_pid_nolock(proc::self_pid(), &who) &&
+                           (strcmp(who.comm, "SpringBoard") == 0 || strcmp(who.comm, "lsd") == 0);
+    if (sb_sender) {
       int32_t rp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
       // With the strings: a notify name or an XPC service name says what the message is for.
       char names[400];
@@ -789,7 +822,8 @@ void enqueue(uint32_t id, Msg* m) {
         proc::Info ri;
         if (proc::info_of_pid_nolock(rp, &ri)) snprintf(rcomm, sizeof rcomm, "%s", ri.comm);
       }
-      logf("sb send id %u to port %u recv %s pid %d task %d%s %s", m->id, id, rcomm, rp, p.recv_task,
+      logf("%s send id %u to port %u recv %s pid %d task %d%s %s",
+           strcmp(who.comm, "SpringBoard") == 0 ? "sb" : who.comm, m->id, id, rcomm, rp, p.recv_task,
            stale ? " STALE-RECEIVER" : "", names);
     }
   }
@@ -839,6 +873,13 @@ void enqueue(uint32_t id, Msg* m) {
   else p.head = m;
   p.tail = m;
   ++p.count;
+  for (int i = 0; i < kWatchSlots; ++i) {
+    if (g_watch_port[i].load(std::memory_order_relaxed) == id) {
+      g_watch_seen[i].fetch_add(1, std::memory_order_relaxed);
+      if (log_on(Log::kMissing))
+        logf("watch: port %u received msg id %#x from pid %d", id, m->id, m->sender_pid);
+    }
+  }
   if (p.recv_task < 0 && log_on(Log::kMissing)) {
     // A message that arrives while its port's receive right is in transit. The port exists, so the
     // message is queued on it rather than refused; the fault, if there is one, is downstream: the

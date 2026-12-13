@@ -877,6 +877,9 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
         uint32_t oport = 0;
         const char* owhat = nullptr;
         if (ipc::port_of_futex(oa0, &oport, &owhat)) {
+          // This is the port the stall is waiting behind, so watch it: every send to it, and a
+          // count that keeps being reported even if nothing ever arrives.
+          ipc::watch_port(oport);
           // The holder is blocked receiving, not holding another lock: the chain ends at a port
           // nobody has written to, which is a different question from a lock cycle.
           int32_t opid = -1;
