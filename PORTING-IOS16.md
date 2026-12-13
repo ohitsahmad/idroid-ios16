@@ -1035,3 +1035,8 @@ leaving it to inference.
 - lsd's first 600 BSD calls are traced as "lsd call N: name(args)" and its own per-call line stops
   there, so the log says whether it is stuck in one call, looping, or never asked to do anything,
   without burying the rest of the boot. The workflow's --only list now names lsd as well.
+- A publish notification is the only shape in our IOKit that can wait for good: the registry is
+  fixed at 336 nodes, so an IOServiceFirstPublish or IOServicePublish iterator for a service nothing
+  publishes never produces anything, while a plain match returns a null port and completes. The
+  notification line now names the process that asked ("IOKit notification ... -> 0 (pid 26
+  SpringBoard)"), because the service alone cannot say who is parked on one.

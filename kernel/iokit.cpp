@@ -1581,7 +1581,14 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (parse_matching(ms, &m) && (type == "IOServiceFirstPublish" || type == "IOServicePublish" ||
                                      type == "IOServiceFirstMatch" || type == "IOServiceMatched"))
         found = match_all(m);
-      ILOG(kMissing, "IOKit notification %s %s -> %zu", type.c_str(), describe(m).c_str(), found.size());
+      {
+        // Who is waiting: a publish notification nothing will ever satisfy parks its caller for
+        // good, and the service alone does not say which program that is.
+        proc::Info who;
+        const bool known = proc::info_of_pid(proc::self_pid(), &who);
+        ILOG(kMissing, "IOKit notification %s %s -> %zu (pid %d %s)", type.c_str(), describe(m).c_str(), found.size(),
+             proc::self_pid(), known ? who.comm : "?");
+      }
       out.ports.push_back(iterator_port(found));
       return true;
     }
