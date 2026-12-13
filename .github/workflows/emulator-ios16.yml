@@ -31,27 +31,42 @@ on:
         description: 'Also download and prepare the firmware in the emulator (5 GB, then minutes)'
         default: false
         type: boolean
+      tag:
+        description: 'Release tag to install the APK from. Empty means build a fresh one with apk-ios16.yml first.'
+        default: 'v0.0.1-ios16-cpu'
+        type: string
 
-# The APK workflow this calls publishes a release when it is dispatched on its own (its
-# release job is skipped in a called run, but GitHub checks a called workflow's permissions
-# against the caller's, so the caller has to allow what that job asks for).
 permissions:
   contents: write
 
 jobs:
   apk:
+    if: inputs.tag == ''
     uses: ./.github/workflows/apk-ios16.yml
 
   emulator:
     needs: apk
+    if: always() && (inputs.tag != '' || needs.apk.result == 'success')
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - name: The APK, built here
+        if: inputs.tag == ''
+        uses: actions/download-artifact@v8
         with:
           name: iDroid-ios16-cpu
           path: apk
+      - name: The APK, taken from the release
+        if: inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p apk
+          gh release download "$TAG" --pattern '*.apk' --dir apk
+          ls -l apk
       - name: Point the emulator step at the SDK the runner already has
         run: |
           root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
@@ -79,7 +94,7 @@ jobs:
           emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none
           # One line: the action runs this through `sh -c`, where a backslash
           # continuation becomes an argument of its own and nothing runs.
-          script: OUT="$PWD/emulator-out" APK="$PWD/apk/iDroid-0.0.1-ios16-cpu.apk" MINUTES="${{ inputs.minutes }}" FIRMWARE="${{ inputs.firmware }}" scripts/emulator-drive.sh
+          script: OUT="$PWD/emulator-out" APK="$(ls "$PWD"/apk/*.apk | head -1)" MINUTES="${{ inputs.minutes }}" FIRMWARE="${{ inputs.firmware }}" scripts/emulator-drive.sh
       - name: Everything it saw
         if: always()
         uses: actions/upload-artifact@v7
