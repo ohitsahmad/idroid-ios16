@@ -826,6 +826,14 @@ void enqueue(uint32_t id, Msg* m) {
   else p.head = m;
   p.tail = m;
   ++p.count;
+  if (p.recv_task < 0 && log_on(Log::kMissing)) {
+    // A message that arrives while its port's receive right is in transit. The port exists, so the
+    // message is queued on it rather than refused; the fault, if there is one, is downstream: the
+    // right reaches a task that never drains the queue, or it drains it and the sender is never
+    // answered. SpringBoard's blocking LaunchServices call goes through this case every boot.
+    logf("ikernel: port %u has no receiver: msg id %#x from pid %d queued, %u now queued, %u send rights", id,
+         m->id, m->sender_pid, p.count, p.srights);
+  }
   if ((p.count == 8 || p.count == 32 || p.count == 64 || p.count == 512) && log_on(Log::kMissing)) {
     int32_t rp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
     char rcomm[20] = "?";
@@ -1561,8 +1569,11 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
         // bluetoothd is in the list because SpringBoard's last messages in a boot are a display
         // configuration addressed to it: whether it ever takes one decides between "the service
         // does not answer" and "the message was addressed to the wrong task".
+        // lsd is in the list for the same reason: SpringBoard's blocking server-store request goes
+        // to it every boot and nothing ever comes back, so whether lsd takes the message decides
+        // between "the service does not answer" and "the message never reaches it".
         if (strcmp(who_comm, "launchd") == 0 || strcmp(who_comm, "SpringBoard") == 0 ||
-            strcmp(who_comm, "bluetoothd") == 0)
+            strcmp(who_comm, "bluetoothd") == 0 || strcmp(who_comm, "lsd") == 0)
           logf("ipc take: %s pid %d takes id %u on name %#x from pid %d", who_comm, proc::self_pid(), got->id,
                name, got->sender_pid);
       }

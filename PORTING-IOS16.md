@@ -887,3 +887,27 @@ leaving it to inference.
 - this change (instrument): when the holder of a lock is parked on a port's arrival futex instead of
   on another lock, the chain says so - port id, owner pid, queued count - because "the holder is
   blocked receiving" and "the holder is waiting for another lock" are different questions. No fix.
+- 5bbb23a, run 48999082933: the chain instrument works and it reproduced bd8e5a1 exactly, so the
+  reading now has two samples. 117,556 lines, no corrupt-lock line, "port 14 dies" zero, xpcproxy
+  never exits, SpringBoard five lines, 99 kill lines.
+    ulock wait pid 26 tid 4791 addr 0x1dda0de98 value 0x2602 owner name 0x2603 ... owner tid 4885
+      alive as SpringBoard in tgid 4791 (S, parked on port 3602's seq futex) type 2 ...;
+      owner parked receiving on port 3602.seq (owner pid 26 queued 0)
+  The main thread waits for a lock whose holder is blocked receiving on a port SpringBoard owns with
+  nothing queued. Two more instances in the same boot (line 34717, holder receiving on port 822;
+  line 38052, holder receiving on port 15738), so several threads hold locks across blocking
+  receives at once.
+- The same blocking call stalls both boots, which is what makes it a finding rather than a sample:
+    sb send id 1073741824 to port 10766 recv ? pid -1 task -1 CPX@|root|bplist17|
+      -getServerStoreBlockingWithCompletionHandler:||...|replysig|...|sequence      (bd8e5a1, 17657)
+    sb send id 1073741824 to port 10791 recv ? pid -1 task -1 CPX@|root|bplist17|
+      -getServerStoreBlockingWithCompletionHandler:||...|replysig|...|sequence      (5bbb23a, 17664)
+  In both, the destination reads "recv ? pid -1 task -1" because the receive right is still in
+  transit to lsd, and in both the right arrives at lsd with the message already queued (17670,
+  "as 0xb503 (queued 1)"). In both, nothing ever sends to SpringBoard's reply port, so the call
+  never returns and the calling thread holds a lock while it waits.
+- What is still unknown: whether lsd takes that message. The take line only prints for launchd,
+  SpringBoard and bluetoothd by name, so its absence for lsd was never evidence either way.
+- this change (instrument): a message that arrives on a port with no receiver is logged with its
+  queue depth and send rights, and lsd joins the list of processes whose takes are logged. One boot
+  then says whether the message is stuck on the port or was taken and never answered. No fix.
