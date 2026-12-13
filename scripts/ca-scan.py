@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Print where Core Animation decides which renderer the window server gets.
+"""Print where Core Animation decides which renderer the window server gets, on iOS 16.
 
-No boot. It reads a shared cache's own image table, finds QuartzCore, prints the strings that sit
-in the renderer-selection code, and the code that references them (the ADRP+ADD pair that builds
-each string's address), so a patch site can be picked by eye. Every list is bounded, and nothing
-here can fail a run: what it cannot read, it says.
+No boot. Two halves, both bounded, and neither can fail a run:
+
+  * the strings that sit in the renderer-selection code, and the code that references them:
+    ADRP+ADD pairs, ADRP+LDR pairs and pointers in a literal pool or __const;
+  * the cache's own local symbols whose names mention a renderer or the window server, with
+    each function's first instructions, so a stub that returns zero is visible next to a real
+    software renderer.
+
+Each image is read once, whatever the number of subcaches.
 """
 import array
 import glob
@@ -15,13 +20,16 @@ import subprocess
 import sys
 
 MAGIC = b"dyld_v1"
-HEADER_MAPPINGS = 0x10  # dyld_cache_header.mappingOffset and mappingCount
-HEADER_IMAGES_TEXT = 0x88  # dyld_cache_header.imagesTextOffset and imagesTextCount
-MAPPING = 32  # address u64 size u64 fileOffset u64 maxProt u32 initProt u32
-IMAGE_TEXT = 32  # uuid[16] loadAddress u64 textSegmentSize u32 pathFileOffset u32
+H_MAPPINGS = 0x10
+H_LOCAL_SYMBOLS = 0x48
+H_IMAGES_TEXT = 0x88
+MAPPING = 32
+IMAGE_TEXT = 32
+NLIST64 = 16
 WANTED = (b"Software renderer", b"Simulating crash", b"Failed to initialize Metal",
           b"OpenGLES contexts", b"CoreAnimation: ")
 INTEREST = (b"renderer", b"Renderer", b"software", b"Software")
+NAMES = ("renderer", "Renderer", "WindowServer", "Accel", "sw_renderer")
 
 
 def u32(b, o):
@@ -33,7 +41,7 @@ def u64(b, o):
 
 
 def mappings(b):
-    off, count = u32(b, HEADER_MAPPINGS), u32(b, HEADER_MAPPINGS + 4)
+    off, count = u32(b, H_MAPPINGS), u32(b, H_MAPPINGS + 4)
     out = []
     for i in range(count):
         if off + (i + 1) * MAPPING > len(b):
@@ -44,7 +52,7 @@ def mappings(b):
 
 
 def images_text(b):
-    off, count = u64(b, HEADER_IMAGES_TEXT), u64(b, HEADER_IMAGES_TEXT + 8)
+    off, count = u64(b, H_IMAGES_TEXT), u64(b, H_IMAGES_TEXT + 8)
     out = []
     if not count or count > 20000 or off + count * IMAGE_TEXT > len(b):
         return out
@@ -83,26 +91,63 @@ def cache_files(main):
     return out
 
 
+def local_symbols(data):
+    """(address, name) of every local symbol in this cache file's own blob."""
+    off, size = u64(data, H_LOCAL_SYMBOLS), u64(data, H_LOCAL_SYMBOLS + 8)
+    if not off or not size or off + size > len(data):
+        return []
+    blob = data[off:off + size]
+    try:
+        nlist_off, nlist_count, strings_off, strings_size, _, _ = struct.unpack_from("<6I", blob, 0)
+    except struct.error:
+        return []
+    if nlist_off + nlist_count * NLIST64 > len(blob) or strings_off + strings_size > len(blob):
+        return []
+    out = []
+    for i in range(nlist_count):
+        base = nlist_off + i * NLIST64
+        strx, _, _, _, value = struct.unpack_from("<IBBHQ", blob, base)
+        if strx >= strings_size:
+            continue
+        end = blob.find(b"\0", strings_off + strx, strings_off + strings_size)
+        if end <= strings_off + strx:
+            continue
+        out.append((value, blob[strings_off + strx:end].decode("utf-8", "replace")))
+    return out
+
+
 def scan_pairs(text, base):
-    """(word index, target address) of every ADRP+ADD pair in `text`."""
+    """(word index, target) for every ADRP+ADD and ADRP+LDR pair in text."""
     words = array.array("I")
     words.frombytes(text[: len(text) & ~3])
-    found = []
+    out = []
     for i in range(len(words) - 1):
         w0 = words[i]
         if (w0 & 0x9F000000) != 0x90000000:  # ADRP
             continue
         w1 = words[i + 1]
-        if (w1 & 0x7F000000) != 0x11000000:  # ADD (immediate, 64-bit)
-            continue
-        if (w0 & 0x1F) != ((w1 >> 5) & 0x1F) or ((w1 >> 22) & 1):
-            continue
         imm = (((w0 >> 5) & 0x7FFFF) << 2) | ((w0 >> 29) & 3)
         if imm & (1 << 20):
             imm -= 1 << 21
-        pc = (base + i * 4) & ~0xFFF
-        found.append((i, (pc + (imm << 12) + ((w1 >> 10) & 0xFFF)) & 0xFFFFFFFFFFFFFFFF))
-    return found
+        page = (base + i * 4) & ~0xFFF
+        page += imm << 12
+        rd = w0 & 0x1F
+        if (w1 & 0x7F000000) == 0x11000000 and rd == ((w1 >> 5) & 0x1F) and not ((w1 >> 22) & 1):
+            out.append((i, page + ((w1 >> 10) & 0xFFF), "add"))
+        elif (w1 & 0xFFC00000) == 0xF9400000 and rd == ((w1 >> 5) & 0x1F):  # LDR x, [x, #imm]
+            out.append((i, page + (((w1 >> 10) & 0xFFF) * 8), "ldr"))
+    return out
+
+
+def pointer_slots(text, base, targets):
+    """Addresses inside text that hold one of `targets` as a 64-bit pointer."""
+    words = array.array("Q")
+    words.frombytes(text[: len(text) & ~7])
+    out = {}
+    for i, value in enumerate(words):
+        if value in targets:
+            out.setdefault(value, []).append(base + i * 8)
+    return out
 
 
 def main(argv):
@@ -115,26 +160,27 @@ def main(argv):
         return 1
     files = cache_files(path)
     print("%d cache file(s) beside %s" % (len(files), path))
-    loaded, wanted = {}, []
+    loaded, quartz, symbols = {}, [], []
     for cache in files:
         with open(cache, "rb") as f:
             data = f.read()
         if data[:7] != MAGIC:
-            print("== %s: not a cache" % cache)
             continue
-        maps = mappings(data)
-        images = images_text(data)
-        print("== %s (%d bytes): %d mappings, %d images" % (cache, len(data), len(maps), len(images)))
-        loaded[cache] = (data, maps)
-        for load, size, pathoff in images:
+        loaded[cache] = (data, mappings(data))
+        for load, size, pathoff in images_text(data):
             name = cstr(data, pathoff)
-            if "QuartzCore" in name:
-                wanted.append((load, size, name))
-    if not wanted:
+            if "QuartzCore" in name and all(load != other[0] for other in quartz):
+                quartz.append((load, size, name, cache))
+        symbols.extend(local_symbols(data))
+    print("%d local symbols in the cache's own blobs" % len(symbols))
+    for load, size, name, cache in quartz:
+        print("QuartzCore: %s load %#x text %#x (table in %s)" % (name, load, size, os.path.basename(cache)))
+    if not quartz:
         print("QuartzCore is in no image table: nothing to scan")
         return 0
-    for load, size, name in wanted:
-        print("QuartzCore: %s load %#x text %#x" % (name, load, size))
+
+    # 1. the strings, and the code that references them
+    for load, size, name, cache in quartz:
         holder = next((c for c in loaded if file_offset(loaded[c][1], load) is not None), None)
         if not holder:
             print("  its text is in none of these files")
@@ -142,7 +188,7 @@ def main(argv):
         data, maps = loaded[holder]
         start = file_offset(maps, load)
         text = data[start:start + size]
-        print("  text read from %s at file offset %#x (%d bytes)" % (holder, start, len(text)))
+        print("== text read from %s at %#x (%d bytes)" % (os.path.basename(holder), start, len(text)))
         strings = {}
         for want in WANTED:
             at = text.find(want)
@@ -166,32 +212,49 @@ def main(argv):
                         seen.append(s)
                 at = text.find(want, at + 1)
         if seen:
-            print("  other strings that mention a renderer:")
+            print("  strings that mention a renderer:")
             for s in seen[:40]:
                 print("    %r" % s)
         if not strings:
-            print("  no renderer strings in this image")
             continue
+        slots = pointer_slots(text, load, set(strings))
         pairs = scan_pairs(text, load)
-        hits = {}
-        for i, target in pairs:
+        print("  ADRP+ADD/ADRP+LDR pairs: %d; pointer slots for these strings: %d"
+              % (len(pairs), sum(len(v) for v in slots.values())))
+        direct, indirect = {}, {}
+        for i, target, kind in pairs:
             if target in strings:
-                hits.setdefault(target, []).append(load + i * 4)
-        print("  ADRP+ADD pairs: %d; strings referenced by code: %d" % (len(pairs), len(hits)))
-        addrs = []
-        for target in sorted(hits):
-            print("    %r at %#x referenced by:" % (strings[target], target))
-            for at in hits[target][:8]:
-                print("      %#x" % at)
-                addrs.append(at)
-        if addrs and os.environ.get("CA_SCAN_IPSW", "1") != "0":
-            print("  names (ipsw dyld a2s):")
-            try:
-                out = subprocess.run(["ipsw", "dyld", "a2s", holder] + ["%#x" % a for a in addrs[:32]],
-                                     capture_output=True, text=True, timeout=600)
-                print((out.stdout or out.stderr or "    (no output)").strip())
-            except (OSError, subprocess.SubprocessError) as err:
-                print("    ipsw unavailable: %s" % err)
+                direct.setdefault(target, []).append((load + i * 4, kind))
+            for value, addrs in slots.items():
+                if target in addrs:
+                    indirect.setdefault(value, []).append((load + i * 4, kind))
+        for target in sorted(strings):
+            print("    %r at %#x:" % (strings[target], target))
+            for at, kind in direct.get(target, [])[:8]:
+                print("      direct  %#x (%s)" % (at, kind))
+            for at, kind in indirect.get(target, [])[:8]:
+                print("      via slot %#x: %#x (%s)" % (slots[target][0], at, kind))
+            if target not in direct and target not in indirect:
+                print("      no reference found in this image")
+
+    # 2. the symbols, with the first instructions of each function
+    holder = next((c for c in loaded if file_offset(loaded[c][1], quartz[0][0]) is not None), None)
+    if not holder or not symbols:
+        print("== no symbols to name the renderer with")
+        return 0
+    data, maps = loaded[holder]
+    load, size = quartz[0][0], quartz[0][1]
+    start = file_offset(maps, load)
+    text = data[start:start + size]
+    named = [(a, n) for a, n in symbols if load <= a < load + size
+             and any(k in n for k in NAMES)]
+    named.sort()
+    print("== QuartzCore symbols that mention a renderer or the window server: %d" % len(named))
+    for addr, name in named[:400]:
+        at = addr - load
+        head = struct.unpack_from("<II", text, at) if at + 8 <= len(text) else (0, 0)
+        stub = " STUB(returns 0)" if head == (0xD2800000, 0xD65F03C0) else ""
+        print("  %#x %-90s %08x %08x%s" % (addr, name, head[0], head[1], stub))
     return 0
 
 
