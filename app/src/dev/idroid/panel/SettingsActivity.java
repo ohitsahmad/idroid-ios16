@@ -149,7 +149,7 @@ public final class SettingsActivity extends Activity {
         icon.setClipToOutline(true);
         head.addView(icon, new LinearLayout.LayoutParams(dp(88), dp(88)));
         TextView name = Type.text(this, 24, Type.BOLD, Palette.LABEL);
-        name.setText("iDroid");
+        name.setText(Brand.NAME);
         name.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);

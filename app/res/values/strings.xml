@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- The app's name, as Android shows it under the icon. -->
+    <string name="app_name">iDroid</string>
+
     <!-- The panel, while iOS is not on it yet. -->
     <string name="status_first_boot">Starting iOS for the first time</string>
     <string name="status_first_boot_detail">This takes about a minute. Later starts are faster.</string>
