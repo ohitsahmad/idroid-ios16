@@ -12,6 +12,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -958,6 +959,48 @@ bool framebuffer_trace_backboardd() {
   return proc::info_of_pid(proc::self_pid(), &who) && strcmp(who.comm, "backboardd") == 0;
 }
 
+// CI-only snapshot before the socket can coalesce changes or skip equal pixels.
+void record_present(uint32_t swap, uint32_t surface) {
+  const char* trace_dir = getenv("IDROID_PANEL_PRESENT_DIR");
+  if (!trace_dir || !*trace_dir) return;
+  static std::atomic<unsigned> count{0};
+  const unsigned n = count.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n > 16) {
+    if (n == 17) logf("framebuffer evidence: per-present snapshots capped at 16");
+    return;
+  }
+  struct timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  const uint64_t ms = uint64_t(ts.tv_sec) * 1000 + uint64_t(ts.tv_nsec) / 1000000;
+  hostlink::Picture p;
+  if (!front_lock(&p)) {
+    logf("framebuffer evidence: present snapshot %u unavailable (swap %u surface %u)", n, swap, surface);
+    return;
+  }
+  char name[1024];
+  const int len = snprintf(name, sizeof name, "%s/%05d-%03u-%u-%u-%llu-%ux%u.bgra", trace_dir,
+                           proc::self_pid(), n, swap, surface, (unsigned long long)ms, p.width, p.height);
+  bool ok = len > 0 && static_cast<size_t>(len) < sizeof name;
+  int fd = ok ? open(name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600) : -1;
+  ok = fd >= 0;
+  for (uint32_t y = 0; ok && y < p.height; ++y) {
+    const uint8_t* row = p.bgra + y * p.bytes_per_row;
+    const size_t bytes = size_t(p.width) * 4;
+    size_t written = 0;
+    while (written < bytes) {
+      const ssize_t got = write(fd, row + written, bytes - written);
+      if (got < 0 && errno == EINTR) continue;
+      if (got <= 0) { ok = false; break; }
+      written += static_cast<size_t>(got);
+    }
+  }
+  front_unlock();
+  if (fd >= 0 && close(fd) != 0) ok = false;
+  if (!ok && fd >= 0) unlink(name);
+  logf("framebuffer evidence: present snapshot %u swap %u surface %u monotonic_ms %llu %s",
+       n, swap, surface, (unsigned long long)ms, ok ? "saved" : "failed");
+}
+
 void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* copied = nullptr) {
   if (copied) *copied = false;
   if (surface_id != g_front.id) {
@@ -989,6 +1032,7 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
   g_front_on_host.store(on_host);
   if (!on_host) hostlink::changed();
   if (framebuffer_trace_backboardd()) {
+    record_present(swap_id, surface_id);
     static std::atomic<uint32_t> presents{0};
     const uint32_t n = presents.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 8 || (n & (n - 1)) == 0)

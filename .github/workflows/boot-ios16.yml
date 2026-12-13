@@ -159,7 +159,13 @@ jobs:
             printf '%s' "$plist" > "$prefs/$sub.plist"
           done
           test ! -e "$ready"
-          setsid build/android/ikernel --root "$root" --panel-port 27042 \
+          history="$RUNNER_TEMP/ios16-panel-history"
+          raw="$RUNNER_TEMP/ios16-present-raw"
+          stop="$RUNNER_TEMP/ios16-panel-stop"
+          mkdir -p "$history" "$raw"
+          python3 tools/panel-history.py watch "$history" "$stop" &
+          panel_watcher=$!
+          IDROID_PANEL_PRESENT_DIR="$raw" setsid build/android/ikernel --root "$root" --panel-port 27042 \
             --guest-env OS_ACTIVITY_DT_MODE=1 --guest-env _OS_ACTIVITY_DT_MODE=1 --guest-env IDROID_GUEST_STDERR=SpringBoard,lsd,mediaserverd,backboardd,runningboardd,bluetoothd,BlueTool,idroid-installd \
             --log frames,missing,enter,load,trap,caller --only SpringBoard,lsd /sbin/launchd > "$log" 2>&1 &
           pid=$!
@@ -197,6 +203,12 @@ jobs:
             wait "$pid" 2>/dev/null || status=$?
             echo "ikernel exit status $status (pgid $group, shell pgid $mine)"
             echo "ikernel still alive after the kill: $(ps -o stat= -p "$pid" 2>/dev/null || echo no)"
+            touch "$stop"
+            kill "$panel_watcher" || true
+            wait "$panel_watcher" || true
+            if ! python3 tools/panel-history.py finish "$history" "$raw" | tee -a "$verdict"; then
+              echo 'Panel history conversion failed' | tee -a "$verdict"
+            fi
             awk '/^ikernel: usermanagerd pid [0-9]+ kqueue watermark / {split($7,a,"/"); if(a[1]>max) max=a[1]; cap=a[2]}
                  END {if(cap) printf "usermanagerd peak event queues: %d/%d\n",max,cap;
                       else print "usermanagerd peak event queues: unverified (no watermark lines)"}' "$log" | tee -a "$verdict"
@@ -307,6 +319,7 @@ jobs:
             ${{ runner.temp }}/ios16-launchd.log.gz
             ${{ runner.temp }}/ios16-screen.png
             ${{ runner.temp }}/ios16-panel/
+            ${{ runner.temp }}/ios16-panel-history/
             ${{ runner.temp }}/ios16-readiness.txt
             ${{ runner.temp }}/ios16-framebuffer.txt
             ${{ runner.temp }}/ios16-iosurf.log
