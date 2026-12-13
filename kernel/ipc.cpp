@@ -1573,9 +1573,18 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
         // to it every boot and nothing ever comes back, so whether lsd takes the message decides
         // between "the service does not answer" and "the message never reaches it".
         if (strcmp(who_comm, "launchd") == 0 || strcmp(who_comm, "SpringBoard") == 0 ||
-            strcmp(who_comm, "bluetoothd") == 0 || strcmp(who_comm, "lsd") == 0)
-          logf("ipc take: %s pid %d takes id %u on name %#x from pid %d", who_comm, proc::self_pid(), got->id,
-               name, got->sender_pid);
+            strcmp(who_comm, "bluetoothd") == 0 || strcmp(who_comm, "lsd") == 0) {
+          // The name the receiver passes can be a PORT SET, and then this line named the set while
+          // the port the message actually came off stayed invisible: a take through a set reads as
+          // no take at all, which is exactly the ambiguity the lsd question turned on. So print the
+          // port id too, and say when the name was a set.
+          int32_t o = -1;
+          bool is_set = false;
+          uint32_t q = 0;
+          describe_name(name, &o, &is_set, &q);
+          logf("ipc take: %s pid %d takes id %u on name %#x from pid %d (port %u%s)", who_comm, proc::self_pid(),
+               got->id, name, got->sender_pid, id, is_set ? ", through a port set" : "");
+        }
       }
       if (meta.io_interest) {
         IpcHold h;

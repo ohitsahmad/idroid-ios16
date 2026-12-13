@@ -911,3 +911,23 @@ leaving it to inference.
 - this change (instrument): a message that arrives on a port with no receiver is logged with its
   queue depth and send rights, and lsd joins the list of processes whose takes are logged. One boot
   then says whether the message is stuck on the port or was taken and never answered. No fix.
+- 760c723, run 49063288037: the take logging paid off and then caught itself. 137,832 lines (up from
+  ~117,000 because lsd's takes are now in the log), no corrupt-lock line, "port 14 dies" zero,
+  xpcproxy never exits, SpringBoard five lines.
+  - The no-receiver line fired 4,570 times across 4,433 ports, almost always at depth 1 (4,460 at 1,
+    68 at 2, then a tail to 8). Our message is the ordinary case:
+      ikernel: port 10237 has no receiver: msg id 0x40000000 from pid 24 queued, 1 now queued, 2 send rights
+  - lsd took the endpoint message and the right arrived with the call already queued:
+      ipc: receive right of port 10237 arrives in task 31 (pid 53) as 0xac03 (queued 1)
+      ipc take: lsd pid 53 takes id 1999646836 on name 0x8303 from pid 24
+    and no take on 0xac03 appears. But that absence is not yet evidence, because of the next line.
+- The instrument's own blind spot: the take line printed the name the receiver passed, and when that
+  name is a PORT SET it names the set, not the port the message came off. So a take through a set
+  reads as no take at all, and "lsd never drained it" cannot be asserted from it. The receive right
+  of the blocking call did reach lsd, the message was queued on it, and lsd kept working afterwards.
+- Also worth recording: the requested change was "make lsd receive on the port the message is queued
+  on". That is not a kernel decision to make - lsd is Apple's binary and chooses its own receive
+  target - so what went in instead is the corrected instrument, which is the only thing that can
+  answer the question as asked.
+- this change (instrument): the take line prints the port id the message actually came off, and says
+  when the receive name was a port set. No fix.
