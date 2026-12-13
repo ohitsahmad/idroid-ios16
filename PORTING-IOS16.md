@@ -1070,3 +1070,7 @@ leaving it to inference.
   root the component is now resolved by name, which is enough because there is one such node.
 - Guest frames needed both flags: log_frames runs only when the trap and caller detail bits are on,
   and the boot passed caller without trap, so 73b4bdd printed no frames. --log now names both.
+- Both watch lines carry the pid with the address now. Same address reported empty from another
+  pid is a fork; the same pid and the same address is a slot that was cleared. How I will know it
+  printed: the three registration lines and the eight-per-dump empty lines already print, and this
+  only adds a field to each, so a missing field means the binary is stale, not the code.

@@ -564,8 +564,11 @@ void watch_port_impl(uint32_t id) {
       g_watch_seen[i].store(0, std::memory_order_relaxed);
       // The slot's address goes in both lines: a registration that prints here and an empty slot
       // reported from there is a state split, and the two addresses say so at a glance.
-      logf("watch: slot %d (%p) port %u is watched (a stalled thread waits on it), sends counted from now, seen %u", i,
-           static_cast<const void*>(&g_watch_port[i]), id, g_watch_seen[i].load(std::memory_order_relaxed));
+      // The pid goes in both lines with the address: the same address reported empty from another
+      // pid is a fork, and the same pid with the same address is a slot that was cleared.
+      logf("watch: slot %d (%p) pid %d port %u is watched (a stalled thread waits on it), sends counted from now, seen %u",
+           i, static_cast<const void*>(&g_watch_port[i]), getpid(), id,
+           g_watch_seen[i].load(std::memory_order_relaxed));
       return;
     }
   }
@@ -581,7 +584,7 @@ void watch_report_impl() {
     // Every slot is reported, empty ones included: a count that never prints cannot be told
     // apart from a report that never runs, and that ambiguity cost a whole boot.
     const uint32_t id = g_watch_port[i].load(std::memory_order_relaxed);
-    if (!id) logf("watch: slot %d (%p) empty", i, static_cast<const void*>(&g_watch_port[i]));
+    if (!id) logf("watch: slot %d (%p) pid %d empty", i, static_cast<const void*>(&g_watch_port[i]), getpid());
     else logf("watch: port %u has seen %u messages", id, g_watch_seen[i].load(std::memory_order_relaxed));
   }
 }
