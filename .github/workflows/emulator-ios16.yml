@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The app, installed and driven on an Android emulator, so that what it looks like and what it
+# does can be seen without a phone and without the 5 GB firmware download on someone's WiFi.
+# It builds the APK once (apk-ios16.yml, called here), installs that artifact, steps through
+# the first-run guide, and, if asked, lets iOS 16 start. Everything it sees is uploaded:
+# screenshots, the UI hierarchy, logcat and the app's own kernel log. A run where nothing is
+# drawn is a result, not a failure, so the evidence is uploaded whatever happens.
+#
+# The app carries arm64 libraries only (libikernel.so and the rest): on an arm64 runner with an
+# arm64 system image they load and iOS can run; on x86_64 they cannot, and the run then shows
+# the app's own guide and nothing of iOS.
+name: Emulator (iOS 16)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Runner label. ubuntu-24.04-arm runs the app arm64-natively; ubuntu-24.04 shows the guide only'
+        default: ubuntu-24.04-arm
+        type: string
+      api_level:
+        description: 'Android API level of the emulator image'
+        default: '34'
+        type: string
+      minutes:
+        description: 'Minutes to let iOS 16 run once it is started'
+        default: '10'
+        type: string
+      firmware:
+        description: 'Also download and prepare the firmware in the emulator (5 GB, then minutes)'
+        default: false
+        type: boolean
+
+# The APK workflow this calls publishes a release when it is dispatched on its own (its
+# release job is skipped in a called run, but GitHub checks a called workflow's permissions
+# against the caller's, so the caller has to allow what that job asks for).
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    uses: ./.github/workflows/apk-ios16.yml
+
+  emulator:
+    needs: apk
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: iDroid-ios16-cpu
+          path: apk
+      - name: KVM
+        run: |
+          ls -l /dev/kvm || echo "no /dev/kvm: the emulator will be slow or refuse to start"
+          sudo chmod 666 /dev/kvm 2>/dev/null || true
+          uname -m
+      - name: Emulator, the app on it, and what it shows
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ inputs.api_level }}
+          target: google_apis
+          arch: ${{ contains(inputs.runner, '-arm') && 'arm64-v8a' || 'x86_64' }}
+          emulator-boot-timeout: 1800
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none
+          script: |
+            OUT="$PWD/emulator-out" \
+            APK="$PWD/apk/iDroid-0.0.1-ios16-cpu.apk" \
+            MINUTES="${{ inputs.minutes }}" \
+            FIRMWARE="${{ inputs.firmware }}" \
+            scripts/emulator-drive.sh
+      - name: Everything it saw
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: emulator-ios16
+          path: emulator-out/
+          if-no-files-found: warn
