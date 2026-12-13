@@ -3,23 +3,24 @@
 package dev.idroid.panel;
 
 import android.app.Activity;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.text.TextUtils;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.window.OnBackInvokedDispatcher;
+
+import dev.idroid.panel.ui.Card;
+import dev.idroid.panel.ui.Chrome;
+import dev.idroid.panel.ui.Icons;
+import dev.idroid.panel.ui.Motion;
+import dev.idroid.panel.ui.Palette;
+import dev.idroid.panel.ui.Section;
+import dev.idroid.panel.ui.Type;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -34,54 +35,19 @@ import java.io.InputStream;
 public final class SettingsActivity extends Activity {
     private enum Page { MAIN, ABOUT, LICENSES, TEXT }
 
-    private static final int WHITE = 0xFFF5F5F7, GREY = 0xFF8E8E93, GREEN = 0xFF3DDC84, RED = 0xFFFF453A,
-            CARD = 0xFF1C1C1E, LINE = 0xFF38383A;
     static final String SITE = "https://idroid.run";
     static final String SOURCE = "https://github.com/" + UpdateCheck.REPO;
 
+    private Chrome chrome;
     private Page page = Page.MAIN;
     private String textAsset;  // the TEXT page's: an asset of the APK (the licenses)
-    private TextView back, title;
-    private LinearLayout body;
-    private ScrollView scroll;
-    private TextView updateDetail, logsDetail;
+    private Card.Row updateRow, logsRow;
     private boolean checking, collecting;
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.BLACK);
-        root.setFitsSystemWindows(true);
-
-        LinearLayout bar = new LinearLayout(this);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(8), dp(12), dp(16), dp(4));
-        back = new TextView(this);
-        back.setText("‹");
-        back.setTextSize(34);
-        back.setTextColor(GREEN);
-        back.setPadding(dp(8), 0, dp(12), dp(4));
-        back.setOnClickListener(v -> goBack());
-        bar.addView(back);
-        title = new TextView(this);
-        title.setTextSize(28);
-        title.setTextColor(WHITE);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setSingleLine();
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        bar.addView(title);
-        root.addView(bar);
-
-        scroll = new ScrollView(this);
-        body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(16), dp(8), dp(16), dp(24));
-        scroll.addView(body);
-        root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
-        setContentView(root);
-
+        chrome = Chrome.of(this);
         if (saved != null) {
             page = Page.valueOf(saved.getString("page", Page.MAIN.name()));
             textAsset = saved.getString("text");
@@ -119,12 +85,12 @@ public final class SettingsActivity extends Activity {
     private void go(Page p) {
         page = p;
         render();
-        scroll.scrollTo(0, 0);
+        chrome.top();
     }
 
     private void render() {
-        body.removeAllViews();
-        updateDetail = logsDetail = null;
+        chrome.body.removeAllViews();
+        updateRow = logsRow = null;
         switch (page) {
             case MAIN: main(); break;
             case ABOUT: about(); break;
@@ -136,64 +102,110 @@ public final class SettingsActivity extends Activity {
     // ---- the pages ----
 
     private void main() {
-        title.setText(R.string.settings_title);
-        LinearLayout g = group(null);
-        updateDetail = row(g, getString(R.string.settings_update), getString(R.string.settings_version, version()), v -> checkUpdate());
-        if (checking) updateDetail.setText(R.string.update_checking);
-        g = group(null);
-        row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
-        logsDetail = row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail), v -> shareLogs());
-        if (collecting) logsDetail.setText(R.string.logs_collecting);
-        g = group(null);
-        row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
-        row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
+        chrome.title(getString(R.string.settings_title)).showBack(false);
+        chrome.largeTitle(getString(R.string.settings_title));
+
+        Section app = new Section(this, 6).heading(getString(R.string.settings_heading_app));
+        Card c = app.card();
+        updateRow = c.row(Icons.ARROW_DOWN_CIRCLE, Palette.TILE_BLUE, getString(R.string.settings_update),
+                getString(R.string.settings_version, version()));
+        updateRow.chevron().onTap(this::checkUpdate);
+        if (checking) updateRow.detail(getString(R.string.update_checking));
+        add(app, 0);
+
+        Section help = new Section(this, 24).heading(getString(R.string.settings_heading_help));
+        c = help.card();
+        c.row(Icons.BUBBLE, Palette.TILE_GREEN, getString(R.string.settings_feedback),
+                getString(R.string.settings_feedback_detail)).chevron().onTap(this::feedback);
+        logsRow = c.row(Icons.DOC_TEXT, Palette.TILE_ORANGE, getString(R.string.settings_logs),
+                getString(R.string.settings_logs_detail));
+        logsRow.chevron().onTap(this::shareLogs);
+        if (collecting) logsRow.detail(getString(R.string.logs_collecting));
+        add(help, 1);
+
+        Section about = new Section(this, 24);
+        c = about.card();
+        c.row(Icons.INFO, Palette.TILE_GREY, getString(R.string.settings_about), null)
+                .chevron().onTap(() -> go(Page.ABOUT));
+        c.row(Icons.DOC, Palette.TILE_GREY, getString(R.string.settings_licenses), null)
+                .chevron().onTap(() -> go(Page.LICENSES));
+        add(about, 2);
     }
 
     private void about() {
-        title.setText(R.string.settings_about);
+        chrome.title(getString(R.string.settings_about)).showBack(true);
+        chrome.largeTitle(getString(R.string.settings_about));
+
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.VERTICAL);
         head.setGravity(Gravity.CENTER_HORIZONTAL);
-        head.setPadding(0, dp(16), 0, dp(8));
+        head.setPadding(0, dp(4), 0, dp(4));
         ImageView icon = new ImageView(this);
         icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
+        GradientDrawable plate = new GradientDrawable();
+        plate.setColor(Palette.CARD);
+        plate.setCornerRadius(dp(20));
+        icon.setBackground(plate);
+        icon.setClipToOutline(true);
         head.addView(icon, new LinearLayout.LayoutParams(dp(88), dp(88)));
-        TextView name = label(head, "iDroid", 24, WHITE);
-        name.setTypeface(Typeface.DEFAULT_BOLD);
-        name.setPadding(0, dp(10), 0, 0);
+        TextView name = Type.text(this, 24, Type.BOLD, Palette.LABEL);
+        name.setText("iDroid");
         name.setGravity(Gravity.CENTER_HORIZONTAL);
-        label(head, getString(R.string.settings_version, version()), 14, GREY).setGravity(Gravity.CENTER_HORIZONTAL);
-        body.addView(head);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = dp(12);
+        head.addView(name, nlp);
+        TextView ver = Type.text(this, Type.FOOTNOTE, Type.REGULAR, Palette.LABEL_2);
+        ver.setText(getString(R.string.settings_version, version()));
+        ver.setGravity(Gravity.CENTER_HORIZONTAL);
+        head.addView(ver);
+        chrome.body.addView(head);
+        Motion.enter(head, 0);
 
-        paragraph(getString(R.string.about_body));
-        LinearLayout g = group(null);
-        row(g, getString(R.string.about_site), "idroid.run", v -> UpdateCheck.open(this, SITE));
-        row(g, getString(R.string.about_source), "github.com/" + UpdateCheck.REPO, v -> UpdateCheck.open(this, SOURCE));
-        row(g, getString(R.string.about_releases), null, v -> UpdateCheck.open(this, SOURCE + "/releases"));
-        paragraph(getString(R.string.about_firmware));
-        paragraph(getString(R.string.about_trademark));
+        chrome.paragraph(getString(R.string.about_body));
+
+        Section links = new Section(this, 22).heading(getString(R.string.settings_heading_links));
+        Card c = links.card();
+        c.row(getString(R.string.about_site), "idroid.run").mark(Icons.ARROW_UP_RIGHT, Palette.LABEL_3)
+                .onTap(() -> UpdateCheck.open(this, SITE));
+        c.row(getString(R.string.about_source), "github.com/" + UpdateCheck.REPO)
+                .mark(Icons.ARROW_UP_RIGHT, Palette.LABEL_3).onTap(() -> UpdateCheck.open(this, SOURCE));
+        c.row(getString(R.string.about_releases), null).mark(Icons.ARROW_UP_RIGHT, Palette.LABEL_3)
+                .onTap(() -> UpdateCheck.open(this, SOURCE + "/releases"));
+        add(links, 1);
+
+        chrome.paragraph(getString(R.string.about_firmware));
+        chrome.paragraph(getString(R.string.about_trademark));
     }
 
     private void licenses() {
-        title.setText(R.string.settings_licenses);
-        paragraph(getString(R.string.licenses_body));
-        LinearLayout g = group(null);
-        row(g, getString(R.string.licenses_gpl), "GPL-3.0-or-later", v -> showText("LICENSE"));
-        if (hasAsset("NOTICES.txt"))
-            row(g, getString(R.string.licenses_notices), null, v -> showText("NOTICES.txt"));
+        chrome.title(getString(R.string.settings_licenses)).showBack(true);
+        chrome.largeTitle(getString(R.string.settings_licenses));
+        chrome.paragraph(getString(R.string.licenses_body));
 
-        g = group(getString(R.string.licenses_components));
-        row(g, "reims-vgpu", "GPL-2.0-or-later OR LGPL-3.0-or-later",
-                v -> UpdateCheck.open(this, "https://github.com/steelbrain/reims-vgpu"));
-        row(g, "metal2vulkan", "GPL-2.0-or-later OR LGPL-3.0-or-later",
-                v -> UpdateCheck.open(this, "https://github.com/steelbrain/metal2vulkan"));
-        row(g, "go-apfs", "Apache-2.0", v -> UpdateCheck.open(this, "https://github.com/blacktop/go-apfs"));
-        row(g, "lzfse-cgo (LZFSE)", "MIT, BSD-3-Clause", v -> UpdateCheck.open(this, "https://github.com/blacktop/lzfse-cgo"));
-        row(g, "go-plist", "BSD", v -> UpdateCheck.open(this, "https://github.com/blacktop/go-plist"));
-        row(g, "golang-lru", "MPL-2.0", v -> UpdateCheck.open(this, "https://github.com/hashicorp/golang-lru"));
-        row(g, "Go", "BSD-3-Clause", v -> UpdateCheck.open(this, "https://go.dev/LICENSE"));
-        row(g, getString(R.string.licenses_robot), "CC BY 3.0",
-                v -> UpdateCheck.open(this, "https://developer.android.com/distribute/marketing-tools/brand-guidelines"));
+        Section app = new Section(this, 18);
+        Card c = app.card();
+        c.row(getString(R.string.licenses_gpl), "GPL-3.0-or-later").chevron().onTap(() -> showText("LICENSE"));
+        if (hasAsset("NOTICES.txt"))
+            c.row(getString(R.string.licenses_notices), null).chevron().onTap(() -> showText("NOTICES.txt"));
+        add(app, 0);
+
+        Section parts = new Section(this, 24).heading(getString(R.string.licenses_components));
+        c = parts.card();
+        part(c, "reims-vgpu", "GPL-2.0-or-later OR LGPL-3.0-or-later", "https://github.com/steelbrain/reims-vgpu");
+        part(c, "metal2vulkan", "GPL-2.0-or-later OR LGPL-3.0-or-later", "https://github.com/steelbrain/metal2vulkan");
+        part(c, "go-apfs", "Apache-2.0", "https://github.com/blacktop/go-apfs");
+        part(c, "lzfse-cgo (LZFSE)", "MIT, BSD-3-Clause", "https://github.com/blacktop/lzfse-cgo");
+        part(c, "go-plist", "BSD", "https://github.com/blacktop/go-plist");
+        part(c, "golang-lru", "MPL-2.0", "https://github.com/hashicorp/golang-lru");
+        part(c, "Go", "BSD-3-Clause", "https://go.dev/LICENSE");
+        part(c, getString(R.string.licenses_robot), "CC BY 3.0",
+                "https://developer.android.com/distribute/marketing-tools/brand-guidelines");
+        add(parts, 1);
+    }
+
+    private void part(Card c, String name, String license, String url) {
+        c.row(name, license).mark(Icons.ARROW_UP_RIGHT, Palette.LABEL_3).onTap(() -> UpdateCheck.open(this, url));
     }
 
     private void showText(String asset) {
@@ -202,28 +214,24 @@ public final class SettingsActivity extends Activity {
     }
 
     private void text() {
-        title.setText("LICENSE".equals(textAsset) ? R.string.licenses_gpl : R.string.licenses_notices);
-        TextView t = label(body, reflow(readAsset(textAsset)), 13, WHITE);
+        chrome.title("LICENSE".equals(textAsset) ? getString(R.string.licenses_gpl)
+                : getString(R.string.licenses_notices)).showBack(true);
+        chrome.largeTitle("LICENSE".equals(textAsset) ? getString(R.string.licenses_gpl)
+                : getString(R.string.licenses_notices));
+        Section s = new Section(this, 6);
+        Card c = s.card();
+        TextView t = Type.text(this, Type.CAPTION, Type.MONO, Palette.LABEL);
+        t.setText(reflow(readAsset(textAsset)));
         t.setTextIsSelectable(true);
+        t.setPadding(dp(16), dp(14), dp(16), dp(14));
+        c.custom(t);
+        add(s, 0);
     }
 
-    /**
-     * A license file's lines, broken for a terminal's 80 columns, made into paragraphs that the
-     * screen breaks: a line goes on the one before it unless it is blank, or indented (a
-     * paragraph's or a section's start), or the one before is blank or a part's heading
-     * ("== name", scripts/build-apk.sh).
-     */
-    static String reflow(String text) {
-        StringBuilder out = new StringBuilder();
-        String before = "";
-        for (String line : text.replace("\r\n", "\n").split("\n", -1)) {
-            boolean joins = !before.trim().isEmpty() && !line.trim().isEmpty() && !line.startsWith(" ")
-                    && !line.startsWith("\t") && !line.startsWith("==") && !before.startsWith("==");
-            if (joins) out.append(' ').append(line.trim());
-            else out.append(out.length() > 0 ? "\n" : "").append(line.trim());
-            before = line;
-        }
-        return out.toString();
+    /** Adds a piece of the page, rising in in its turn. */
+    private void add(View v, int index) {
+        chrome.body.addView(v);
+        Motion.enter(v, index);
     }
 
     // ---- what the rows do ----
@@ -231,38 +239,31 @@ public final class SettingsActivity extends Activity {
     private void checkUpdate() {
         if (checking) return;
         checking = true;
-        if (updateDetail != null) {
-            updateDetail.setText(R.string.update_checking);
-            updateDetail.setTextColor(GREY);
+        if (updateRow != null) {
+            updateRow.detail(getString(R.string.update_checking)).detailColour(Palette.LABEL_2);
         }
         UpdateCheck.check(this, (newer, error) -> {
             checking = false;
             if (isFinishing() || isDestroyed()) return;
-            if (updateDetail != null) {
+            if (updateRow != null) {
                 if (error != null) {
-                    updateDetail.setText(getString(R.string.update_failed, error));
-                    updateDetail.setTextColor(RED);
+                    updateRow.detail(getString(R.string.update_failed, error)).detailColour(Palette.BAD);
                 } else if (newer == null) {
-                    updateDetail.setText(getString(R.string.update_latest, version()));
-                    updateDetail.setTextColor(GREEN);
+                    updateRow.detail(getString(R.string.update_latest, version())).detailColour(Palette.OK);
                 } else {
-                    updateDetail.setText(getString(R.string.update_available, newer.version));
-                    updateDetail.setTextColor(GREEN);
+                    updateRow.detail(getString(R.string.update_available, newer.version)).detailColour(Palette.OK);
                 }
+                Motion.swapIn(updateRow);
             }
             if (newer != null) UpdateCheck.offer(this, newer, false);
         });
     }
 
-    /** A new issue on GitHub, its text started with this device's facts. */
     /** The logs in an archive (LogShare), made on a thread of its own, then the share sheet. */
     private void shareLogs() {
         if (collecting) return;
         collecting = true;
-        if (logsDetail != null) {
-            logsDetail.setText(R.string.logs_collecting);
-            logsDetail.setTextColor(GREY);
-        }
+        if (logsRow != null) logsRow.detail(getString(R.string.logs_collecting)).detailColour(Palette.LABEL_2);
         final android.content.Context app = getApplicationContext();
         new Thread(() -> {
             java.io.File zip = null;
@@ -277,9 +278,10 @@ public final class SettingsActivity extends Activity {
             runOnUiThread(() -> {
                 collecting = false;
                 if (isFinishing() || isDestroyed()) return;
-                if (logsDetail != null) {
-                    logsDetail.setText(z != null ? getString(R.string.settings_logs_detail) : getString(R.string.logs_failed, err));
-                    logsDetail.setTextColor(z != null ? GREY : RED);
+                if (logsRow != null) {
+                    logsRow.detail(z != null ? getString(R.string.settings_logs_detail) : getString(R.string.logs_failed, err))
+                            .detailColour(z != null ? Palette.OK : Palette.BAD);
+                    Motion.swapIn(logsRow);
                 }
                 if (z != null) LogShare.share(this, z);
             });
@@ -316,80 +318,27 @@ public final class SettingsActivity extends Activity {
         return UpdateCheck.currentVersion(this);
     }
 
-    // ---- the pieces ----
+    /**
+     * A license file's lines, broken for a terminal's 80 columns, made into paragraphs that the
+     * screen breaks: a line goes on the one before it unless it is blank, or indented (a
+     * paragraph's or a section's start), or the one before is blank or a part's heading
+     * ("== name", scripts/build-apk.sh).
+     */
+    static String reflow(String text) {
+        StringBuilder out = new StringBuilder();
+        String before = "";
+        for (String line : text.replace("\r\n", "\n").split("\n", -1)) {
+            boolean joins = !before.trim().isEmpty() && !line.trim().isEmpty() && !line.startsWith(" ")
+                    && !line.startsWith("\t") && !line.startsWith("==") && !before.startsWith("==");
+            if (joins) out.append(' ').append(line.trim());
+            else out.append(out.length() > 0 ? "\n" : "").append(line.trim());
+            before = line;
+        }
+        return out.toString();
+    }
 
     private int dp(float v) {
-        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
-    }
-
-    private TextView label(LinearLayout parent, CharSequence s, float sp, int color) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(sp);
-        t.setTextColor(color);
-        t.setLineSpacing(0, 1.15f);
-        parent.addView(t);
-        return t;
-    }
-
-    private void paragraph(CharSequence s) {
-        TextView t = label(body, s, 14, GREY);
-        t.setPadding(dp(4), dp(16), dp(4), 0);
-    }
-
-    /** A card of rows, with a heading above it if one is given. */
-    private LinearLayout group(String heading) {
-        if (heading != null) {
-            TextView h = label(body, heading.toUpperCase(java.util.Locale.getDefault()), 13, GREY);
-            h.setPadding(dp(16), dp(24), dp(16), 0);
-        }
-        LinearLayout g = new LinearLayout(this);
-        g.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(CARD);
-        bg.setCornerRadius(dp(12));
-        g.setBackground(bg);
-        g.setClipToOutline(true);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(heading != null ? 8 : 20);
-        body.addView(g, lp);
-        return g;
-    }
-
-    /** A row of a card: its label, a line under it if given (returned, to change), and a chevron. */
-    private TextView row(LinearLayout group, String label, String detail, View.OnClickListener click) {
-        if (group.getChildCount() > 0) {
-            View line = new View(this);
-            line.setBackgroundColor(LINE);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1);
-            lp.leftMargin = dp(16);
-            group.addView(line, lp);
-        }
-        LinearLayout r = new LinearLayout(this);
-        r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(dp(16), dp(12), dp(12), dp(12));
-        r.setMinimumHeight(dp(52));
-        r.setBackground(ripple());
-        r.setOnClickListener(click);
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        label(texts, label, 17, WHITE);
-        TextView d = detail != null ? label(texts, detail, 13, GREY) : null;
-        r.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        TextView chevron = new TextView(this);
-        chevron.setText("›");
-        chevron.setTextSize(22);
-        chevron.setTextColor(GREY);
-        chevron.setPadding(dp(8), 0, 0, dp(2));
-        r.addView(chevron);
-        group.addView(r);
-        return d;
-    }
-
-    private Drawable ripple() {
-        return new RippleDrawable(android.content.res.ColorStateList.valueOf(0x33FFFFFF), null,
-                new android.graphics.drawable.ColorDrawable(Color.WHITE));
+        return Palette.dp(this, v);
     }
 
     private boolean hasAsset(String name) {

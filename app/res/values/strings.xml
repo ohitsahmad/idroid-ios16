@@ -135,6 +135,9 @@
     <string name="logs_failed">Could not collect the logs: %1$s</string>
     <string name="settings_about">About</string>
     <string name="settings_licenses">Licenses</string>
+    <string name="settings_heading_app">iDroid</string>
+    <string name="settings_heading_help">Help</string>
+    <string name="settings_heading_links">Links</string>
     <string name="feedback_template">**What happened**\n\n\n**What you did before it**\n\n\n**What you expected**\n\n\n**Logs**: in iDroid\'s Settings, Share logs; attach the ZIP file here (drag it in).\n\n**Device** (filled in by iDroid %1$s)\n\n%2$s</string>
     <string name="about_body">iDroid runs the system of an iPhone, iOS, inside an Android app, directly on this device\'s processor.</string>
     <string name="about_site">Website</string>
