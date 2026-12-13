@@ -124,6 +124,20 @@ int g_knote_end;
 int g_free_knote_hint;
 Kq g_kqs[kMaxKqs];
 int g_kq_end;
+int g_kq_used;
+int g_kq_peak;
+
+// All queue slots are allocated or freed under g_lock. Report every new high
+// water mark for usermanagerd so the final maximum is exact, not a sample.
+void note_kqueue_allocated() {
+  if (++g_kq_used <= g_kq_peak) return;
+  g_kq_peak = g_kq_used;
+  if (!log_on(Log::kMissing)) return;
+  proc::Info me;
+  const int pid = proc::self_pid();
+  if (proc::info_of_pid(pid, &me) && strcmp(me.comm, "usermanagerd") == 0)
+    logf("ikernel: usermanagerd pid %d kqueue watermark %d/%d", pid, g_kq_peak, kMaxKqs);
+}
 // Open-addressed map from workloop id (wl_id != 0) to kq index + 1 (0 = empty, -1 = tombstone).
 int32_t g_wl_hash[kWlHash];
 int g_wl_tombstones;
@@ -967,6 +981,7 @@ int workq_kq() {
     for (int i = 0; i < kMaxKqs; ++i)
       if (!g_kqs[i].used) {
         g_kqs[i].used = true;
+        note_kqueue_allocated();
         g_kqs[i].workq = true;
         g_kqs[i].fd = -1;
         g_kqs[i].knote_head = 0;
@@ -1032,6 +1047,7 @@ int reclaim_workloops() {
     if (!q.used || q.workq || q.fd >= 0 || i == g_workq_kq) continue;  // not a workloop
     if (q.held || q.servicing || q.requested || q.owner || q.knote_head) continue;
     q.used = false;
+    --g_kq_used;
     q.wl_id = 0;
     ++freed;
   }
@@ -1054,6 +1070,7 @@ int find_workloop(uint64_t id, bool create) {
       if (g_kqs[i].used) continue;
       Kq& q = g_kqs[i];
       q.used = true;
+      note_kqueue_allocated();
       q.workq = false;
       q.fd = -1;
       q.knote_head = 0;
@@ -1392,6 +1409,7 @@ void reset_after_fork() {
     g_wl_tombstones = 0;
     g_kq_end = 0;
   }
+  g_kq_used = g_kq_peak = 0;
   g_workq_kq = -1;
   if (g_epoll >= 0) close(g_epoll);
   g_epoll = -1;
@@ -1406,6 +1424,7 @@ trap::Sys kqueue_create() {
     int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (fd < 0) return trap::Sys::fail(d::EMFILE_);
     g_kqs[i].used = true;
+    note_kqueue_allocated();
     g_kqs[i].workq = false;
     g_kqs[i].fd = fd;
     g_kqs[i].knote_head = 0;

@@ -163,12 +163,18 @@ jobs:
             --guest-env OS_ACTIVITY_DT_MODE=1 --guest-env _OS_ACTIVITY_DT_MODE=1 --guest-env IDROID_GUEST_STDERR=SpringBoard,lsd,mediaserverd,backboardd,runningboardd,bluetoothd,BlueTool,idroid-installd \
             --log frames,missing,enter,load,trap,caller --only SpringBoard,lsd /sbin/launchd > "$log" 2>&1 &
           pid=$!
+          startup=no
+          verdict="$RUNNER_TEMP/ios16-readiness.txt"
           capture() {
             timeout 20s python3 tools/panel.py shot "$RUNNER_TEMP/ios16-screen.png" || echo 'panel capture failed'
             ls -l "$RUNNER_TEMP/ios16-screen.png" || echo 'no screenshot file'
           }
           cleanup() {
-            capture
+            if [[ "$startup" == no ]]; then
+              echo 'Startup signal: no (guest marker was not observed)' | tee -a "$verdict"
+              capture
+              echo 'Visible UI: needs visual review (no startup signal; only final screenshot attempted)' | tee -a "$verdict"
+            fi
             # Who is still alive, and in what state, before anything is killed: a guest process
             # parked in a wait and a host process that is already a zombie look the same from the
             # log alone, and the state column is what tells them apart.
@@ -191,15 +197,21 @@ jobs:
             wait "$pid" 2>/dev/null || status=$?
             echo "ikernel exit status $status (pgid $group, shell pgid $mine)"
             echo "ikernel still alive after the kill: $(ps -o stat= -p "$pid" 2>/dev/null || echo no)"
+            awk '/^ikernel: usermanagerd pid [0-9]+ kqueue watermark / {split($7,a,"/"); if(a[1]>max) max=a[1]; cap=a[2]}
+                 END {if(cap) printf "usermanagerd peak event queues: %d/%d\n",max,cap;
+                      else print "usermanagerd peak event queues: unverified (no watermark lines)"}' "$log" | tee -a "$verdict"
             tail -160 "$log"
           }
           trap cleanup EXIT
-          # Exit as soon as the outcome is decided rather than always burning the window.
-          # The window stays at 10 minutes: no boot has reached the Home Screen here, so we
-          # do not know how long a good one takes and a short cap could kill it.
+          # Wait up to 10 minutes for the startup notification, then allow the
+          # panel 15 more seconds to leave the boot logo before teardown.
           for ((i=0; i<120; i++)); do
-            if [[ -s "$ready" ]]; then
-              echo 'SpringBoard finished startup (guest home-ready marker)'
+            if [[ -s "$ready" ]] && grep -Fxq 'marker fired' "$root/private/var/idroid/notify-selftest"; then
+              startup=yes
+              printf 'Startup signal: yes (startup notification callback and fresh guest marker, content %s)\n' "$(cat "$ready")" | tee -a "$verdict"
+              if ! timeout 20s python3 tools/panel-sample.py "$RUNNER_TEMP/ios16-panel" 15 | tee -a "$verdict"; then
+                echo 'Visible UI: unverified (panel sampler failed)' | tee -a "$verdict"
+              fi
               exit 0
             fi
             # kill -0 succeeds on a zombie, so a kernel that died looks alive and this waits out
@@ -287,6 +299,8 @@ jobs:
           path: |
             ${{ runner.temp }}/ios16-launchd.log.gz
             ${{ runner.temp }}/ios16-screen.png
+            ${{ runner.temp }}/ios16-panel/
+            ${{ runner.temp }}/ios16-readiness.txt
             ${{ runner.temp }}/ios16-iosurf.log
             ${{ runner.temp }}/ios16-destination-right.log
             ${{ runner.temp }}/ios16-frames.txt
