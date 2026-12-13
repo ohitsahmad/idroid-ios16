@@ -248,19 +248,18 @@ jobs:
           out="$RUNNER_TEMP/ios16-frames.txt"
           : > "$out"
           [[ -f "$log" ]] || { echo 'no log'; exit 0; }
-          # Any name the cache goes by, and both places it can land: the exact name the last boot did not
-          # find is the reason this boot produced no symbols.
-          cache="$(find "$IDROID_LOCAL_DIR" -maxdepth 4 \( -name 'dyld_shared_cache*' -o -name '*shared_cache_arm64e*' \) -type f 2>/dev/null | head -1)"
-          if [[ -z "$cache" ]]; then
-            echo 'cache files seen:' | tee -a "$out"
-            find "$IDROID_LOCAL_DIR" -maxdepth 4 -name '*cache*' -type f 2>/dev/null | head -10 | tee -a "$out" || true
+          # Use fwprep's physical output path, not the guest's Cryptexes/OS alias.
+          cache="$IDROID_LOCAL_DIR/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e"
+          if [[ ! -r "$cache" ]]; then
+            echo "cache missing: $cache" | tee -a "$out"
+            exit 0
           fi
-          echo "cache: ${cache:-none}" | tee -a "$out"
+          echo "cache: $cache" | tee -a "$out"
           addrs=$(grep -o -E '^\[[0-9]+\]   from 0x[0-9a-f]+ lr 0x[0-9a-f]+( 0x[0-9a-f]+)*' "$log" 2>/dev/null |
                   tr ' ' '\n' | grep -E '^0x[0-9a-f]+$' | sort -u | head -200 || true)
           n=$(printf '%s\n' "$addrs" | grep -c '^0x' || true)
           echo "frame addresses: ${n:-0}" | tee -a "$out"
-          if [[ -z "$cache" || -z "$addrs" ]]; then echo 'nothing to symbolize'; exit 0; fi
+          if [[ -z "$addrs" ]]; then echo 'nothing to symbolize'; exit 0; fi
           # The image map first: scripts/sym-cache.py reads the cache's own image table, so it
           # needs no tool installed and always answers with an image and an offset. ipsw is a
           # bonus that turns an offset into a function name when it can be installed.

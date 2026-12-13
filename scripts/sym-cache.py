@@ -12,15 +12,16 @@
 import struct
 import sys
 
+IMAGE_TEXT_FIELDS = 0x88  # dyld_cache_header.imagesTextOffset and imagesTextCount
 IMAGE_INFO = 32  # uuid[16] loadAddress u64 textSegmentSize u32 pathFileOffset u32
 
 
 def images(path):
     with open(path, "rb") as f:
         head = f.read(0x100)
-        if len(head) < 0x68 or not head.startswith(b"dyld_v1"):
+        if len(head) < IMAGE_TEXT_FIELDS + 16 or not head.startswith(b"dyld_v1"):
             raise ValueError("not a dyld shared cache")
-        text_off, text_count = struct.unpack_from("<QQ", head, 0x58)
+        text_off, text_count = struct.unpack_from("<QQ", head, IMAGE_TEXT_FIELDS)
         if not text_off or not text_count or text_count > 20000:
             raise ValueError("no image table")
         f.seek(text_off)
@@ -59,7 +60,8 @@ def selftest():
     for i, (load, size) in enumerate([(0x180000000, 0x1000), (0x1c0000000, 0x8000)]):
         blob += bytes([i]) * 16 + struct.pack("<QII", load, size, at)
         at += len(names[i])
-    struct.pack_into("<QQ", hdr, 0x58, text_off, len(names))
+    hdr[0x58:0x68] = bytes.fromhex("27d5ae9924ff3d2fa638299d9d9e7865")  # cache UUID
+    struct.pack_into("<QQ", hdr, 0x88, text_off, len(names))
     with open(path, "wb") as f:
         f.write(bytes(hdr) + bytes(blob))
         for n in names:
