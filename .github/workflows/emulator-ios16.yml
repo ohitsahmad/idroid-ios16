@@ -16,8 +16,8 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Runner label. ubuntu-24.04-arm runs the app arm64-natively; ubuntu-24.04 shows the guide only'
-        default: ubuntu-24.04-arm
+        description: 'Runner label. ubuntu-24.04 has KVM and an emulator package; ubuntu-24.04-arm has neither (no /dev/kvm, no linux-arm64 emulator in the SDK)'
+        default: ubuntu-24.04
         type: string
       api_level:
         description: 'Android API level of the emulator image'
@@ -52,6 +52,8 @@ jobs:
         with:
           name: iDroid-ios16-cpu
           path: apk
+      - name: Android SDK on the PATH, so the emulator step can find it
+        uses: android-actions/setup-android@v3
       - name: KVM
         run: |
           ls -l /dev/kvm || echo "no /dev/kvm: the emulator will be slow or refuse to start"
