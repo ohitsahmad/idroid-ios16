@@ -201,6 +201,21 @@ def report_address(files, segs, text, addr):
     print("  slots holding this address (a vtable entry, a function pointer): %d" % len(slots))
     for seg, at in slots[:8]:
         print("    %s %#x" % (seg, at))
+        # A vtable holds a class's virtuals in order, so the method beside this one is often the
+        # implementation we are looking for. Each neighbour is printed with its first instructions.
+        for delta in range(-8, 9):
+            where = at + delta * 8
+            raw = files.read(where, 8)
+            if not raw:
+                continue
+            target = struct.unpack("<Q", raw)[0]
+            if not files.locate(target, 4):
+                continue
+            head = files.read(target, 8)
+            words = struct.unpack("<II", head) if head else (0, 0)
+            mark = " <- the address" if delta == 0 else ""
+            print("      %s%+#x -> %#x %08x %08x%s"
+                  % ("" if delta else "", delta * 8, target, words[0], words[1], mark))
     print("  direct bl/b targets: %d" % len(callers))
     for pc, kind in callers[:20]:
         start = function_start(files, pc, text[0])

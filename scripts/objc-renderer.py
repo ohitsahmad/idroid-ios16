@@ -250,6 +250,20 @@ class Image:
         self.note = "format %d, %d chained pointers decoded" % (self.format, decoded)
 
 
+def image_segments(image):
+    out = []
+    for what, at, size in image.commands():
+        if what != 0x19 or size < 72:
+            continue
+        seg = image.read(at, 72)
+        if not seg:
+            continue
+        name = seg[8:24].split(b"\0", 1)[0].decode("ascii", "replace")
+        vmaddr, vmsize = struct.unpack_from("<QQ", seg, 24)
+        out.append((name, vmaddr, vmsize))
+    return out
+
+
 def method_list(image, addr, is_class, who=""):
     """Every entry, unresolved ones included: a count with no names is not evidence."""
     head = image.read(addr, 8)
@@ -262,6 +276,11 @@ def method_list(image, addr, is_class, who=""):
     if count > 5000 or step < 12:
         info["error"] = "count or entsize out of range"
         return [], info
+    # 0x40000000 marks a list whose entries name a SEL slot rather than the string itself: the
+    # entry's nameOffset reaches a pointer, and the selector string is behind that pointer.
+    indirect = bool(entsize_flags & 0x40000000)
+    info["indirect"] = indirect
+    lo, hi = getattr(image, "methname", (0, 0))
     out = []
     for i in range(count):
         at = addr + 8 + i * step
@@ -271,11 +290,28 @@ def method_list(image, addr, is_class, who=""):
                 break
             name_off, _, imp_off = struct.unpack("<iii", raw)
             name_addr = at + name_off
-            imp = at + 8 + imp_off
+            if indirect:
+                slot = image.pointer(name_addr)
+                name = image.string(slot) if slot else None
+                if not name:
+                    name = image.string(name_addr)
+            else:
+                name = image.string(name_addr)
+            if name is not None and lo and not (lo <= (name_addr if not indirect else (slot or 0)) < hi):
+                name = None  # not a selector in __objc_methname: say so rather than print junk
+            # The IMP offset is relative to the entry, but a list in a shared cache may carry an
+            # offset from the image base; take whichever lands in a mapped range.
+            imp = None
+            for candidate in (at + 8 + imp_off, image.load + imp_off, imp_off):
+                if candidate and image.files.locate(candidate):
+                    imp = candidate
+                    break
         else:
             name_addr = image.pointer(at)
             imp = image.pointer(at + 16)
-        name = image.string(name_addr) if name_addr else None
+            name = image.string(name_addr) if name_addr else None
+        if name is not None and not name.replace(":", "").replace("_", "").isalnum():
+            name = None  # a plausible count with implausible names is not evidence
         out.append((name, imp, is_class, name_addr, at))
     return out, info
 
@@ -352,6 +388,7 @@ def main(argv):
             meth = secs.get("__objc_methname", [])
             if meth:
                 addr, length = meth[0][0], meth[0][1]
+                image.methname = (addr, addr + length)
                 blob = files.read(addr, min(length, 1 << 20)) or b""
                 found = []
                 for want in WANT:
@@ -440,10 +477,22 @@ def main(argv):
                 else:
                     print("      metaclass %#x: no class_ro_t" % (meta or 0))
                 for info in infos:
-                    print("      method list %#x: entsize_flags %#x (relative %s, step %d), count %d%s"
+                    span = info.get("count", 0) * info.get("step", 0)
+                    room = None
+                    if info.get("list"):
+                        for seg, vmaddr, vmsize in image_segments(image):
+                            if vmaddr <= info["list"] < vmaddr + vmsize:
+                                room = vmaddr + vmsize - info["list"]
+                                break
+                    print("      method list %#x: entsize_flags %#x (relative %s, indirect %s, step %d), count %d"
                           % (info.get("list", 0), info.get("entsize_flags", 0),
-                             info.get("relative", False), info.get("step", 0), info.get("count", 0),
-                             ("  " + info["error"]) if info.get("error") else ""))
+                             info.get("relative", False), info.get("indirect", False),
+                             info.get("step", 0), info.get("count", 0)))
+                    if room is not None:
+                        print("        needs %#x bytes, %#x remain in its segment%s"
+                              % (8 + span, room, "  COUNT LOOKS WRONG" if 8 + span > room else ""))
+                    if info.get("error"):
+                        print("        %s" % info["error"])
                 for name, imp, is_class, name_addr, at in methods:
                     if name:
                         head = image.read(imp, 8) if imp else None
