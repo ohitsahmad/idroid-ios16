@@ -159,8 +159,9 @@ final class Setup {
     }
 
     private static boolean storageOk(Context c, long needed) {
-        return Kernel.hasFirmware(c) || freeStorage(c) >= needed
-                || new File(Kernel.home(c), "setup-ignore-space").exists();
+        // Reported, not enforced, for now: the guide shows the free space and lets you go on.
+        // Put the comparison back (freeStorage(c) >= needed) to make it a gate again.
+        return true;
     }
 
     // ---- what would stop iOS ----

@@ -234,16 +234,15 @@ public final class SetupActivity extends Activity {
                 getString(memOk ? R.string.device_memory_ok : R.string.device_memory_low, memText),
                 memOk ? Palette.OK : Palette.WARN);
 
-        // Enough for a download, or only for an IPSW already on the phone (amber), or neither.
-        boolean storage = Setup.storageOk(this), storageLocal = Setup.storageOkLocal(this);
-        ok &= storageLocal;
+        // The space is reported, not enforced: the row says how much there is and whether that is
+        // enough, and it does not stop the guide. See Setup.storageOk().
+        boolean roomy = Kernel.hasFirmware(this) || Setup.freeStorage(this) >= Setup.STORAGE_NEEDED;
         String free = Setup.bytes(Setup.freeStorage(this));
         check(c, Icons.FOLDER, Palette.TILE_ORANGE, getString(R.string.device_storage),
                 Kernel.hasFirmware(this) ? getString(R.string.device_storage_installed, free)
-                        : storage ? getString(R.string.device_storage_ok, free)
-                        : storageLocal ? getString(R.string.device_storage_local, free, Setup.bytes(Setup.STORAGE_NEEDED))
-                        : getString(R.string.device_storage_low, free, Setup.bytes(Setup.STORAGE_NEEDED_LOCAL)),
-                storage ? Palette.OK : storageLocal ? Palette.WARN : Palette.BAD);
+                        : roomy ? getString(R.string.device_storage_ok, free)
+                        : getString(R.string.device_storage_low, free, Setup.bytes(Setup.STORAGE_NEEDED)),
+                roomy ? Palette.OK : Palette.WARN);
 
         if (!ok) {
             boolean onlySpace = missing == null && kernel;
