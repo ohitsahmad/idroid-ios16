@@ -110,8 +110,6 @@ public final class Card extends LinearLayout {
             words.addView(titleView);
             subtitleView = Type.text(c, Type.FOOTNOTE, Type.REGULAR, Palette.LABEL_2);
             subtitleView.setText(subtitle);
-            subtitleView.setMaxLines(2);
-            subtitleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
             subtitleView.setVisibility(subtitle == null || subtitle.length() == 0 ? GONE : VISIBLE);
             LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -124,14 +122,14 @@ public final class Card extends LinearLayout {
             detailView.setSingleLine(true);
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT);
-            dlp.leftMargin = Palette.dp(c, 8);
+            dlp.leftMargin = Palette.dp(c, 10);
             addView(detailView, dlp);
 
             chevron = new Icons.Glyph(c).setIcon(Icons.CHEVRON_RIGHT, Palette.LABEL_3).size(13);
             chevron.setVisibility(GONE);
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT);
-            clp.leftMargin = Palette.dp(c, 6);
+            clp.leftMargin = Palette.dp(c, 10);
             addView(chevron, clp);
         }
 

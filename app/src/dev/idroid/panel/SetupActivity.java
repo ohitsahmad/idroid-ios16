@@ -190,6 +190,8 @@ public final class SetupActivity extends Activity {
 
     private void device() {
         boolean ok = true;
+        TextView why = chrome.paragraph(getString(R.string.device_body));
+        Motion.enter(why, 0);
         Section s = new Section(this, 0);
         Card c = s.card();
         chrome.body.addView(s);
@@ -243,9 +245,6 @@ public final class SetupActivity extends Activity {
                         : getString(R.string.device_storage_low, free, Setup.bytes(Setup.STORAGE_NEEDED_LOCAL)),
                 storage ? Palette.OK : storageLocal ? Palette.WARN : Palette.BAD);
 
-        TextView why = chrome.paragraph(getString(R.string.device_body));
-        Motion.enter(why, 0);
-
         if (!ok) {
             boolean onlySpace = missing == null && kernel;
             if (onlySpace) action(getString(R.string.retry), this::render);
@@ -258,12 +257,12 @@ public final class SetupActivity extends Activity {
     }
 
     private void gpu() {
+        TextView why = chrome.paragraph(getString(R.string.gpu_body));
+        Motion.enter(why, 0);
         Section s = new Section(this, 0);
         Card c = s.card();
         chrome.body.addView(s);
         Motion.enter(s, 1);
-        TextView why = chrome.paragraph(getString(R.string.gpu_body));
-        Motion.enter(why, 0);
 
         if (gpu == null) {
             check(c, Icons.DISPLAY, Palette.TILE_BLUE, getString(R.string.gpu_title),
