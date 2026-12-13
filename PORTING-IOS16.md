@@ -1064,3 +1064,9 @@ leaving it to inference.
 - Guest frames are on: the boot passes "caller" in --log, which is what log_frames needs to print
   the trapping thread's guest stack. That is the instrument that names what SpringBoard's main
   thread waits on instead of inferring it from a port name.
+- The provider fallback needed a second case: the first component of a client path has the root
+  as its parent, and the services hang under the platform node, so "IOResources" could not be
+  walked at all and "IOService:/IOResources/AppleKeyStore" still returned -1 in 73b4bdd. At the
+  root the component is now resolved by name, which is enough because there is one such node.
+- Guest frames needed both flags: log_frames runs only when the trap and caller detail bits are on,
+  and the boot passed caller without trap, so 73b4bdd printed no frames. --log now names both.

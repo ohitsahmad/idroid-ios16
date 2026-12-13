@@ -682,7 +682,10 @@ int from_path(const std::string& path) {
         if (!(g_nodes[k].planes & 1)) continue;
         if (!(name_matches(g_nodes[k], comp) || g_nodes[k].cls == comp)) continue;
         const Value* pc = g_nodes[k].props.get("IOProviderClass");
-        if (pc && pc->t == Value::kString && pc->s == provider) {
+        // At the root there is no provider to compare against, and the services are published
+        // under the platform node rather than the root, so the first component of a client path
+        // ("IOResources") is resolved by its name alone: there is one such node.
+        if (pc && pc->t == Value::kString && (pc->s == provider || cur == 0)) {
           found = static_cast<int>(k);
           break;
         }
