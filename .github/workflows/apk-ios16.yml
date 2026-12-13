@@ -1,22 +1,34 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-name: APK (iOS 16 CPU test build)
+name: APK (iOS 16)
 
-# Also called by .github/workflows/emulator-ios16.yml, which installs this build on an
-# emulator: one build of the APK, used by both.
+# A dispatch publishes the build as a release; a called run (the emulator workflow) only
+# builds. The flag is an input rather than a condition on the event, because a called
+# workflow sees its caller's event and cannot tell the two apart.
+#
+# gpu=false (the default) is the CPU-only build: fast, and the one to hand out while the GPU
+# path is unproven. gpu=true adds the three pieces that make Metal work, which cannot be built
+# on Linux: the GPU library and the Metal bundle need Xcode, the host needs the NDK, and the
+# Turnip driver is a Mesa build. Expect an hour or more the first time; the caches apk.yml
+# keeps are shared with these jobs, so a second run is much shorter.
 on:
-  # A dispatch publishes the build as a release; a called run (the emulator workflow) only
-  # builds. The flag is an input rather than a condition on the event, because a called
-  # workflow sees its caller's event and cannot tell the two apart.
   workflow_dispatch:
     inputs:
       publish:
         description: 'Publish this build as a release'
         type: boolean
         default: true
+      gpu:
+        description: 'Build and package the GPU path (macOS + Linux, 30 to 120 minutes)'
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       publish:
         description: 'Publish this build as a release'
+        type: boolean
+        default: false
+      gpu:
+        description: 'Build and package the GPU path (macOS + Linux, 30 to 120 minutes)'
         type: boolean
         default: false
 
@@ -46,10 +58,137 @@ jobs:
             build/guest-installer
           if-no-files-found: error
 
-  apk:
-    needs: guest
+  # The GPU library, the Metal bundle and gpu-host, as apk.yml builds them, on a Mac because
+  # the bundle is iOS code and needs the iOS SDK. macos-15's Xcode is not the Xcode 27.2 apk.yml
+  # pins (that pin is why apk.yml asks for a runner this fork does not have), so the bundle is
+  # built with whatever Xcode macos-15 carries; the job says which, so a failure can be read.
+  gpu-macos:
+    if: inputs.gpu
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            work/src/reims-vgpu
+            work/src/metal2vulkan
+          key: gpu2-${{ hashFiles('scripts/gpu-sources.sh', 'gpu/patches/*') }}
+          restore-keys: gpu2-
+      - uses: actions/cache@v6
+        id: bundle
+        with:
+          path: build/gpu/bundle/reims-graphics.bundle
+          key: bundle-${{ hashFiles('scripts/gpu-sources.sh', 'gpu/patches/*', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh', '.github/workflows/apk.yml') }}
+      - name: What this Mac has
+        run: |
+          xcodebuild -version || true
+          xcrun --sdk iphoneos --show-sdk-version || true
+          rustup --version || true
+          echo "NDK=$ANDROID_NDK"
+      - name: GPU sources
+        run: |
+          # Working copies kept from another pin or other patches (restore-keys) do not match:
+          # cloned anew then, beside the target directory, which keeps the dependencies' builds.
+          IDX=work/src/reims-vgpu/.git/index
+          if [ -f $IDX ]; then touch -r $IDX "$RUNNER_TEMP/index-time"; fi
+          if scripts/gpu-sources.sh; then
+            if [ -f "$RUNNER_TEMP/index-time" ]; then touch -r "$RUNNER_TEMP/index-time" $IDX; fi
+          else
+            for d in work/src/reims-vgpu work/src/metal2vulkan; do
+              git -C $d status --short | head -20
+              git -C $d diff --full-index | diff - gpu/patches/${d##*/}.patch | head -60 || true
+            done
+            find work/src/reims-vgpu work/src/metal2vulkan -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
+            scripts/gpu-sources.sh
+          fi
+          cd work/src/reims-vgpu
+          rustup toolchain install
+          rustup target add aarch64-linux-android
+      - name: GPU library, Metal bundle, host
+        env:
+          BUNDLE: ${{ steps.bundle.outputs.cache-hit != 'true' && 'bundle' || '' }}
+        run: |
+          export ANDROID_NDK="${ANDROID_NDK:-$ANDROID_HOME/ndk/29.0.14206865}"
+          JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh lib $BUNDLE host
+          ls -l build/gpu/host/bin build/gpu/host/lib build/gpu/bundle 2>&1 | head -30
+      - name: The three pieces are here
+        run: |
+          miss=""
+          for p in build/gpu/host/bin/gpu-host build/gpu/host/lib/libreims_vgpu.so \
+                   build/gpu/host/bin/reims-vgpu-compile build/gpu/bundle/reims-graphics.bundle; do
+            [ -e "$p" ] || miss="$miss $p"
+          done
+          if [ -n "$miss" ]; then echo "::error::the Mac did not build:$miss"; exit 1; fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk-gpu-macos
+          path: |
+            build/gpu/host
+            build/gpu/bundle
+          if-no-files-found: error
+
+  # Turnip (Mesa's Adreno Vulkan driver) and the shim that loads it, for devices whose own
+  # driver is below the floor. Linux rather than the Mac apk.yml uses: it is the same NDK and
+  # meson build, and Linux minutes are the cheap ones.
+  gpu-driver:
+    if: inputs.gpu
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/cache@v6
+        id: driver
+        with:
+          path: build/gpu/driver
+          key: driver-${{ hashFiles('scripts/gpu-sources.sh', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/env.sh', '.github/workflows/apk.yml') }}
+      - name: Android toolchain
+        if: steps.driver.outputs.cache-hit != 'true'
+        run: |
+          NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          if [ ! -d "$NDK" ]; then
+            (set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865")
+          fi
+          echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
+      - name: What builds it needs
+        if: steps.driver.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends meson ninja-build bison flex pkg-config cmake python3-pip glslang-tools
+          python3 -m pip install --user --break-system-packages mako packaging pyyaml
+      - name: Turnip and libadrenotools (gpu-host --driver)
+        if: steps.driver.outputs.cache-hit != 'true'
+        run: |
+          export ANDROID_NDK="${ANDROID_NDK:-$ANDROID_HOME/ndk/29.0.14206865}"
+          scripts/gpu-sources.sh
+          scripts/build-gpu.sh driver
+          ls -l build/gpu/driver | head -20
+      - name: The driver is here
+        run: |
+          test -s build/gpu/driver/libvulkan_freedreno.so || { echo "::error::no Turnip: build/gpu/driver/libvulkan_freedreno.so was not built"; exit 1; }
+          test -s build/gpu/driver/libidroid_vulkan.so || { echo "::error::no shim: build/gpu/driver/libidroid_vulkan.so was not built"; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk-gpu-driver
+          path: build/gpu/driver
+          if-no-files-found: error
+
+  apk:
+    needs: [guest, gpu-macos, gpu-driver]
+    # The GPU jobs are skipped when gpu is false, and a skipped need must not skip this one.
+    if: always() && needs.guest.result == 'success' && (needs.gpu-macos.result == 'success' || needs.gpu-macos.result == 'skipped') && (needs.gpu-driver.result == 'success' || needs.gpu-driver.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -71,6 +210,27 @@ jobs:
         with:
           name: apk-guest-ios16
           path: build
+      - uses: actions/download-artifact@v8
+        if: inputs.gpu
+        with:
+          name: apk-gpu-macos
+          path: build/gpu
+      - uses: actions/download-artifact@v8
+        if: inputs.gpu
+        with:
+          name: apk-gpu-driver
+          path: build/gpu/driver
+      - name: The GPU pieces are all here
+        if: inputs.gpu
+        run: |
+          miss=""
+          for p in build/gpu/host/bin/gpu-host build/gpu/host/lib/libreims_vgpu.so \
+                   build/gpu/host/bin/reims-vgpu-compile build/gpu/bundle/reims-graphics.bundle \
+                   build/gpu/driver/libvulkan_freedreno.so build/gpu/driver/libidroid_vulkan.so; do
+            [ -e "$p" ] || miss="$miss $p"
+          done
+          if [ -n "$miss" ]; then echo "::error::this build asked for the GPU path and is missing:$miss"; exit 1; fi
+          echo "all six GPU pieces are here"
       - name: Android toolchain
         run: |
           NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
@@ -78,26 +238,41 @@ jobs:
             (set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" 'platforms;android-36')
           fi
           echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
-      - name: Build and verify the CPU-only APK
+      - name: Build and verify the APK
         run: |
           chmod 755 build/guest-dns/idroid-dns build/guest-installer/idroid-installd build/guest-audio/iDroidAudio.driver/iDroidAudio
           scripts/build.sh
-          scripts/build-apk.sh
+          scripts/build-apk.sh | tee build/apk.log
+          # build-apk.sh only warns about a part it could not package: say which, and stop.
+          if grep '^build-apk.sh: no' build/apk.log; then
+            if [ "${{ inputs.gpu }}" = "true" ]; then echo "::error::a part is missing from the APK (above)"; exit 1; fi
+            echo "::warning::a part is missing from this CPU-only APK (above)"
+          fi
+          if [ "${{ inputs.gpu }}" = "true" ]; then
+            for e in lib/arm64-v8a/libgpuhost.so lib/arm64-v8a/libreims_vgpu.so \
+                     lib/arm64-v8a/libreims_vgpu_compile.so lib/arm64-v8a/libvulkan_freedreno.so; do
+              unzip -l build/apk/idroid.apk "$e" >/dev/null 2>&1 || { echo "::error::the APK does not carry $e"; exit 1; }
+            done
+            unzip -l build/apk/idroid.apk 'assets/gpu/reims-graphics.bundle/*' | grep -q . || {
+              echo "::error::the APK does not carry assets/gpu/reims-graphics.bundle"; exit 1; }
+            echo "the APK carries the GPU path"
+          fi
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           "$BT/apksigner" verify build/apk/idroid.apk
           mkdir -p out
-          name="iDroid-$VERSION_NAME-ios16-cpu.apk"
+          name="iDroid-$VERSION_NAME-ios16-${{ inputs.gpu && 'gpu' || 'cpu' }}.apk"
           cp build/apk/idroid.apk "out/$name"
           (cd out && sha256sum "$name" > "$name.sha256")
+          echo "APK=$name" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v7
         with:
-          name: iDroid-ios16-cpu
+          name: iDroid-ios16-${{ inputs.gpu && 'gpu' || 'cpu' }}
           path: out/
           if-no-files-found: error
 
   # A dispatch publishes this build as a release, so that the APK has a link that opens on a
-  # phone rather than an artifact that needs a GitHub login. A called run (the emulator) only
-  # builds. The notes here are a placeholder: the full ones are written by hand.
+  # phone rather than an artifact that needs a GitHub login. A called run only builds. The
+  # notes here are a placeholder: the full ones are written by hand.
   release:
     if: inputs.publish
     needs: apk
@@ -107,13 +282,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: iDroid-ios16-cpu
+          name: iDroid-ios16-${{ inputs.gpu && 'gpu' || 'cpu' }}
           path: out
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: v0.0.1-ios16-cpu
+          TAG: v0.0.1-ios16-${{ inputs.gpu && 'gpu' || 'cpu' }}
         run: |
           ls -l out
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -121,7 +296,7 @@ jobs:
           else
             gh release create "$TAG" out/*.apk out/*.sha256 \
               --target "$GITHUB_SHA" \
-              --title "iDroid 0.0.1 (iOS 16, CPU)" \
-              --notes "The iOS 16 port's first build: the app with its new design, and the CPU-only path. Full notes follow."
+              --title "iDroid 0.0.1 (iOS 16, ${{ inputs.gpu && 'GPU' || 'CPU' }})" \
+              --notes "The iOS 16 port's build: ${{ inputs.gpu && 'with the GPU path' || 'CPU-only' }}. Full notes follow."
           fi
           gh release view "$TAG" --json url,tagName,assets -q '.url, (.assets[] | .name + " " + (.size|tostring))'

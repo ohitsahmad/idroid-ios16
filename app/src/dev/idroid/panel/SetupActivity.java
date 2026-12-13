@@ -27,6 +27,7 @@ import dev.idroid.panel.ui.Motion;
 import dev.idroid.panel.ui.Palette;
 import dev.idroid.panel.ui.Progress;
 import dev.idroid.panel.ui.Section;
+import dev.idroid.panel.ui.Skeleton;
 import dev.idroid.panel.ui.Type;
 
 import java.util.Locale;
@@ -279,9 +280,17 @@ public final class SetupActivity extends Activity {
         if (gpu == null) {
             check(c, Icons.DISPLAY, Palette.TILE_BLUE, getString(R.string.gpu_title),
                     getString(R.string.gpu_checking), Palette.LABEL_2);
-            Progress p = new Progress(this).thickness(4f);
-            p.indeterminate(true);
-            c.custom(padded(p, 16, 0, 16, 14));
+            // The row already says what is being waited for; a block with a sheen under it says
+            // that something is happening, without a bar claiming to know how far it has got.
+            Skeleton shimmer = new Skeleton(this);
+            LinearLayout.LayoutParams shlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                    Palette.dp(this, 10));
+            shlp.leftMargin = Palette.dp(this, 16);
+            shlp.rightMargin = Palette.dp(this, 16);
+            shlp.topMargin = Palette.dp(this, 4);
+            shlp.bottomMargin = Palette.dp(this, 16);
+            shimmer.setLayoutParams(shlp);
+            c.custom(shimmer);
             next.setEnabled(false);
             if (!probing) {
                 probing = true;
