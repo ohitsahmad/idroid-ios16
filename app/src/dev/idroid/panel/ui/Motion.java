@@ -43,7 +43,9 @@ public final class Motion {
     public static void enter(View v, int index) {
         v.setAlpha(0f);
         v.setTranslationY(Palette.dp(v.getContext(), 10));
-        v.animate().alpha(1f).translationY(0f).setDuration(300).setStartDelay(index * 28L)
+        // Capped: a page with ten pieces would otherwise take a third of a second to finish
+        // arriving, which reads as slowness rather than as motion.
+        v.animate().alpha(1f).translationY(0f).setDuration(300).setStartDelay(Math.min(index, 6) * 28L)
                 .setInterpolator(EASE).start();
     }
 

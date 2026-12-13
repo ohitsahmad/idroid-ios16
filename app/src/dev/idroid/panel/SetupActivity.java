@@ -91,6 +91,8 @@ public final class SetupActivity extends Activity {
     }
 
     private int ticks;
+    /** Whether this build of the page animates in, or is a refresh of one already on screen. */
+    private boolean animate = true;
     private Setup.Phantom shownPhantom;
     private boolean shownSpace, shownLocal;
 
@@ -98,16 +100,16 @@ public final class SetupActivity extends Activity {
         @Override
         public void run() {
             if (step == Step.FIRMWARE) {
-                if (!firmwareShape().equals(firmwareShape)) render();
+                if (!firmwareShape().equals(firmwareShape)) render(false);
                 else updateProgress();
             } else if (step == Step.DEVICE && ++ticks % 2 == 0) {
                 // Room freed, or the file that says to ignore it put there, while the page is
                 // open (Setup.storageOk): the page says so without a tap.
                 if (Setup.storageOk(SetupActivity.this) != shownSpace
-                        || Setup.storageOkLocal(SetupActivity.this) != shownLocal) render();
+                        || Setup.storageOkLocal(SetupActivity.this) != shownLocal) render(false);
             } else if (step == Step.BACKGROUND && ++ticks % 2 == 0) {
                 // Lifted with ADB while the page is open: it says so without a round trip.
-                if (Setup.phantom(SetupActivity.this) != shownPhantom) render();
+                if (Setup.phantom(SetupActivity.this) != shownPhantom) render(false);
             }
             main.postDelayed(this, 500);
         }
@@ -123,7 +125,7 @@ public final class SetupActivity extends Activity {
 
     private void go(Step s) {
         step = s;
-        render();
+        render(true);
         chrome.top();
     }
 
@@ -140,6 +142,11 @@ public final class SetupActivity extends Activity {
     }
 
     private void render() {
+        render(true);
+    }
+
+    private void render(boolean animate) {
+        this.animate = animate;
         chrome.body.removeAllViews();
         progress = null;
         int n = step.ordinal(), of = Step.values().length - 1;
@@ -153,7 +160,7 @@ public final class SetupActivity extends Activity {
                 Palette.dp(this, 4));
         slp.bottomMargin = Palette.dp(this, 18);
         chrome.body.addView(steps, slp);
-        Motion.enter(steps, 0);
+        enter(steps, 0);
         chrome.largeTitle(name(step));
 
         next.setEnabled(true);
@@ -184,27 +191,27 @@ public final class SetupActivity extends Activity {
         icon.setClipToOutline(true);
         hero.addView(icon, new LinearLayout.LayoutParams(Palette.dp(this, 76), Palette.dp(this, 76)));
         TextView name = Type.text(this, Type.TITLE, Type.BOLD, Palette.LABEL);
-        name.setText("iDroid");
+        name.setText(Brand.NAME);
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         nlp.topMargin = Palette.dp(this, 10);
         hero.addView(name, nlp);
         chrome.body.addView(hero);
-        Motion.enter(hero, 1);
+        enter(hero, 1);
 
         TextView body = chrome.paragraph(getString(R.string.welcome_body, Setup.bytes(FirmwareDownload.TOTAL)));
-        Motion.enter(body, 2);
+        enter(body, 2);
         next.label(getString(R.string.welcome_start));
     }
 
     private void device() {
         boolean ok = true;
         TextView why = chrome.paragraph(getString(R.string.device_body));
-        Motion.enter(why, 0);
+        enter(why, 0);
         Section s = new Section(this, 0);
         Card c = s.card();
         chrome.body.addView(s);
-        Motion.enter(s, 1);
+        enter(s, 1);
 
         Setup.CpuCheck cpu = Setup.checkCpu();
         String missing = cpu.missingRequired;
@@ -271,11 +278,11 @@ public final class SetupActivity extends Activity {
 
     private void gpu() {
         TextView why = chrome.paragraph(getString(R.string.gpu_body));
-        Motion.enter(why, 0);
+        enter(why, 0);
         Section s = new Section(this, 0);
         Card c = s.card();
         chrome.body.addView(s);
-        Motion.enter(s, 1);
+        enter(s, 1);
 
         if (gpu == null) {
             check(c, Icons.DISPLAY, Palette.TILE_BLUE, getString(R.string.gpu_title),
@@ -316,12 +323,12 @@ public final class SetupActivity extends Activity {
         Setup.Phantom p = Setup.phantom(this);
         shownPhantom = p;
         TextView why = chrome.paragraph(getString(R.string.background_body));
-        Motion.enter(why, 0);
+        enter(why, 0);
 
         Section s = new Section(this, 0);
         Card c = s.card();
         chrome.body.addView(s);
-        Motion.enter(s, 1);
+        enter(s, 1);
         switch (p) {
             case NONE:
                 check(c, Icons.SLIDERS, Palette.TILE_PURPLE, getString(R.string.phantom_item),
@@ -349,16 +356,16 @@ public final class SetupActivity extends Activity {
             // Android 14 has a switch for it in Developer options (some 13s too); 12 only ADB.
             if (Build.VERSION.SDK_INT >= 33) {
                 if (!Setup.developerOptions(this)) {
-                    Motion.enter(chrome.paragraph(getText(R.string.phantom_how_devoptions)), 2);
+                    enter(chrome.paragraph(getText(R.string.phantom_how_devoptions)), 2);
                     action(getString(R.string.phantom_open_about), () -> open(Settings.ACTION_DEVICE_INFO_SETTINGS));
                 } else {
-                    Motion.enter(chrome.paragraph(getText(R.string.phantom_how_settings)), 2);
+                    enter(chrome.paragraph(getText(R.string.phantom_how_settings)), 2);
                     action(getString(R.string.phantom_open_devoptions),
                             () -> open(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
                 }
-                Motion.enter(chrome.paragraph(getString(R.string.phantom_how_adb_fallback)), 3);
+                enter(chrome.paragraph(getString(R.string.phantom_how_adb_fallback)), 3);
             } else {
-                Motion.enter(chrome.paragraph(getString(R.string.phantom_how_adb)), 2);
+                enter(chrome.paragraph(getString(R.string.phantom_how_adb)), 2);
             }
             String maker = Build.MANUFACTURER.toLowerCase(Locale.ROOT);
             if (maker.contains("xiaomi") || maker.contains("redmi") || maker.contains("poco")) {
@@ -374,7 +381,7 @@ public final class SetupActivity extends Activity {
                 Setup.phantomLiftedWithAdb(this);
                 render();
             });
-            Motion.enter(chrome.paragraph(getString(R.string.phantom_adb_note)), 6);
+            enter(chrome.paragraph(getString(R.string.phantom_adb_note)), 6);
         }
 
         if (!battery) action(getString(R.string.battery_allow), () -> {
@@ -388,7 +395,7 @@ public final class SetupActivity extends Activity {
         String vendor = Build.MANUFACTURER.toLowerCase(Locale.ROOT);
         for (String m : new String[] {"xiaomi", "redmi", "huawei", "honor", "oppo", "vivo", "realme", "oneplus", "meizu"})
             if (vendor.contains(m)) {
-                Motion.enter(chrome.paragraph(getString(R.string.vendor_hint)), 7);
+                enter(chrome.paragraph(getString(R.string.vendor_hint)), 7);
                 break;
             }
         next.setEnabled(p != Setup.Phantom.ON);
@@ -422,20 +429,20 @@ public final class SetupActivity extends Activity {
             Section done = new Section(this, 0);
             Card card = done.card();
             chrome.body.addView(done);
-            Motion.enter(done, 1);
+            enter(done, 1);
             check(card, Icons.DOWNLOAD, Palette.TILE_BLUE, getString(R.string.firmware_title),
                     getString(R.string.firmware_installed), Palette.OK);
             return;
         }
         next.setEnabled(false);
         String total = Setup.bytes(FirmwareDownload.TOTAL);
-        Motion.enter(chrome.paragraph(getString(R.string.firmware_body, FirmwareDownload.VERSION,
+        enter(chrome.paragraph(getString(R.string.firmware_body, FirmwareDownload.VERSION,
                 FirmwareDownload.BUILD, FirmwareDownload.DEVICE_NAME, total)), 0);
 
         Section s = new Section(this, 0);
         Card c = s.card();
         chrome.body.addView(s);
-        Motion.enter(s, 1);
+        enter(s, 1);
 
         if (DownloadService.localRunning()) {
             check(c, Icons.FOLDER, Palette.TILE_ORANGE, getString(R.string.local_install), null, Palette.LABEL_2);
@@ -454,13 +461,13 @@ public final class SetupActivity extends Activity {
                 pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 startActivityForResult(pick, 42);
             });
-            Motion.enter(chrome.paragraph(getString(R.string.local_hint)), 2);
+            enter(chrome.paragraph(getString(R.string.local_hint)), 2);
         }
         if (FirmwareDownload.downloaded(this)) {
             // Downloaded: made into the root on this device (FirmwareInstall), which takes minutes.
             check(c, Icons.DOWNLOAD, Palette.TILE_BLUE, getString(R.string.firmware_title),
                     getString(R.string.firmware_downloaded), Palette.OK);
-            Motion.enter(chrome.paragraph(getString(R.string.install_body)), 2);
+            enter(chrome.paragraph(getString(R.string.install_body)), 2);
             if (DownloadService.installing() || DownloadService.running()) {
                 bar(c);
             } else {
@@ -524,11 +531,11 @@ public final class SetupActivity extends Activity {
 
     private void firstBoot() {
         boolean firmware = Kernel.hasFirmware(this);
-        Motion.enter(chrome.paragraph(getText(R.string.first_boot_body)), 0);
+        enter(chrome.paragraph(getText(R.string.first_boot_body)), 0);
         Section s = new Section(this, 0);
         Card c = s.card();
         chrome.body.addView(s);
-        Motion.enter(s, 1);
+        enter(s, 1);
         check(c, Icons.CLOCK, Palette.TILE_BLUE, getString(R.string.first_boot_title),
                 firmware ? getString(R.string.firmware_installed) : getString(R.string.first_boot_no_firmware),
                 firmware ? Palette.OK : Palette.BAD);
@@ -581,6 +588,11 @@ public final class SetupActivity extends Activity {
         progressDetail.setTextColor(colour);
     }
 
+    /** A piece of the page rising in, unless this is the same page being refreshed. */
+    private void enter(View v, int index) {
+        if (animate) Motion.enter(v, index);
+    }
+
     // ---- the pieces ----
 
     /** A check's line: what was looked at, what was found, and the verdict at its end. */
@@ -621,7 +633,7 @@ public final class SetupActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = Palette.dp(this, 10);
         chrome.body.addView(b, lp);
-        Motion.enter(b, chrome.body.getChildCount());
+        enter(b, chrome.body.getChildCount());
     }
 
     /** The ADB commands, in a card of their own, to read or copy. */
@@ -629,7 +641,7 @@ public final class SetupActivity extends Activity {
         Section section = new Section(this, 14);
         Card c = section.card();
         chrome.body.addView(section);
-        Motion.enter(section, chrome.body.getChildCount() - 1);
+        enter(section, chrome.body.getChildCount() - 1);
         TextView t = Type.text(this, Type.CAPTION, Type.MONO, Palette.LABEL);
         t.setText(s);
         t.setTextIsSelectable(true);

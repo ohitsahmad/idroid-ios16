@@ -18,6 +18,7 @@ public final class Progress extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
     private float shown, target = -1f, phase;
+    private boolean first = true;
     private int colour = Palette.ACCENT;
     private boolean indeterminate;
     private float thickness = 6f;
@@ -44,6 +45,12 @@ public final class Progress extends View {
         f = Math.max(0f, Math.min(1f, f));
         if (f == target) return;
         target = f;
+        if (first) {  // a bar made for a page already at this value is there, not filling
+            first = false;
+            shown = f;
+            invalidate();
+            return;
+        }
         if (fill != null) fill.cancel();
         fill = ValueAnimator.ofFloat(shown, f);
         fill.setDuration(420);
@@ -58,6 +65,12 @@ public final class Progress extends View {
     public void indeterminate(boolean on) {
         if (indeterminate == on) return;
         indeterminate = on;
+        // With animations turned off in the system's settings (the emulator does this), an
+        // endless animator is a loop that never yields: the bar is drawn still instead.
+        if (on && !ValueAnimator.areAnimatorsEnabled()) {
+            invalidate();
+            return;
+        }
         if (sweep != null) {
             sweep.cancel();
             sweep = null;

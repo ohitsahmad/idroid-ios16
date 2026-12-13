@@ -40,6 +40,10 @@ public final class Skeleton extends View {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        if (!ValueAnimator.areAnimatorsEnabled()) {  // animations off: a still block, not a spin
+            invalidate();
+            return;
+        }
         anim = ValueAnimator.ofFloat(0f, 2f);
         anim.setDuration(1400);
         anim.setRepeatCount(ValueAnimator.INFINITE);
