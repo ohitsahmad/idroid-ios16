@@ -931,3 +931,11 @@ leaving it to inference.
   answer the question as asked.
 - this change (instrument): the take line prints the port id the message actually came off, and says
   when the receive name was a port set. No fix.
+- this change (workflow only, no boot behaviour): the boot job now compresses the full
+  $RUNNER_TEMP/ios16-launchd.log and uploads it as an artifact named
+  ios16-bootlog-<commit sha>-run-<run id>, printing the raw size, the line count and the compressed
+  size in the step log. Nothing about the run changes: the same command line, the same window, the
+  same early-exit conditions. One thing to keep in view: ikernel is still started with
+  "--only SpringBoard", which is a filter inside the kernel, so the file is everything the kernel
+  emitted under those flags and not everything it could emit. Dropping that flag would change the
+  boot (more lines, more time in the log path) and is a separate decision.

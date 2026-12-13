@@ -212,13 +212,27 @@ jobs:
           done
           echo 'Timed out waiting for the guest to report Home Screen readiness'
           exit 1
-      - name: Keep launch logs (no firmware)
+      # The whole boot, not an extract of it: one file from the first line to the end of the
+      # window, compressed, under a name that says which commit and which run it came from, so a
+      # reader never has to take a summary's word for what the log said.
+      - name: Compress the full boot log
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/ios16-launchd.log"
+          if [[ -f "$log" ]]; then
+            echo "raw log: $(stat -c %s "$log") bytes, $(wc -l < "$log") lines"
+            gzip -6 -c "$log" > "$log.gz"
+            echo "compressed: $(stat -c %s "$log.gz") bytes"
+          else
+            echo 'no boot log was written'
+          fi
+      - name: Keep the full boot log and screen (no firmware)
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ios16-boot-log
+          name: ios16-bootlog-${{ github.sha }}-run-${{ github.run_id }}
           path: |
-            ${{ runner.temp }}/ios16-launchd.log
+            ${{ runner.temp }}/ios16-launchd.log.gz
             ${{ runner.temp }}/ios16-screen.png
             ${{ runner.temp }}/ios16-iosurf.log
           if-no-files-found: ignore
