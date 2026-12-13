@@ -335,6 +335,9 @@ jobs:
             exit 0
           fi
           export PATH="$PATH:$(go env GOPATH 2>/dev/null || echo /nonexistent)/bin"
+          # First: does this firmware ship the cache's symbol file? If it does, the names are
+          # there and no disassembly is needed.
+          timeout 900 python3 scripts/cache-symbols.py "$cache" --near 0x1887e42ec 2>&1 | tee -a "$out" || true
           timeout 900 python3 scripts/ca-scan.py "$cache" 2>&1 | tee -a "$out" || true
           timeout 900 python3 scripts/objc-renderer.py "$cache" 2>&1 | tee -a "$out" || true
           # Where the strings are used, through the literals that hold them, and what the one
