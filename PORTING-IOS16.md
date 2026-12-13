@@ -957,3 +957,19 @@ leaving it to inference.
   too-large refusals are logged, and a receive that finds nothing now says so with the queue depth,
   the send rights and the options. One boot then separates "lsd never asks for that port" from "lsd
   asks and our kernel refuses it". No behaviour change.
+- 5844bb0, run 49067119704: the fork is answered and it is the third world. 145,347 lines, no
+  corrupt-lock line, "port 14 dies" zero, xpcproxy never exits, SpringBoard five lines.
+  - The blocking call went to port 10329, which lsd holds as name 0xb203. The right was installed
+    four lines BEFORE the send this time, so the destination read "recv lsd pid 49" and the
+    in-transit window played no part.
+  - lsd never receives on it: no take on port 10329, no "ipc too large" for it, no "ipc nothing"
+    for it, and 0xb203 appears in 30 lines in the whole boot, none of them a receive by lsd.
+  - lsd's own receives are all elsewhere: 97 found-nothing lines on 0x2c03 (87), 0x2a03 (9) and
+    0x2803 (1), and 4,074 too-large refusals, all on other names. So lsd is receiving happily and
+    simply never reads the port the endpoint arrived on.
+- That moves the question to set membership: if lsd's receives are all on a small number of names,
+  the endpoint port has to join a set (or be named) that lsd waits on, and it does not appear to.
+- this change (instrument, bounded at 4,000 lines): every pset join, move and leave is logged with
+  the set, the member port, both owning pids and the member's queue depth at that moment, and a set
+  scan that finds a message logs the membership it examined and the port it chose. No behaviour
+  change.

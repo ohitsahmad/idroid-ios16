@@ -541,10 +541,23 @@ bool in_set(const Port& p, uint32_t set_id) {
 }
 
 // Port `id` leaves every set it is a member of.
+// Port-set instrumentation, bounded: the question is whether a port that was handed to another
+// task ever joins a set that task receives on, and whether the scan sees a message already queued
+// on it. Sets are touched thousands of times a boot, so the budget keeps the log readable.
+std::atomic<uint32_t> g_pset_log{0};
+bool pset_log_wanted() { return g_pset_log.load(std::memory_order_relaxed) < 4000; }
+
 void leave_sets(uint32_t id) {
   Port& p = g->ports[id];
   for (uint32_t i = 0; i < p.nsets; ++i) {
     Port& s = g->ports[p.sets[i]];
+    if (pset_log_wanted()) {
+      g_pset_log.fetch_add(1, std::memory_order_relaxed);
+      const int32_t op = s.recv_task >= 0 && g->tasks[s.recv_task].used ? g->tasks[s.recv_task].pid : -1;
+      const int32_t mp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
+      logf("pset leave: set %u (owner pid %d) drops member port %u (owner pid %d) with %u queued", s->port, op, id,
+           mp, p.count);
+    }
     list_remove(s.members, s.nmembers, id);
     // A thread waiting on the set has to look again: a member leaving can be the difference
     // between nothing to receive and a dead port. enqueue wakes the sets for the same reason.
@@ -1417,9 +1430,21 @@ uint32_t ready_port(uint32_t name, bool* bad) {
   if (!port_alive(e->port, e->port_gen)) { *bad = true; return 0; }  // the port id was reused
   if (e->pset) {
     Port& s = g->ports[e->port];
-    for (uint32_t i = 0; i < s.nmembers; ++i)
-      if (g->ports[s.members[i]].head) return s.members[i];
-    return 0;
+    uint32_t examined = 0, with_msg = 0, chosen = 0;
+    for (uint32_t i = 0; i < s.nmembers; ++i) {
+      ++examined;
+      if (g->ports[s.members[i]].head) {
+        ++with_msg;
+        if (!chosen) chosen = s.members[i];
+      }
+    }
+    if (with_msg && pset_log_wanted()) {
+      g_pset_log.fetch_add(1, std::memory_order_relaxed);
+      int32_t op = s.recv_task >= 0 && g->tasks[s.recv_task].used ? g->tasks[s.recv_task].pid : -1;
+      logf("pset scan: set %u (owner pid %d) examined %u members, %u with a message, chose port %u", e->port, op,
+           examined, with_msg, chosen);
+    }
+    return chosen;
   }
   if (!e->recv) { *bad = true; return 0; }
   return g->ports[e->port].head ? e->port : 0;
@@ -2475,6 +2500,13 @@ int port_insert_member(uint32_t name, uint32_t pset) {
   if (in_set(p, s->port)) return 0;
   list_add(set.members, set.nmembers, set.cap_members, e->port);
   list_add(p.sets, p.nsets, p.cap_sets, s->port);
+  if (pset_log_wanted()) {
+    g_pset_log.fetch_add(1, std::memory_order_relaxed);
+    int32_t op = set.recv_task >= 0 && g->tasks[set.recv_task].used ? g->tasks[set.recv_task].pid : -1;
+    int32_t mp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
+    logf("pset join: set %u (owner pid %d) takes member port %u (owner pid %d) with %u queued", s->port, op,
+         e->port, mp, p.count);
+  }
   if (p.head) wake(s->port);
   return 0;
 }
@@ -2509,6 +2541,13 @@ int port_move_member(uint32_t member, uint32_t after) {
   if (!in_set(p, s->port)) {
     list_add(set.members, set.nmembers, set.cap_members, e->port);
     list_add(p.sets, p.nsets, p.cap_sets, s->port);
+    if (pset_log_wanted()) {
+      g_pset_log.fetch_add(1, std::memory_order_relaxed);
+      int32_t op = set.recv_task >= 0 && g->tasks[set.recv_task].used ? g->tasks[set.recv_task].pid : -1;
+      int32_t mp = p.recv_task >= 0 && g->tasks[p.recv_task].used ? g->tasks[p.recv_task].pid : -1;
+      logf("pset move: set %u (owner pid %d) takes member port %u (owner pid %d) with %u queued", s->port, op,
+           e->port, mp, p.count);
+    }
     if (p.head) wake(s->port);
   }
   return 0;
