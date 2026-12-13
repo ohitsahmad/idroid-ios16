@@ -1061,3 +1061,6 @@ leaving it to inference.
   forty-two times in one boot while the class match for the same service worked. The fallback is
   in from_path, not in the registry, because the path clients use is the true one and the tree
   layout is not what they are asking about.
+- Guest frames are on: the boot passes "caller" in --log, which is what log_frames needs to print
+  the trapping thread's guest stack. That is the instrument that names what SpringBoard's main
+  thread waits on instead of inferring it from a port name.
