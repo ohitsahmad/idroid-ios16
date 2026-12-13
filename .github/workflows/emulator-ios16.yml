@@ -77,12 +77,9 @@ jobs:
           emulator-boot-timeout: 1800
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none
-          script: |
-            OUT="$PWD/emulator-out" \
-            APK="$PWD/apk/iDroid-0.0.1-ios16-cpu.apk" \
-            MINUTES="${{ inputs.minutes }}" \
-            FIRMWARE="${{ inputs.firmware }}" \
-            scripts/emulator-drive.sh
+          # One line: the action runs this through `sh -c`, where a backslash
+          # continuation becomes an argument of its own and nothing runs.
+          script: OUT="$PWD/emulator-out" APK="$PWD/apk/iDroid-0.0.1-ios16-cpu.apk" MINUTES="${{ inputs.minutes }}" FIRMWARE="${{ inputs.firmware }}" scripts/emulator-drive.sh
       - name: Everything it saw
         if: always()
         uses: actions/upload-artifact@v7
