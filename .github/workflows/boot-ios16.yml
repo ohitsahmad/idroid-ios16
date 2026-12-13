@@ -3,6 +3,11 @@ name: Boot smoke test (iOS 16)
 
 on:
   workflow_dispatch:
+    inputs:
+      no_metal_null:
+        description: 'Leave out the iOS 16 CAMetalContextCreate -> NULL patch (A/B)'
+        type: boolean
+        default: false
   push:
     branches: ['ci/ios16-smoke']
     # A docs-only push cannot change a boot. Skipping it saves a whole run's minutes.
@@ -114,7 +119,12 @@ jobs:
           name: hello-ios16
           path: build
       - name: Prepare firmware locally without archiving it
+        env:
+          # An A/B: with this set, the cache keeps 16's own CAMetalContextCreate and the boot
+          # shows which branch Core Animation takes when it reaches Metal for real.
+          IDROID_SKIP_PATCH: ${{ inputs.no_metal_null && '0x18865C6F8' || '' }}
         run: |
+          echo "patches left out: ${IDROID_SKIP_PATCH:-none}"
           chmod 755 build/android/ikernel build/guest/hello
           ulimit -c 0
           scripts/build-fwprep.sh host

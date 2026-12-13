@@ -394,10 +394,24 @@ func installName(b []byte, cmds [][3]uint64) string {
 	return ""
 }
 
+// skippedPatch: a patch a run may leave out, for an A/B. IDROID_SKIP_PATCH holds the addresses
+// to leave alone, comma separated, as they are written here (`0x18865C6F8`). The address is
+// printed when it is skipped, so the run's own output says the patch was left out.
+func skippedPatch(addr uint64) bool {
+	want := fmt.Sprintf("%#x", addr)
+	for _, f := range strings.Split(os.Getenv("IDROID_SKIP_PATCH"), ",") {
+		if strings.TrimSpace(f) == want {
+			fmt.Println("skip patch", want)
+			return true
+		}
+	}
+	return false
+}
+
 func applyCodePatches(b []byte, major uint32) (int, error) {
 	done := 0
 	for _, p := range codePatches {
-		if p.major != major {
+		if p.major != major || skippedPatch(p.addr) {
 			continue
 		}
 		for _, m := range plainMappings(b) {
