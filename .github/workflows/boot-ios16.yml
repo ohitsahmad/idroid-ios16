@@ -326,6 +326,7 @@ jobs:
           fi
           export PATH="$PATH:$(go env GOPATH 2>/dev/null || echo /nonexistent)/bin"
           timeout 900 python3 scripts/ca-scan.py "$cache" 2>&1 | tee -a "$out" || true
+          timeout 900 python3 scripts/objc-renderer.py "$cache" 2>&1 | tee -a "$out" || true
           exit 0
       - name: Keep the full boot log and screen (no firmware)
         if: always()

@@ -91,12 +91,16 @@ def cache_files(main):
     return out
 
 
-def local_symbols(data):
-    """(address, name) of every local symbol in this cache file's own blob."""
-    off, size = u64(data, H_LOCAL_SYMBOLS), u64(data, H_LOCAL_SYMBOLS + 8)
-    if not off or not size or off + size > len(data):
+def local_symbols(data, base=0, size=0):
+    """(address, name) of the local symbols in `data` at `base` (in-cache blob, or a .symbols)."""
+    if not size:
+        off, size = u64(data, H_LOCAL_SYMBOLS), u64(data, H_LOCAL_SYMBOLS + 8)
+        if not off or not size or off + size > len(data):
+            return []
+        base = off
+    if base + size > len(data):
         return []
-    blob = data[off:off + size]
+    blob = data[base:base + size]
     try:
         nlist_off, nlist_count, strings_off, strings_size, _, _ = struct.unpack_from("<6I", blob, 0)
     except struct.error:
@@ -172,6 +176,15 @@ def main(argv):
             if "QuartzCore" in name and all(load != other[0] for other in quartz):
                 quartz.append((load, size, name, cache))
         symbols.extend(local_symbols(data))
+        # Release caches carry no in-cache symbol table; the sidecar next to them does, and its
+        # blob starts at 0x4000 with the same six fields (this is how 27's symbols were read).
+        sidecar = cache + ".symbols"
+        if os.path.isfile(sidecar):
+            with open(sidecar, "rb") as f:
+                side = f.read()
+            found = local_symbols(side, base=0x4000, size=max(0, len(side) - 0x4000))
+            print("%s: %d local symbols" % (os.path.basename(sidecar), len(found)))
+            symbols.extend(found)
     print("%d local symbols in the cache's own blobs" % len(symbols))
     for load, size, name, cache in quartz:
         print("QuartzCore: %s load %#x text %#x (table in %s)" % (name, load, size, os.path.basename(cache)))
