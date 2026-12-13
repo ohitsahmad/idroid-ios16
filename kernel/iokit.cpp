@@ -1059,6 +1059,7 @@ struct SwapEvent {
 struct Swap {
   uint32_t id = 0;
   uint32_t surface = 0;
+  uint32_t layers[4] = {0, 0, 0, 0};  // the layer surfaces the swap names (kern_SwapSetLayer)
   std::vector<SwapEvent> waits, signals;
   uint64_t queued_ms = 0;  // when SwapEnd gave it (--log frames)
   bool blank = false;      // no swap: the panel is turned off, and shows no surface
@@ -2147,6 +2148,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           for (int l = 0; l < 4; ++l) {
             uint32_t s = 0;
             memcpy(&s, inband.data() + 0x54 + 4 * l, 4);
+            swap.layers[l] = s;
             if (s && !swap.surface) swap.surface = s;
           }
           if (!swap.surface) {
@@ -2170,14 +2172,30 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
               if (uint64_t name = swap_event_name(ports[1])) swap.signals.push_back({name, values[1]});
             }
           }
-          if (trace && (call_count <= 8 || (call_count & (call_count - 1)) == 0)) {
-            uint32_t set = 0, clear = 0;
-            if (inband.size() >= 0x10c) {
-              memcpy(&set, inband.data() + 0x104, 4);
-              memcpy(&clear, inband.data() + 0x108, 4);
+          if (trace) {
+            // Every layer the swap names, with the size of each surface and who made it: a
+            // picture that is on the glass only if the display stacks these, not if it takes one.
+            static std::atomic<uint32_t> logged{0};
+            if (logged.fetch_add(1) + 1 <= 64) {
+              uint32_t set = 0, clear = 0;
+              if (inband.size() >= 0x10c) {
+                memcpy(&set, inband.data() + 0x104, 4);
+                memcpy(&clear, inband.data() + 0x108, 4);
+              }
+              char named[256] = {0};
+              int at = 0;
+              for (int l = 0; l < 4 && at < 200; ++l) {
+                if (!swap.layers[l]) continue;
+                iosurface::Props lay{};
+                const bool have = iosurface::props_of(swap.layers[l], &lay);
+                at += snprintf(named + at, sizeof named - at, " l%d=%u:%llux%llu%s", l, swap.layers[l],
+                               have ? (unsigned long long)lay.width : 0ull,
+                               have ? (unsigned long long)lay.height : 0ull, have ? "" : "(?)");
+              }
+              logf("framebuffer evidence: backboardd pid %d SwapEnd id %u surface %u set %#x clear %#x waits %zu signals %zu layers%s",
+                   proc::self_pid(), swap.id, swap.surface, set, clear, swap.waits.size(), swap.signals.size(),
+                   at ? named : " none");
             }
-            logf("framebuffer evidence: backboardd pid %d SwapEnd id %u surface %u set %#x clear %#x waits %zu signals %zu",
-                 proc::self_pid(), swap.id, swap.surface, set, clear, swap.waits.size(), swap.signals.size());
           }
           swap_end(std::move(swap));
         }

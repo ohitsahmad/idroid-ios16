@@ -64,5 +64,7 @@ void cpu_reads(uint32_t id);
 // CI evidence: a hash of each big surface's pixels on every other status line, and the pixels
 // themselves once per distinct hash, so a surface drawn into but never shown can be looked at.
 void report_content();
+// A surface's layout, without mapping it: for naming the layers a swap points at.
+bool props_of(uint32_t id, Props* layout);
 
 }  // namespace idroid::iosurface

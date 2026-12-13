@@ -545,6 +545,15 @@ void unhold(uint32_t id) {
   drop_global(id);
 }
 
+bool props_of(uint32_t id, Props* layout) {
+  if (!g) return false;
+  shm::Hold h(g->lock);
+  const Surface* s = find(id);
+  if (!s) return false;
+  *layout = s->p;
+  return true;
+}
+
 bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length) {
   Local l;
   if (!local(id, &l) || !l.in_ram || base != l.addr + kStatePage || length > l.len - kStatePage) return false;
