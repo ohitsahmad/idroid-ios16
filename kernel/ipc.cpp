@@ -189,6 +189,12 @@ struct Ipc {
   int32_t thread_tid_pid[kMaxPorts];
   uint32_t thread_tid_gen[kMaxPorts];
   Task tasks[kMaxTasks];
+  // The watched ports and their counts live here, in the arena, not in the kernel's own .bss:
+  // the ulock path that registers a port runs in a forked process, and a static array there is
+  // a copy the reporting process never sees. That is exactly what the pid lines proved.
+  static constexpr int kWatch = 8;
+  std::atomic<uint32_t> watch_port[kWatch];
+  std::atomic<uint32_t> watch_seen[kWatch];
 };
 
 Ipc* g;                // shared
@@ -550,25 +556,23 @@ bool pset_log_wanted() { return g_pset_log.load(std::memory_order_relaxed) < 400
 // Ports a stalled thread is waiting on. A send to one of these is the answer the whole question
 // turns on, so the watch is explicit and the count is logged even when it stays zero: an absence
 // that is a number is evidence, an absence that is a missing line is not.
-constexpr int kWatchSlots = 8;
-std::atomic<uint32_t> g_watch_port[kWatchSlots];
-std::atomic<uint32_t> g_watch_seen[kWatchSlots];
+constexpr int kWatchSlots = Ipc::kWatch;
 
 void watch_port_impl(uint32_t id) {
   for (int i = 0; i < kWatchSlots; ++i) {
-    if (g_watch_port[i].load(std::memory_order_relaxed) == id) return;
+    if (g->watch_port[i].load(std::memory_order_relaxed) == id) return;
   }
   for (int i = 0; i < kWatchSlots; ++i) {
     uint32_t expect = 0;
-    if (g_watch_port[i].compare_exchange_strong(expect, id, std::memory_order_relaxed)) {
-      g_watch_seen[i].store(0, std::memory_order_relaxed);
+    if (g->watch_port[i].compare_exchange_strong(expect, id, std::memory_order_relaxed)) {
+      g->watch_seen[i].store(0, std::memory_order_relaxed);
       // The slot's address goes in both lines: a registration that prints here and an empty slot
       // reported from there is a state split, and the two addresses say so at a glance.
       // The pid goes in both lines with the address: the same address reported empty from another
       // pid is a fork, and the same pid with the same address is a slot that was cleared.
       logf("watch: slot %d (%p) pid %d port %u is watched (a stalled thread waits on it), sends counted from now, seen %u",
-           i, static_cast<const void*>(&g_watch_port[i]), getpid(), id,
-           g_watch_seen[i].load(std::memory_order_relaxed));
+           i, static_cast<const void*>(&g->watch_port[i]), getpid(), id,
+           g->watch_seen[i].load(std::memory_order_relaxed));
       return;
     }
   }
@@ -583,9 +587,9 @@ void watch_report_impl() {
   for (int i = 0; i < kWatchSlots; ++i) {
     // Every slot is reported, empty ones included: a count that never prints cannot be told
     // apart from a report that never runs, and that ambiguity cost a whole boot.
-    const uint32_t id = g_watch_port[i].load(std::memory_order_relaxed);
-    if (!id) logf("watch: slot %d (%p) pid %d empty", i, static_cast<const void*>(&g_watch_port[i]), getpid());
-    else logf("watch: port %u has seen %u messages", id, g_watch_seen[i].load(std::memory_order_relaxed));
+    const uint32_t id = g->watch_port[i].load(std::memory_order_relaxed);
+    if (!id) logf("watch: slot %d (%p) pid %d empty", i, static_cast<const void*>(&g->watch_port[i]), getpid());
+    else logf("watch: port %u has seen %u messages", id, g->watch_seen[i].load(std::memory_order_relaxed));
   }
 }
 
@@ -887,8 +891,8 @@ void enqueue(uint32_t id, Msg* m) {
   p.tail = m;
   ++p.count;
   for (int i = 0; i < kWatchSlots; ++i) {
-    if (g_watch_port[i].load(std::memory_order_relaxed) == id) {
-      g_watch_seen[i].fetch_add(1, std::memory_order_relaxed);
+    if (g->watch_port[i].load(std::memory_order_relaxed) == id) {
+      g->watch_seen[i].fetch_add(1, std::memory_order_relaxed);
       if (log_on(Log::kMissing))
         logf("watch: port %u received msg id %#x from pid %d", id, m->id, m->sender_pid);
     }

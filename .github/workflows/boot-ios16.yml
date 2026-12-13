@@ -244,19 +244,24 @@ jobs:
           n=$(printf '%s\n' "$addrs" | grep -c '^0x' || true)
           echo "frame addresses: ${n:-0}" | tee -a "$out"
           if [[ -z "$cache" || -z "$addrs" ]]; then echo 'nothing to symbolize'; exit 0; fi
+          # The image map first: scripts/sym-cache.py reads the cache's own image table, so it
+          # needs no tool installed and always answers with an image and an offset. ipsw is a
+          # bonus that turns an offset into a function name when it can be installed.
+          echo '== image and offset (scripts/sym-cache.py)' | tee -a "$out"
+          python3 scripts/sym-cache.py "$cache" $addrs 2>&1 | tee -a "$out" || true
           if ! command -v ipsw >/dev/null 2>&1; then
             timeout 300 go install github.com/blacktop/ipsw@latest 2>&1 | tail -3 || true
             export PATH="$PATH:$(go env GOPATH)/bin"
           fi
-          if ! command -v ipsw >/dev/null 2>&1; then
-            echo 'symbolizer unavailable, raw addresses only' | tee -a "$out"
-            printf '%s\n' "$addrs" | head -200 | tee -a "$out"
-            exit 0
+          if command -v ipsw >/dev/null 2>&1; then
+            echo '== function names (ipsw)' | tee -a "$out"
+            printf '%s\n' "$addrs" | while read -r a; do
+              sym="$(ipsw dyld a2s "$cache" "$a" 2>/dev/null | tail -1 || true)"
+              echo "$a ${sym:-?}"
+            done | tee -a "$out"
+          else
+            echo 'ipsw unavailable: image and offset only' | tee -a "$out"
           fi
-          printf '%s\n' "$addrs" | while read -r a; do
-            sym="$(ipsw dyld a2s "$cache" "$a" 2>/dev/null | tail -1 || true)"
-            if [[ -n "$sym" ]]; then echo "$a $sym"; else echo "$a ?"; fi
-          done | tee -a "$out"
           exit 0
       - name: Keep the full boot log and screen (no firmware)
         if: always()

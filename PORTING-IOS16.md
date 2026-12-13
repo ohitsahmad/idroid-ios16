@@ -1082,3 +1082,13 @@ leaving it to inference.
   the log by living in its own file. How I will know it printed: the file always exists and its
   first lines are the cache path and the number of addresses, so an empty artifact means the step
   did not run, not that there were no frames.
+- The watch slots live in the shared Ipc arena now, not in the kernel's .bss. The pid lines proved
+  why: registration printed pid 4881 while the report printed pid 4836 at the same address, because
+  a guest fork host-forks the kernel (proc.cpp calls ::fork()) and every static in the kernel is a
+  copy after that. The other statics in ipc.cpp are per-process on purpose - the timer list, the
+  logging counters - and the lsd trace flag is set and read inside the one process it traces.
+- The frames need no ipsw after all: scripts/sym-cache.py reads the cache's own image table
+  (dyld_cache_image_text_info) and answers with image and offset, which is comparable across boots.
+  Proven locally before a boot depends on it - "python3 scripts/sym-cache.py --selftest" builds a
+  cache with two images and checks both resolve, and that run already caught a bug in the first
+  version of that test.
