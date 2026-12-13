@@ -1016,3 +1016,13 @@ leaving it to inference.
 - this change: the export fix above, plus lsd's sends logged like SpringBoard's, a watched port whose
   message count is printed with the status line every 15 seconds even while it stays zero, and lsd's
   own stderr and stdout captured into the boot log (IDROID_GUEST_STDERR gains lsd).
+- The build now runs here too, and it is the first gate before a push. NDK 29.0.14206865
+  (android-ndk-r29, 783,549,481 bytes to download, 2.4 GB unpacked) plus ninja from pip, which this
+  image lacks. scripts/local-build.sh runs the kernel job's own configuration - arm64-v8a,
+  android-33, RelWithDebInfo, Ninja, the same toolchain file - and prints the NDK revision, the
+  binary size and the seconds it took. On this box, one CPU and 1 GB of RAM: configure about a
+  second, build 18 seconds, and the result is a 9,308,384-byte aarch64 static executable with debug
+  info, which is the same shape as the artifact the kernel job uploads.
+- The gate from here: scripts/local-build.sh, then scripts/syntax-check.sh (parse and export
+  checks), then push. A push to ios16 starts no boot, so a broken commit now costs nothing but the
+  minute the two checks take.
