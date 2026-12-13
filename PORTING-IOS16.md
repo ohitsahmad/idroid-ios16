@@ -973,3 +973,13 @@ leaving it to inference.
   the set, the member port, both owning pids and the member's queue depth at that moment, and a set
   scan that finds a message logs the membership it examined and the port it chose. No behaviour
   change.
+- f18e1ca (process, not port): two build failures in a row from the same class of mistake - a
+  member access written on a reference as if it were a pointer - both discovered only in CI, because
+  this box is x86_64 and the kernel is aarch64-only: the compiler stopped inside signals.h on
+  mcontext_t fields that exist only there, before reaching a line of our own code. scripts/
+  syntax-check.sh stubs the aarch64 ucontext layout only (same offsets, so the kernel's own
+  static_asserts still hold), leaves every other header real, and runs g++ -fsyntax-only over the
+  eight sources this port changes: ipc, mig, mach, bsd, proc, threads, shm and iokit. Proven by
+  putting the broken line back: it fails with the same error CI gave, at the same line, in 2.4
+  seconds. signals.cpp, loader.cpp and path.cpp are outside it (HWCAP_PACA and headers this box
+  lacks), which is stated in the script rather than hidden.
