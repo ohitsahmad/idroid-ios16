@@ -116,6 +116,12 @@ build_bundle() {
     : > "$B/wire-version-$WIRE"
     codesign --force --sign - "$B"
     echo "built $B (wire $WIRE)"
+    # The watch's and the Mac's are upstream's own, and neither is part of this port: the guest
+    # it runs is an iPhone's. Both need inputs this tree does not carry (the watch's compat file
+    # is absent, and the Mac's is upstream's guest Makefile against the macOS SDK), so they are
+    # asked for by name rather than assumed, and the run says so when they are not built.
+    case " ${EXTRA_BUNDLES:-} " in
+    *" watch "*)
     # The watch's: the same objects linked once more and marked as watchOS's. The watchOS SDK
     # has no Metal, IOKit or IOSurface to build against; the watch's firmware has all three
     # under the same names, less two constants of Metal that compat/watch defines.
@@ -134,6 +140,11 @@ build_bundle() {
     : > "$W/wire-version-$WIRE"
     codesign --force --sign - "$W"
     echo "built $W"
+    ;;
+    *) echo "not built: the watch bundle (EXTRA_BUNDLES does not name it)" ;;
+    esac
+    case " ${EXTRA_BUNDLES:-} " in
+    *" mac "*)
     # macOS's: reims-vgpu's own guest bundle build (arm64e + arm64 universal, Contents/MacOS layout).
     local M=$GPU_OUT/bundle-mac
     rm -rf "$M"; mkdir -p "$M"
@@ -141,6 +152,9 @@ build_bundle() {
     cp -R "$M/build/package/reims-graphics.bundle" "$M/reims-graphics.bundle"
     rm -rf "$M/build"
     echo "built $M/reims-graphics.bundle"
+    ;;
+    *) echo "not built: the Mac bundle (EXTRA_BUNDLES does not name it)" ;;
+    esac
 }
 
 build_host() {
