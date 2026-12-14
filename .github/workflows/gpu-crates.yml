@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Runs metal2vulkan's own tests, which no other workflow here does: `test.yml` covers fwprep and
+# ikernel's host side, and `scripts/test-gpu-patches.sh` checks that each patch of a series
+# compiles. Neither runs a test of the translator or of its runtime, which is where a kernel the
+# guest hands over is refused: a refusal there reaches the phone as a pipeline that never existed.
+#
+# The series is applied to a clone of the pinned metal2vulkan (`gpu/sources.lock`) and tested
+# there, because that source is not in this repository. The matrix runs it twice, which is the
+# point of the job:
+#
+# - `upto: 0052` with `skip: 0050` is the tree with both halves of the test and neither the runtime
+#   catch nor the identity fix: `an_integer_slice_write_makes_its_state` (the dispatch half) must
+#   FAIL there, with the translator's own `NeedsInput(StorageTextureFormat)`, and the job asserts
+#   that exact refusal rather than any failure.
+# - `upto: 0054` is the whole series. The same test must pass, and the contract half
+#   (`an_integer_slice_write_asks_for_the_bound_format_on_every_profile`) must pass in both.
+#
+# A test binary needs codegen, so this job is the only place those tests run at all: the box the
+# series was written on could check but not build a test target.
+name: GPU crates
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['ci/**']
+    paths:
+      - 'gpu/patches/metal2vulkan/**'
+      - 'gpu/sources.lock'
+      - '.github/workflows/gpu-crates.yml'
+
+concurrency:
+  group: gpu-crates-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The tree before the behavioural patch: the tests are there, 0050 is not, so the
+          # dispatch half must be red.
+          - upto: '0052'
+            skip: '0050'
+            full: false
+            dispatch_half: fail
+          # The whole series: it must pass.
+          - upto: '0054'
+            skip: ''
+            full: true
+            dispatch_half: pass
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tools a test binary needs
+        run: |
+          sudo apt-get update -q
+          # lavapipe is the Vulkan device the runtime's own tests run on upstream.
+          sudo apt-get install -y -q mesa-vulkan-drivers libvulkan1
+          # The fixtures are LLVM 21 text: README.md, "A .ll input is assembled with llvm-as
+          # (LLVM 21 or newer)". Ubuntu 24.04's own llvm package is 18, whose llvm-as rejects
+          # `captures(none)` in a parameter list, so the tool comes from LLVM's apt repository.
+          curl -sSfL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 21
+          as=$(command -v llvm-as-21 || command -v llvm-as)
+          echo "llvm-as: $as"
+          "$as" --version
+          # The tests resolve llvm-as through METAL2VULKAN_LLVM_AS first (metal2vulkan-devtools,
+          # tools.rs); the symlink is for anything that runs it by name.
+          echo "METAL2VULKAN_LLVM_AS=$as" >> "$GITHUB_ENV"
+          command -v llvm-as || sudo ln -sf "$as" /usr/local/bin/llvm-as
+          ls /usr/share/vulkan/icd.d/
+
+      - name: Rust, at the toolchain the tree pins
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          . "$HOME/.cargo/env"
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' work/src/metal2vulkan/rust-toolchain.toml 2>/dev/null || true)
+          mkdir -p work/src
+          git clone -q "$(awk '$1=="metal2vulkan"{print $2}' gpu/sources.lock)" work/src/metal2vulkan
+          git -C work/src/metal2vulkan checkout -q "$(awk '$1=="metal2vulkan"{print $3}' gpu/sources.lock)"
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' work/src/metal2vulkan/rust-toolchain.toml)
+          echo "toolchain: $channel"
+          rustup toolchain install "$channel" --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: The series, up to ${{ matrix.upto }}
+        run: |
+          git -C work/src/metal2vulkan config user.name "ci"
+          git -C work/src/metal2vulkan config user.email "ci@localhost"
+          for patch in gpu/patches/metal2vulkan/*.patch; do
+            number=$(basename "$patch" | cut -c1-4)
+            # 10# so a leading zero is not read as octal.
+            [ "$((10#$number))" -le "$((10#${{ matrix.upto }}))" ] || continue
+            if [ "$number" = "${{ matrix.skip }}" ]; then
+              echo "skipping $(basename "$patch")"
+              continue
+            fi
+            echo "applying $(basename "$patch")"
+            git -C work/src/metal2vulkan am "$patch"
+          done
+
+      - name: The contract half must pass (both runs)
+        working-directory: work/src/metal2vulkan
+        env:
+          RUSTFLAGS: --cfg m2v_cpu_icd
+        run: cargo test -p metal2vulkan an_integer_slice_write_asks_for_the_bound_format_on_every_profile
+
+      - name: The dispatch half, which must be ${{ matrix.dispatch_half }}
+        working-directory: work/src/metal2vulkan
+        env:
+          RUSTFLAGS: --cfg m2v_cpu_icd
+          EXPECT: ${{ matrix.dispatch_half }}
+        run: |
+          set +e
+          cargo test -p metal2vulkan-runtime an_integer_slice_write_makes_its_state 2>&1 | tee "$RUNNER_TEMP/dispatch-half.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          log="$RUNNER_TEMP/dispatch-half.log"
+          echo "an_integer_slice_write_makes_its_state exited $status"
+          # A failure only counts as the red this job asked for if it is the refusal the test
+          # exists to observe: the state's make answering NeedsInput(StorageTextureFormat). Every
+          # other way of failing - an assembler that would not run, a loader with no validation
+          # layer, a device that would not open, a path that does not exist - is an infrastructure
+          # failure, and certifying it as "the expected red" is how a job starts lying.
+          infrastructure='lists no active validation tool|could not open|llvm-as failed|No such file|no such file|VK_ERROR_INCOMPATIBLE_DRIVER|panicked at .*validation\.rs'
+          case "$EXPECT" in
+            pass)
+              [ "$status" -eq 0 ] || { echo "expected a pass and the test failed"; exit 1; }
+              ;;
+            fail)
+              [ "$status" -ne 0 ] || { echo "expected a failure and the test passed"; exit 1; }
+              if ! grep -q 'NeedsInput(StorageTextureFormat' "$log"; then
+                echo "the failure does not name NeedsInput(StorageTextureFormat), so it is not the red this run expects:"
+                tail -40 "$log"
+                exit 1
+              fi
+              if grep -Eq "$infrastructure" "$log"; then
+                echo "the failure also looks like an infrastructure failure, so it proves nothing about the series:"
+                grep -En "$infrastructure" "$log"
+                exit 1
+              fi
+              echo "the red is the expected refusal"
+              ;;
+          esac
+
+      - name: The rest of the two crates
+        if: matrix.full
+        working-directory: work/src/metal2vulkan
+        env:
+          RUSTFLAGS: --cfg m2v_cpu_icd
+        run: cargo test -p metal2vulkan -p metal2vulkan-runtime
