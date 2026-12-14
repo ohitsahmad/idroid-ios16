@@ -1,4 +1,4 @@
-From 775fb2be212d2dc3b8d230846e733a431faca075 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ahmadthetech <ahmadwebcreator@gmail.com>
 Date: Mon, 14 Dec 2026 09:08:14 +0500
 Subject: [PATCH] bundle: the tensor and log-state methods answer for a guest
@@ -17,7 +17,7 @@ them, and a build for an older one leaves them out, where nothing can call them.
  1 file changed, 9 insertions(+)
 
 diff --git a/guest/bundle/src/RgfxMetalDevice+Unsupported.mm b/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
-index 536562b..c44bccb 100644
+index 536562b1c491e79d29956dca8e3cd4cb364169cd..c44bccb3a8cd6b66c4ac33fd136bf18fae77bcd2 100644
 --- a/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
 +++ b/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
 @@ -90,6 +90,10 @@ NSError *metal4Refusal()
