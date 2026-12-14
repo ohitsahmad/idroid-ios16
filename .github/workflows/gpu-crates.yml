@@ -62,7 +62,11 @@ jobs:
         run: |
           sudo apt-get update -q
           # lavapipe is the Vulkan device the runtime's own tests run on upstream.
-          sudo apt-get install -y -q mesa-vulkan-drivers libvulkan1 vulkan-validationlayers
+          sudo apt-get install -y -q mesa-vulkan-drivers libvulkan1 vulkan-validationlayers spirv-tools
+          # spirv-val is the validator every fixture test runs after assembly; without it
+          # every one of them fails with "cannot run spirv-val" rather than testing anything.
+          command -v spirv-val
+          ls /usr/share/vulkan/explicit_layer.d/ 2>/dev/null || true
           # the runtime tests refuse to run without the Khronos validation layer
           ls /usr/share/vulkan/explicit_layer.d/ /usr/share/vulkan/implicit_layer.d/ 2>/dev/null || true
           # The fixtures are LLVM 21 text: README.md, "A .ll input is assembled with llvm-as
@@ -139,8 +143,19 @@ jobs:
               ;;
             fail)
               [ "$status" -ne 0 ] || { echo "expected a failure and the test passed"; exit 1; }
-              if ! grep -q 'NeedsInput(StorageTextureFormat' "$log"; then
-                echo "the failure does not name NeedsInput(StorageTextureFormat), so it is not the red this run expects:"
+              expected='needs pipeline input: StorageTextureFormat \{ slot: SlotRef \{ stage: Kernel, class: Texture, index: 0 \} \}'
+              if ! grep -Eq "$expected" "$log"; then
+                echo "the failure does not name the refusal this run expects, for slot 0 of the kernel stage:"
+                tail -40 "$log"
+                exit 1
+              fi
+              if ! grep -q 'an_integer_slice_write_makes_its_state' "$log"; then
+                echo "the failure is not half B's test:"
+                tail -40 "$log"
+                exit 1
+              fi
+              if ! grep -q 'storage_format_input\.rs:' "$log"; then
+                echo "the failure did not come from half B's assertion:"
                 tail -40 "$log"
                 exit 1
               fi
