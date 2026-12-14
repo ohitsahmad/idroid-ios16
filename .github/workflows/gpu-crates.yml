@@ -237,7 +237,7 @@ jobs:
           set +e
           cargo test -p metal2vulkan golden_hashes_match_the_table 2>&1 | tee "$RUNNER_TEMP/base-raw.log"
           set -e
-          grep -v -E '^[[:space:]]*[0-9]{4}-[0-9]{2}-[0-9]{2}T' "$RUNNER_TEMP/base-raw.log" | grep -v -E 'finished in|Running |running [0-9]+ test' > "$RUNNER_TEMP/golden-base.txt"
+          grep -E '^  [^ ]' "$RUNNER_TEMP/base-raw.log" > "$RUNNER_TEMP/golden-base.txt"
           echo "base report: $(wc -l < "$RUNNER_TEMP/golden-base.txt") lines"
           grep -m1 -E 'cell\(s\) changed|is stale' "$RUNNER_TEMP/golden-base.txt" || true
 
@@ -257,7 +257,7 @@ jobs:
           set +e
           cargo test -p metal2vulkan golden_hashes_match_the_table 2>&1 | tee "$RUNNER_TEMP/head-raw.log"
           set -e
-          grep -v -E '^[[:space:]]*[0-9]{4}-[0-9]{2}-[0-9]{2}T' "$RUNNER_TEMP/head-raw.log" | grep -v -E 'finished in|Running |running [0-9]+ test' > "$RUNNER_TEMP/golden-head.txt"
+          grep -E '^  [^ ]' "$RUNNER_TEMP/head-raw.log" > "$RUNNER_TEMP/golden-head.txt"
           echo "head report: $(wc -l < "$RUNNER_TEMP/golden-head.txt") lines"
           if grep -Eq 'and [0-9]+ more' "$RUNNER_TEMP/golden-base.txt" "$RUNNER_TEMP/golden-head.txt"; then
             echo "a report is truncated, so an identical diff would prove nothing:"
