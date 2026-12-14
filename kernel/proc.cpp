@@ -176,21 +176,29 @@ int guest_env(const char* gpath, const char** out) {
         replaced = strncmp(g_guest_env[i], g_guest_env[j], len) == 0;
       if (!replaced) out[n++] = g_guest_env[i];
     }
-    // Where the window server draws without its Metal compositor - an unknown cache, no GPU
-    // host to restore it for, or a host whose window server finds no accelerator
-    // (--gpu-not backboardd) - the guest draws the way the CPU path must: asynchronous
+    // Where the cache's compositor could not be put back - no GPU host at all, or a cache
+    // neither table matches - the whole guest draws the way the CPU path must: asynchronous
     // rendering there is what aborts backboardd on Home-from-app, so it renders
-    // synchronously (upstream's cpuDisplay passes the same for its CPU path). The restored
-    // words are not enough on their own: the restore happens whenever a host is present, so
-    // a window server kept off the accelerator would otherwise run the asynchronous
-    // compositor with no GPU behind it. A --guest-env of the same name still wins.
+    // synchronously (upstream's cpuDisplay passes the same for its CPU path).
+    //
+    // Where a host is present and only the window server is kept off the accelerator
+    // (--gpu-not backboardd), it is the window server alone that draws on the processor: the
+    // flag follows the program's own accelerator, not the cache's state. Every other program
+    // still has a Metal device and keeps the renderer it was built for; giving them the CPU
+    // path's flag instead is what SpringBoard died of in the run that applied it to everyone
+    // (fifteen pids, SIGSEGV within a couple of thousand kernel calls).
+    //
+    // A --guest-env of the same name still wins.
     static const char kSync[] = "CA_DISABLE_ASYNCHRONOUS=1";
     static const char kName[] = "CA_DISABLE_ASYNCHRONOUS=";
     bool named = false;
     for (int i = 0; i < g_nguest_env && !named; ++i)
       named = strncmp(g_guest_env[i], kName, sizeof kName - 1) == 0;
-    if (!named && (loader::metal_compositor() == loader::kCompositorUnknown || gpu::kept_from("backboardd")))
-      out[n++] = kSync;
+    const char* base = strrchr(gpath, '/');
+    base = base ? base + 1 : gpath;
+    bool whole_guest_on_the_cpu = loader::metal_compositor() == loader::kCompositorUnknown;
+    bool this_program_on_the_cpu = gpu::present() && gpu::kept_from(base);
+    if (!named && (whole_guest_on_the_cpu || this_program_on_the_cpu)) out[n++] = kSync;
   }
   if (g_panel_env) out[n++] = g_panel_env;
   return n;
