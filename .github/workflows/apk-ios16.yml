@@ -29,6 +29,10 @@ on:
         description: 'Reuse the iOS guest pieces built by this run id (skips the Mac job). Empty builds them now'
         type: string
         default: ''
+      gpu_run:
+        description: 'Reuse the GPU pieces (Metal bundle, host, Turnip) built by this run id (skips both Mac and driver jobs). Empty builds them now'
+        type: string
+        default: ''
   workflow_call:
     inputs:
       publish:
@@ -45,6 +49,10 @@ on:
         default: macos-26-intel
       guest_run:
         description: 'Reuse the iOS guest pieces built by this run id (skips the Mac job). Empty builds them now'
+        type: string
+        default: ''
+      gpu_run:
+        description: 'Reuse the GPU pieces (Metal bundle, host, Turnip) built by this run id (skips both Mac and driver jobs). Empty builds them now'
         type: string
         default: ''
 
@@ -86,7 +94,10 @@ jobs:
   # pins (that pin is why apk.yml asks for a runner this fork does not have), so the bundle is
   # built with whatever Xcode macos-15 carries; the job says which, so a failure can be read.
   gpu-macos:
-    if: inputs.gpu
+    # Skipped where the caller names a run whose GPU pieces are still there: the bundle is iOS
+    # code built with Xcode, and reusing it is the difference between a two-minute build on
+    # Linux and a Mac that may not be acquired at all.
+    if: inputs.gpu && inputs.gpu_run == ''
     # Xcode 16 (macos-15) has no -std=metal4.0, which reims-vgpu's own build asks for; Xcode 26
     # on macos-26 does. apk.yml pins Xcode 27.2 on its own runner, which is why upstream never
     # meets this. If macos-26 is not available to this repository the job waits in the queue,
@@ -218,7 +229,7 @@ jobs:
   # driver is below the floor. Linux rather than the Mac apk.yml uses: it is the same NDK and
   # meson build, and Linux minutes are the cheap ones.
   gpu-driver:
-    if: inputs.gpu
+    if: inputs.gpu && inputs.gpu_run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -303,15 +314,31 @@ jobs:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
       - uses: actions/download-artifact@v8
-        if: inputs.gpu
+        if: inputs.gpu && inputs.gpu_run == ''
         with:
           name: apk-gpu-macos
           path: build/gpu
       - uses: actions/download-artifact@v8
-        if: inputs.gpu
+        if: inputs.gpu && inputs.gpu_run == ''
         with:
           name: apk-gpu-driver
           path: build/gpu/driver
+      - uses: actions/download-artifact@v8
+        if: inputs.gpu && inputs.gpu_run != ''
+        with:
+          name: apk-gpu-macos
+          path: build/gpu
+          run-id: ${{ inputs.gpu_run }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+      - uses: actions/download-artifact@v8
+        if: inputs.gpu && inputs.gpu_run != ''
+        with:
+          name: apk-gpu-driver
+          path: build/gpu/driver
+          run-id: ${{ inputs.gpu_run }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
       - name: The GPU pieces are all here
         if: inputs.gpu
         run: |
