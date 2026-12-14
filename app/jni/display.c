@@ -79,14 +79,35 @@ static void set_rate(ASurfaceTransaction* t) {
   g_rate_set = g_rate;
 }
 
-static void send_released(int fd, uint32_t seq) {
-  struct DisplayPacket p = {kDisplayReleased, seq, 0, 0, 0};
-  send(fd, &p, sizeof p, MSG_NOSIGNAL);
+static void send_released(int fd, uint32_t seq, int fence) {
+  struct DisplayPacket p = {kDisplayReleased, seq, fence >= 0 ? kDisplayReleaseFence : 0, 0, 0};
+  if (fence < 0) {
+    send(fd, &p, sizeof p, MSG_NOSIGNAL);
+    return;
+  }
+  struct iovec iov = {&p, sizeof p};
+  struct msghdr msg = {0};
+  _Alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(int))] = {0};
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_control = control;
+  msg.msg_controllen = sizeof control;
+  struct cmsghdr* c = CMSG_FIRSTHDR(&msg);
+  c->cmsg_level = SOL_SOCKET;
+  c->cmsg_type = SCM_RIGHTS;
+  c->cmsg_len = CMSG_LEN(sizeof(int));
+  memcpy(CMSG_DATA(c), &fence, sizeof fence);
+  sendmsg(fd, &msg, MSG_NOSIGNAL);
 }
 
 static void send_showing(void) {  // g_lock held
   if (g_client < 0) return;
-  struct DisplayPacket p = {kDisplayShowing, g_layer != NULL, 0, 0, 0};
+  // Version 1, without release-fence support: this app waits out the release fence in
+  // on_complete instead of forwarding it through ASurfaceTransaction_setBufferWithRelease,
+  // so the host does not mark frames for forwarded fences. The version itself is not
+  // optional: the host requires it and treats a version 0 app as having no surface, which
+  // drops every frame to the copied panel link.
+  struct DisplayPacket p = {kDisplayShowing, g_layer != NULL, 0, kDisplayVersion, 0};
   send(g_client, &p, sizeof p, MSG_NOSIGNAL);
 }
 
@@ -102,16 +123,28 @@ struct Shown {
 static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   struct Shown* shown = context;
   int fence = ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, shown->layer->control);
+  int forward = -1;  // a fence handed to the host instead of waited out here
   if (fence >= 0) {
     struct pollfd p = {fence, POLLIN, 0};
-    poll(&p, 1, 1000);
-    close(fence);
+    int ready;
+    do
+      ready = poll(&p, 1, 1000);
+    while (ready < 0 && errno == EINTR);
+    if (ready > 0 && (p.revents & POLLIN)) {
+      close(fence);
+    } else {
+      // Not signalled in time: a release with flags 0 would tell the host the frame is
+      // already safe to reuse, which it is not yet. Forward the fence instead; the host
+      // releases the image on it.
+      forward = fence;
+    }
   }
   pthread_mutex_lock(&g_lock);
   if (shown->replaced && shown->generation == g_generation && g_client >= 0)
-    send_released(g_client, shown->replaced_seq);
+    send_released(g_client, shown->replaced_seq, forward);
   layer_drop(shown->layer);
   pthread_mutex_unlock(&g_lock);
+  if (forward >= 0) close(forward);  // sendmsg duplicated it for the host
   free(shown);
 }
 
@@ -127,7 +160,7 @@ static void set_shown(ASurfaceTransaction* t) {
 static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int fence, uint32_t seq) {
   if (!g_layer) {
     if (fence >= 0) close(fence);
-    if (buffer && g_client >= 0) send_released(g_client, seq);
+    if (buffer && g_client >= 0) send_released(g_client, seq, -1);
     return;
   }
   ASurfaceTransaction* t = ASurfaceTransaction_create();
@@ -218,7 +251,7 @@ static void serve(int fd) {
         apply(b->buffer, b->width, b->height, fence, p.c);
       } else {
         if (fence >= 0) close(fence);
-        send_released(fd, p.c);
+        send_released(fd, p.c, -1);
       }
       pthread_mutex_unlock(&g_lock);
     } else {
@@ -278,7 +311,7 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
   }
   g_rate_set = 0;  // a new layer has no rate yet
   // The frame that was on the old layer went with it.
-  if (g_on_screen && g_client >= 0) send_released(g_client, g_on_screen_seq);
+  if (g_on_screen && g_client >= 0) send_released(g_client, g_on_screen_seq, -1);
   g_on_screen = 0;
   send_showing();
   if (!g_started) {
