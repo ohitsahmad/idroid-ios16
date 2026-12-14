@@ -1,0 +1,59 @@
+From 775fb2be212d2dc3b8d230846e733a431faca075 Mon Sep 17 00:00:00 2001
+From: ahmadthetech <ahmadwebcreator@gmail.com>
+Date: Mon, 14 Dec 2026 09:08:14 +0500
+Subject: [PATCH] bundle: the tensor and log-state methods answer for a guest
+ that has them
+
+Both answer RGFX_UNSUPPORTED on paths only a newer guest reaches, and both name a
+Metal error domain only a newer guest's Metal exports: MTLTensorDomain (26) and
+MTLLogStateErrorDomain (18). The bundle links with -undefined dynamic_lookup, so on
+an older phone those are not a link error but a dyld one at load, which is a black
+screen.
+
+Guarded on the deployment target instead: a build for a guest of 26 and later keeps
+them, and a build for an older one leaves them out, where nothing can call them.
+---
+ guest/bundle/src/RgfxMetalDevice+Unsupported.mm | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/guest/bundle/src/RgfxMetalDevice+Unsupported.mm b/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
+index 536562b..c44bccb 100644
+--- a/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
++++ b/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
+@@ -90,6 +90,10 @@ NSError *metal4Refusal()
+ 	return nil;
+ }
+ 
++// The guest's own Metal is the one these answer for, and a guest older than 26 has no tensors
++// at all: its Metal has neither the API nor MTLTensorDomain, so the methods would name a symbol
++// the phone's framework does not export and the bundle would not load there.
++#if !defined(__IPHONE_OS_VERSION_MIN_REQUIRED) || __IPHONE_OS_VERSION_MIN_REQUIRED >= 260000
+ - (id<MTLTensor>)newTensorWithDescriptor:(MTLTensorDescriptor *)descriptor
+                                    error:(NSError **)error
+ {
+@@ -104,6 +108,7 @@ NSError *metal4Refusal()
+ 	RGFX_UNSUPPORTED_ERROR_IN(error, "tensors", MTLTensorDomain, MTLTensorErrorInternalError);
+ 	return nil;
+ }
++#endif
+ 
+ // --- counters and shader logging ------------------------------------------------------
+ 
+@@ -116,6 +121,9 @@ NSError *metal4Refusal()
+ 	return nil;
+ }
+ 
++// Shader log states are 18 and later, for the same reason: an older guest's Metal has no
++// MTLLogStateErrorDomain to name.
++#if !defined(__IPHONE_OS_VERSION_MIN_REQUIRED) || __IPHONE_OS_VERSION_MIN_REQUIRED >= 180000
+ - (id<MTLLogState>)newLogStateWithDescriptor:(MTLLogStateDescriptor *)descriptor
+                                        error:(NSError **)error
+ {
+@@ -123,6 +131,7 @@ NSError *metal4Refusal()
+ 	                          MTLLogStateErrorDomain, MTLLogStateErrorInvalid);
+ 	return nil;
+ }
++#endif
+ 
+ // --- the Metal 4 API ---------------------------------------------------------------------
+ 
