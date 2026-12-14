@@ -178,6 +178,19 @@ jobs:
             [ -e "$p" ] || miss="$miss $p"
           done
           if [ -n "$miss" ]; then echo "::error::the Mac did not build:$miss"; exit 1; fi
+      - name: No Metal name his iOS 16 does not export
+        run: |
+          # The bundle links with -undefined dynamic_lookup, so a Metal name the iOS 16
+          # framework does not export is not a link error: dyld binds it when the bundle loads
+          # and a missing one is a black screen on the phone. Fail here instead.
+          syms=$(nm -u build/gpu/bundle/reims-graphics.bundle/reims-graphics 2>/dev/null || true)
+          bad=$(printf '%s\n' "$syms" | grep -E '_MTLTensor|_MTLLogState|_MTL4|_MTLResidencySet|_MTLForwardProgress' || true)
+          if [ -n "$bad" ]; then
+            printf '%s\n' "$bad"
+            echo "::error::the bundle names a Metal symbol iOS 16 does not export"
+            exit 1
+          fi
+          echo "no post-iOS-16 Metal symbol is named by the bundle"
       - uses: actions/upload-artifact@v7
         with:
           name: apk-gpu-macos
