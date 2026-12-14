@@ -35,4 +35,29 @@ typedef NS_ENUM(NSUInteger, MTLDeviceLocation) {
 	MTLDeviceLocationUnspecified = NSUIntegerMax,
 };
 
+// Four Metal names the bundle uses that this SDK does not declare: the sources are written
+// against the iOS 27 SDK (their own RgfxSdkCompat.h says as much for macOS 27), and the runner's
+// newest is 26.5. Every use is either behind respondsToSelector: or on a path that answers
+// RGFX_UNSUPPORTED, so declaring them changes nothing a device sees; they are only what the
+// compiler needs to read the file. Off when the SDK is 27 or newer, which declares them itself.
+#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED < 270000
+// A compute pipeline's forward-progress promise: Automatic (0) and Weak (1) are the two the
+// sources name, the guest answering 1 where its descriptor says 0.
+typedef NS_ENUM(NSInteger, MTLForwardProgressUsage) {
+	MTLForwardProgressUsageAutomatic = 0,
+	MTLForwardProgressUsageWeak = 1,
+};
+@interface MTLComputePipelineDescriptor (RgfxIOSCompat)
+@property (readonly) MTLForwardProgressUsage forwardProgressUsage;
+@end
+// A texture view's lowest level, which the sources read only when the descriptor answers for it.
+@interface MTLTextureViewDescriptor (RgfxIOSCompat)
+@property (readonly) float minLOD;
+@end
+// A tensor's plane, and the attachments a tensor is made over: both only ever appear in a
+// signature of a method that answers RGFX_UNSUPPORTED("tensors").
+typedef NSInteger MTLTensorPlaneType;
+@class MTLTensorBufferAttachments;
+#endif
+
 #endif
