@@ -1,0 +1,74 @@
+From cb3f4815c873c3f6daabc37d8f4f4ff157dbf8a3 Mon Sep 17 00:00:00 2001
+From: ohitsahmad <danish56789123@gmail.com>
+Date: Mon, 14 Dec 2026 07:45:38 +0500
+Subject: [PATCH] tests: the A07's Mali-G57 MC2, as its log refused it, against
+ both floors
+
+A phone's GPU can be under the floor for two things alone: no shaderOutputLayer, and compute
+workgroups of 512 rather than 1024. The floor refuses it and names those; the small floor
+takes it, and the layer output stays off rather than being asked of the device.
+
+The device is the A07's own numbers, from its gpu-host log: the six features and the three
+limits it refused. A change to either floor's list shows up here rather than on the phone.
+
+Upstream-Status: Pending
+Signed-off-by: ohitsahmad <danish56789123@gmail.com>
+---
+ .../metal2vulkan-runtime/src/tests/floor.rs   | 44 +++++++++++++++++++
+ 1 file changed, 44 insertions(+)
+
+diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
+index 7ed9c4af8..959dee1b1 100644
+--- a/crates/metal2vulkan-runtime/src/tests/floor.rs
++++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
+@@ -2941,3 +2941,47 @@ fn shader_tile_image_color_read_requires_feedback_loop_and_coherent_acceleration
+     let no_loop = decide(&device).unwrap_or_else(|below| panic!("{below}"));
+     assert!(!no_loop.tile_image_color_read);
+ }
++
++/// His SM-A075F's Mali-G57 MC2, as his own log refused it: the six features and the three
++/// limits. Everything else is a device at the floor.
++fn a_mali_g57_as_the_a07_reports_it() -> Queried {
++    let mut device = at_the_floor();
++    device.features.robustness2.robust_image_access2 = vk::FALSE;
++    device.features.core.shader_clip_distance = vk::FALSE;
++    device.features.core.shader_tessellation_and_geometry_point_size = vk::FALSE;
++    device.features.vulkan12.shader_output_layer = vk::FALSE;
++    device.features.core.multi_viewport = vk::FALSE;
++    device.features.core.vertex_pipeline_stores_and_atomics = vk::FALSE;
++    device.limits.max_compute_work_group_invocations = 512;
++    device.limits.max_compute_work_group_size = [512, 512, 512];
++    device
++}
++
++#[test]
++fn report_the_a07_against_both_floors() {
++    let device = a_mali_g57_as_the_a07_reports_it();
++    match crate::floor::decide_under(&device, false) {
++        Ok(_) => println!("FLOOR: ACCEPTED"),
++        Err(below) => {
++            let named: Vec<String> = below.missing.iter().map(|m| format!("{m:?}")).collect();
++            println!("FLOOR: REFUSED, {} items", named.len());
++            for n in named {
++                println!("  {n}");
++            }
++        }
++    }
++    match crate::floor::decide_under(&device, true) {
++        Ok(_) => println!("SMALL FLOOR: ACCEPTED"),
++        Err(below) => {
++            let named: Vec<String> = below.missing.iter().map(|m| format!("{m:?}")).collect();
++            println!("SMALL FLOOR: REFUSED, {} items", named.len());
++            for n in named {
++                println!("  {n}");
++            }
++        }
++    }
++    assert!(
++        crate::floor::decide_under(&device, true).is_ok(),
++        "the small floor must take the A07"
++    );
++}
+-- 
+2.34.1
+
