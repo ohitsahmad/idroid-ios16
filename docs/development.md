@@ -147,6 +147,17 @@ host scripts. To add a new patch to the shared cache:
    On a device, point `-patch-only` at
    `root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld`.
 
+**A patch that must not apply where the GPU's host runs needs a counterpart in the kernel.**
+`ikernel` puts the original instructions back in its own copy of the pages when a GPU host is
+present (`restore_metal_compositor()` in `kernel/loader.cpp`), so the guest composites with Metal
+instead of the CPU. That table is per cache: iOS 27's takes three words (`AccelServer::renderer()`
+and `CAMetalContextCreate`), iOS 16.6.1's takes two (`CAMetalContextCreate` at `0x18865C6F8`). A
+patch added to `codePatches` without an entry there stays applied on a device whose GPU works. The
+kernel logs one line per boot saying which cache it found and how many words it put back; where it
+cannot tell (an unknown cache, or no `--gpu` host at all) it also adds
+`CA_DISABLE_ASYNCHRONOUS=1` to every guest program's environment (`kernel/proc.cpp`), because
+asynchronous rendering on a CPU compositor aborts `backboardd` when the user goes Home.
+
 ## Profiling helpers
 
 - `scripts/guest-ps.sh` — runs on device; lists live guest processes with host PID, name,

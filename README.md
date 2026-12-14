@@ -51,15 +51,54 @@ Honest state as of the last boot test:
 | Guest user space | Works. 48 processes: launchd, SpringBoard, backboardd, runningboardd, usermanagerd, notifyd, lsd and the rest. Notify is proven end to end. |
 | Display | **The path works, the picture does not.** backboardd opens the framebuffer shim, answers 1170x2532 and 460 ppi, and presents eleven swaps a boot; the panel link receives what it presents and per-present pixel snapshots prove it. What it presents is backboardd's own buffer holding the Apple logo and then a black frame. The guest itself draws real content: PosterBoard renders a full 1170x2532 wallpaper into surface 24, which the display is never asked to show. Cause: on 16 the window server's `renderer()` resolves to NULL, because the `sw_renderer` patch the iOS 27 build makes has no counterpart in the 16 build yet. A null renderer clears its destination and draws nothing, silently. |
 | Home Screen | **Not reached, and the reason is now named.** SpringBoard starts and posts `finishedstartup`, and keeps working after it: FrontBoard bootstrap services, the icon cache, workspace transactions, notification icons. The screen stays on the logo because the window server has no renderer, not because SpringBoard is stuck. The open question is which symbol 16 uses to pick its renderer; `scripts/ca-scan.py` prints the candidates. |
-| Audio | **Works as far as the boot needs.** `mediaserverd` used to abort on `FigPreloadShaders` -> `+[PTDisparityPostProcessing prewarmForMediaserverd]` -> `setComputeFunction:` -> a Metal assert, because there is no Metal device; a cache patch returns at once from the three `prewarmForMediaserverd` methods, and the next boot ran one `mediaserverd` for the whole window instead of six. |
+| Audio | **Works as far as the boot needs.** `mediaserverd` used to abort on `FigPreloadShaders` -> `+[PTDisparityPostProcessing prewarmForMediaserverd]` -> `setComputeFunction:` -> a Metal assert, because there is no Metal device; a cache patch returns at once from the three `prewarmForMediaserverd` methods, and the next boot ran one `mediaserverd` for the whole window instead of six. On the phone it still aborts, on a different set of pipelines; see [On the target phone](#on-the-target-phone). |
 | Bluetooth | **Fixed.** `bluetoothd` used to abort four or five times a boot on libxpc's `Configuration error: failed to fetch our own audit token`, because `task_info`'s `TASK_AUDIT_TOKEN` failed for a task port the kernel no longer knew. It now answers for the calling process; the next boot ran one `bluetoothd` with zero aborts. |
-| Device boot on real hardware | **Never done.** No build of this fork has been run on the phone. |
+| Device boot (the target phone) | **Done, and the picture is what is missing.** v0.0.2 installs and boots the guest on the phone: `ikernel` starts it, the GPU's host takes the device's own driver and listens, and the guest's Metal work reaches it and compiles. No frame reaches the panel link, `mediaserverd` aborts repeatedly, and the guest restarts itself. See [On the target phone](#on-the-target-phone). |
 
-The boot test also reports a 1170x2532 display rather than the target device's 720x1600 panel, so the device
-description needs the real geometry before a device boot means anything.
+The boot test also reports a 1170x2532 display rather than the target device's 720x1600 panel. The
+guest boots on the phone with that geometry wrong, so the device description still needs the real
+numbers, but nothing now waits on them.
 
 Working notes, including the exact firmware members, cache offsets and the ordered plan for the
 SpringBoard-side work, are in [PORTING-IOS16.md](PORTING-IOS16.md).
+
+## On the target phone
+
+The app runs on the phone it was ported for, and the graphics stack gets further than the screen
+shows.
+
+**What works.** The app installs, the firmware prepares, `ikernel` starts the guest, and the GPU's
+host takes the device's own driver and listens: the guest's Metal work reaches the translator and
+pipelines compile. The guest's processes come up as they do on CI.
+
+**What is unproven.** Nothing the guest renders reaches the screen. Two candidates, neither
+confirmed on the phone:
+
+- the guest's window server has no Metal context, because `fwprep` patches `CAMetalContextCreate`
+  to return NULL on 16.6.1 and the kernel's restore pass knew only iOS 27's addresses (fixed on
+  this branch; whether 16's window server then asks for a real renderer is the next question);
+- the app's display shim sends its display state as protocol version 0 (`app/jni/display.c`)
+  while the host requires version 1 (`gpu/host/display_out.hpp`), which would make the host drop
+  every frame. This is read from the code, not seen on the phone.
+
+**What is open.** `mediaserverd` aborts a dozen times a boot. The pipeline names in the log,
+`fragmentTransformYUV` and `H13FastPostDemosaicProc::postDemosaicProcStage_dotFix`, come from
+video processing (`NRFV3.bundle` carries the second), not from the Portrait camera prewarms this
+fork patches out, so those three patches cannot stop it. Each abort takes the session down and the
+guest restarts itself: black screen, then Apple's logo again. The log exported after a restart holds
+only the boot after the death, so the abort has not been caught yet.
+
+### Capturing a failure
+
+Both logs are short-lived on purpose, so take them before touching the app again:
+
+- `files/ikernel.log` is opened for writing at every boot, so it holds the current boot only.
+- `files/gpu-host.log` is deleted each time a host is launched.
+- The guest's crash reports survive in `root/private/var/mobile/Library/Logs/CrashReporter` and
+  `root/private/var/root/Library/Logs/CrashReporter`, 30 newest each.
+- **Settings → Share logs** packs the two logs, `ikernel.args`/`ikernel.run`/`gpu-host.args`, the
+  firmware preparation's logs, the app's logcat and those crash reports into one ZIP.
+- A guest restart is a new log: export right after the screen goes black, not after the next boot.
 
 ## What this fork changes from upstream
 
@@ -84,11 +123,20 @@ SpringBoard-side work, are in [PORTING-IOS16.md](PORTING-IOS16.md).
   mapping that is 12,677,032 rewritten slots, every one a cache address afterwards. iOS 27 uses
   version 5, so the pass now takes whichever version a mapping carries.
 - **Code patches are per firmware version**, chosen from the main file's `osVersion` at 0x16c.
-  `CAMetalContextCreate` on 16.6.1 is found by symbol in `.symbols` and patched to return NULL, and
-  a full cache prepares with it. **Still open:** the redirect from QuartzCore's hardware renderer to
-  the software renderer has no known site on 16 yet, because iOS 16 has no `AccelServer` symbol and
-  the obvious function is already a stub. `kernel/loader.cpp` keeps 27's addresses and leaves the CPU
-  path alone when they do not match.
+  `CAMetalContextCreate` on 16.6.1 is found by symbol in `.symbols` and patched to return NULL at
+  `0x18865C6F8`, so the guest is given no Metal context; a full cache prepares with it. **Still
+  open:** the redirect from QuartzCore's hardware renderer to the software renderer has no known
+  site on 16, because iOS 16 has no `AccelServer` symbol and the address `fwprep` names as
+  `CA::WindowServer::Server::renderer()` (`0x1887E42EC`) is already `mov x0, #0; ret` in the cache
+  as shipped.
+- **The kernel puts those words back where the GPU's host runs.** `restore_metal_compositor()`
+  (`kernel/loader.cpp`) restores iOS 27's three words or iOS 16.6.1's two, whichever cache it finds,
+  so the window server has a Metal context instead of the CPU path. It logs which cache it found and
+  how many words it put back, and keeps that state as patched, intact or unknown. Where the state is
+  unknown (a cache it does not recognise, or no `--gpu` host at all), every guest program's
+  environment carries `CA_DISABLE_ASYNCHRONOUS=1` (`kernel/proc.cpp`): asynchronous rendering on a
+  CPU compositor aborts backboardd when the user goes Home, which is why upstream's CPU path passes
+  the same.
 
 **The kernel**
 
@@ -145,7 +193,7 @@ The same shape as upstream, with the target phone in mind.
 
 | Document | Contents |
 | --- | --- |
-| [PORTING-IOS16.md](PORTING-IOS16.md) | Working notes for this port: firmware members, cache layout, what is done, what is open, and the ordered SpringBoard-side plan. |
+| [PORTING-IOS16.md](PORTING-IOS16.md) | Working notes for this port: firmware members, cache layout, what is done, what is open, the display's history, and what the device boot showed. |
 | [docs/architecture.md](docs/architecture.md) | Upstream's system internals: `ikernel`, the shared arena, the IOKit registry, display and audio. |
 | [docs/building.md](docs/building.md) | Building from source and deploying from a computer. |
 | [docs/development.md](docs/development.md) | Tests, `ikernel` options, remote panel and audio tools, debugging. |

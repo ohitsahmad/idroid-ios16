@@ -1145,3 +1145,62 @@ entry in `codePatches` pointing 16's window server at the software renderer it a
 Two things not to do. Do not hand PosterBoard's surface to the display to make the screen look
 right: the guest is not asking for that layer, and it would hide the real bug. And do not claim a
 Home Screen from a changed pixel hash; the frames get looked at.
+
+## 2026-12-14: on the phone, and the compositor's missing half
+
+The port runs on the phone it was written for (v0.0.2, `v0.0.2-ios16-gpu`), so the graphics question
+moved from CI to hardware.
+
+**What the device showed.** The app installs and boots: `ikernel` starts the guest, the GPU's host
+takes the device's own driver and listens, and the guest's Metal work reaches the translator and
+compiles. No frame reaches the panel link. `mediaserverd` aborted 13 times in that boot, and the
+guest restarted itself: black, then Apple's logo.
+
+**The compositor: 16 is patched by design, and the kernel did not put it back.**
+`tools/fwprep/cache.go` patches iOS 16.6.1 at `0x18865C6F8` — `CAMetalContextCreate`, found by name
+in the cache's `.symbols` — to `mov x0, #0; ret`, so the guest is handed no Metal context. In the
+raw 16.6.1 cache that address is `pacibsp; stp x20, x19, [sp, #-0x20]!; stp x29, x30, [sp, #0x10]`,
+and the function is called from six places inside QuartzCore: a real function being suppressed, not
+a stub. `kernel/loader.cpp` puts `fwprep`'s words back when a GPU host is present, but its table held
+iOS 27's addresses only, so on 16 the patch stayed: a GPU host, a working translator, and a guest
+with no Metal context.
+
+**The fix.** `restore_metal_compositor()` now carries a second table for 16.6.1 — two words at
+`0x18865C6F8` and `0x18865C6FC` — and restores whichever table matches, logging which cache it found
+and how many words it put back. Its state is one of three: patched (words put back), intact (the
+cache already carries the originals) or unknown (neither table matched). The words were read out of
+the raw cache, not guessed: `0x18865C6F8` is `0xD503237F` (`pacibsp`), `0x18865C6FC` is `0xA9BE4FF4`
+(`stp x20, x19, [sp, #-0x20]!`).
+
+**The guard.** Where the state is unknown — no GPU host at all, or a cache the kernel does not
+recognise — every guest program's environment now carries `CA_DISABLE_ASYNCHRONOUS=1`
+(`kernel/proc.cpp`), unless `--guest-env` already names it. Upstream passes the same for its CPU
+path, because asynchronous rendering on a CPU compositor aborts backboardd when the user goes Home.
+The app's CPU path (no GPU host) also passes `--refresh` now, which only the host path did before.
+
+**The camera prewarms are applied, and they are not what aborts.** `codePatches` returns three
+`prewarmForMediaserverd` methods in `Portrait.framework` at once
+(`0x1C2D40A44`, `0x1C2D3FCD0`, `0x1C2D72348`). Checked against the raw 16.6.1 cache: all three
+addresses fall inside `Portrait`'s mapping in `dyld_shared_cache_arm64e.21`, and each carries a
+function prologue (`pacibsp; sub sp, sp, ...`), so each patch has a word to replace and none is
+skipped. The pipelines in the device log are somebody else's: `H13FastPostDemosaicProc::
+postDemosaicProcStage_dotFix` is a string inside
+`/System/Library/VideoProcessors/NRFV3.bundle/NRFV3`, and `fragmentTransformYUV` appears nowhere in
+the cache at all, so it comes from a Metal library on the root filesystem. Both are video
+processing, built at runtime by a bundle the camera prewarms do not touch. That is the next patch
+site to find, and it is not one of the three already there.
+
+**What is still unproven.** Restoring the Metal context gives the window server something to ask
+for; whether 16's `renderer()` then returns a real renderer is another question, and the address
+`fwprep` names as `CA::WindowServer::Server::renderer()` (`0x1887E42EC`) is already `mov x0, #0;
+ret` in the shipped cache. Second candidate, read from the code and not seen on the phone: the app's
+display shim sends its display state as protocol version 0 (`app/jni/display.c`, `send_showing`),
+while the host requires version 1 (`gpu/host/display_out.hpp`, `compatible = p.c == kDisplayVersion`),
+which sets `showing_` false and drops every frame.
+
+**Capturing the next one.** `files/ikernel.log` is truncated at every boot and `files/gpu-host.log`
+is deleted at every launch, so a guest restart leaves no trace in either. **Settings → Share logs**
+packs both, `ikernel.args`, `ikernel.run`, `gpu-host.args`, the firmware preparation's logs, the
+app's logcat and the guest's crash reports (`root/private/var/mobile/Library/Logs/CrashReporter`,
+`root/private/var/root/Library/Logs/CrashReporter`, 30 newest each, 1 MB tails) into one ZIP.
+Export right after the screen goes black, not after the next boot.
