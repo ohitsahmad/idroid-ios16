@@ -1194,9 +1194,12 @@ site to find, and it is not one of the three already there.
 for; whether 16's `renderer()` then returns a real renderer is another question, and the address
 `fwprep` names as `CA::WindowServer::Server::renderer()` (`0x1887E42EC`) is already `mov x0, #0;
 ret` in the shipped cache. Second candidate, read from the code and not seen on the phone: the app's
-display shim sends its display state as protocol version 0 (`app/jni/display.c`, `send_showing`),
+display shim sent its display state as protocol version 0 (`app/jni/display.c`, `send_showing`),
 while the host requires version 1 (`gpu/host/display_out.hpp`, `compatible = p.c == kDisplayVersion`),
-which sets `showing_` false and drops every frame.
+which set `showing_` false and dropped every frame. `send_showing` now sends `kDisplayVersion` (1)
+and declares release-fence support: `on_complete` forwards a timed-out release fence on the `IDRL`
+packet instead of acknowledging the frame as already safe. Whether that alone brings a picture is
+still unproven on the phone, and the `renderer()` question above remains.
 
 **Capturing the next one.** `files/ikernel.log` is truncated at every boot and `files/gpu-host.log`
 is deleted at every launch, so a guest restart leaves no trace in either. **Settings → Share logs**

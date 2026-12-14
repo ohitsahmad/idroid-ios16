@@ -77,9 +77,10 @@ confirmed on the phone:
 - the guest's window server has no Metal context, because `fwprep` patches `CAMetalContextCreate`
   to return NULL on 16.6.1 and the kernel's restore pass knew only iOS 27's addresses (fixed on
   this branch; whether 16's window server then asks for a real renderer is the next question);
-- the app's display shim sends its display state as protocol version 0 (`app/jni/display.c`)
-  while the host requires version 1 (`gpu/host/display_out.hpp`), which would make the host drop
-  every frame. This is read from the code, not seen on the phone.
+- the app's display shim sent its display state as protocol version 0 (`app/jni/display.c`)
+  while the host requires version 1 (`gpu/host/display_out.hpp`), which made the host drop every
+  frame. `send_showing` now sends version 1; whether the picture then reaches the panel is
+  still read from the code, not seen on the phone.
 
 **What is open.** `mediaserverd` aborts a dozen times a boot. The pipeline names in the log,
 `fragmentTransformYUV` and `H13FastPostDemosaicProc::postDemosaicProcStage_dotFix`, come from
