@@ -25,6 +25,10 @@ on:
         description: 'Mac runner for the GPU pieces. macos-15 has Xcode 16, whose Metal toolchain has no -std=metal4.0; macos-26 does. Intel labels are the pool that is actually acquired'
         type: string
         default: macos-26-intel
+      guest_run:
+        description: 'Reuse the iOS guest pieces built by this run id (skips the Mac job). Empty builds them now'
+        type: string
+        default: ''
   workflow_call:
     inputs:
       publish:
@@ -39,12 +43,19 @@ on:
         description: 'Mac runner for the GPU pieces. macos-15 has Xcode 16, whose Metal toolchain has no -std=metal4.0; macos-26 does. Intel labels are the pool that is actually acquired'
         type: string
         default: macos-26-intel
+      guest_run:
+        description: 'Reuse the iOS guest pieces built by this run id (skips the Mac job). Empty builds them now'
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
   guest:
+    # Skipped where the caller names a run whose guest pieces are still there: they are iOS
+    # binaries built with Xcode, and nothing this port has changed since they were built.
+    if: inputs.guest_run == ''
     # Intel, not arm64: the arm64 macOS pool is not being acquired (every job asked for it is
     # cancelled after 15 minutes with "The job was not acquired by Runner of type hosted"), and
     # the Intel pool is a separate one that this repository already builds on elsewhere
@@ -257,7 +268,7 @@ jobs:
   apk:
     needs: [guest, gpu-macos, gpu-driver]
     # The GPU jobs are skipped when gpu is false, and a skipped need must not skip this one.
-    if: always() && needs.guest.result == 'success' && (needs.gpu-macos.result == 'success' || needs.gpu-macos.result == 'skipped') && (needs.gpu-driver.result == 'success' || needs.gpu-driver.result == 'skipped')
+    if: always() && (needs.guest.result == 'success' || needs.guest.result == 'skipped') && (needs.gpu-macos.result == 'success' || needs.gpu-macos.result == 'skipped') && (needs.gpu-driver.result == 'success' || needs.gpu-driver.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -279,9 +290,18 @@ jobs:
           go-version-file: tools/fwprep/go.mod
           cache-dependency-path: tools/fwprep/go.sum
       - uses: actions/download-artifact@v8
+        if: inputs.guest_run == ''
         with:
           name: apk-guest-ios16
           path: build
+      - uses: actions/download-artifact@v8
+        if: inputs.guest_run != ''
+        with:
+          name: apk-guest-ios16
+          path: build
+          run-id: ${{ inputs.guest_run }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
       - uses: actions/download-artifact@v8
         if: inputs.gpu
         with:
