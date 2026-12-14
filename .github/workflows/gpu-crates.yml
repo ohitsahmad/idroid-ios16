@@ -174,3 +174,89 @@ jobs:
         env:
           RUSTFLAGS: --cfg m2v_cpu_icd
         run: cargo test -p metal2vulkan -p metal2vulkan-runtime
+
+  # The golden table is the proof that nothing that compiled before lowers differently. The
+  # committed table is stale by the fork's own patches (its semantics line says 2432, the tree
+  # says 2435), so blessing at the head would swallow any change this series makes. This job
+  # brackets it instead: bless at 0045, the tree before this series, then bless at the head, and
+  # fail if the two tables differ. An empty diff means the series moves no cell the base had.
+  golden-delta:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tools a bless needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q mesa-vulkan-drivers libvulkan1 vulkan-validationlayers spirv-tools
+          curl -sSfL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 21
+          as=$(command -v llvm-as-21 || command -v llvm-as)
+          echo "METAL2VULKAN_LLVM_AS=$as" >> "$GITHUB_ENV"
+          command -v llvm-as || sudo ln -sf "$as" /usr/local/bin/llvm-as
+          "$as" --version
+
+      - name: Rust, at the toolchain the tree pins
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          . "$HOME/.cargo/env"
+          git clone -q "$(awk '$1=="metal2vulkan"{print $2}' gpu/sources.lock)" work/src/metal2vulkan
+          git -C work/src/metal2vulkan checkout -q "$(awk '$1=="metal2vulkan"{print $3}' gpu/sources.lock)"
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' work/src/metal2vulkan/rust-toolchain.toml)
+          echo "toolchain: $channel"
+          rustup toolchain install "$channel" --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Apply the series up to 0045, bless, keep that table
+        working-directory: work/src/metal2vulkan
+        env:
+          RUSTFLAGS: --cfg m2v_cpu_icd
+        run: |
+          set -euo pipefail
+          git config user.name "ci"
+          git config user.email "ci@localhost"
+          for patch in "$GITHUB_WORKSPACE"/gpu/patches/metal2vulkan/*.patch; do
+            number=$(basename "$patch" | cut -c1-4)
+            [ "$((10#$number))" -le 45 ] || continue
+            git am "$patch"
+          done
+          cargo test -p metal2vulkan --all-features -- --ignored bless_golden_hashes
+          cp crates/metal2vulkan/tests/golden_hashes.tsv "$RUNNER_TEMP/golden-base.tsv"
+          echo "base table: $(wc -l < "$RUNNER_TEMP/golden-base.tsv") lines"
+          git checkout -- crates/metal2vulkan/tests/golden_hashes.tsv
+
+      - name: Apply the rest of the series, bless, diff
+        working-directory: work/src/metal2vulkan
+        env:
+          RUSTFLAGS: --cfg m2v_cpu_icd
+        run: |
+          set -euo pipefail
+          git config user.name "ci"
+          git config user.email "ci@localhost"
+          for patch in "$GITHUB_WORKSPACE"/gpu/patches/metal2vulkan/*.patch; do
+            number=$(basename "$patch" | cut -c1-4)
+            [ "$((10#$number))" -gt 45 ] || continue
+            git am "$patch"
+          done
+          cargo test -p metal2vulkan --all-features -- --ignored bless_golden_hashes
+          cp crates/metal2vulkan/tests/golden_hashes.tsv "$RUNNER_TEMP/golden-head.tsv"
+          if diff -u "$RUNNER_TEMP/golden-base.tsv" "$RUNNER_TEMP/golden-head.tsv" > "$RUNNER_TEMP/golden.diff"; then
+            echo "the series moves no cell the base had"
+          else
+            echo "the series moves cells the base already had:"
+            head -200 "$RUNNER_TEMP/golden.diff"
+            exit 1
+          fi
+
+      - name: The two tables
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-tables
+          path: |
+            ${{ runner.temp }}/golden-base.tsv
+            ${{ runner.temp }}/golden-head.tsv
+            ${{ runner.temp }}/golden.diff
+          if-no-files-found: warn
