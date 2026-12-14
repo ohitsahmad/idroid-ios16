@@ -62,7 +62,9 @@ jobs:
         run: |
           sudo apt-get update -q
           # lavapipe is the Vulkan device the runtime's own tests run on upstream.
-          sudo apt-get install -y -q mesa-vulkan-drivers libvulkan1
+          sudo apt-get install -y -q mesa-vulkan-drivers libvulkan1 vulkan-validationlayers
+          # the runtime tests refuse to run without the Khronos validation layer
+          ls /usr/share/vulkan/explicit_layer.d/ /usr/share/vulkan/implicit_layer.d/ 2>/dev/null || true
           # The fixtures are LLVM 21 text: README.md, "A .ll input is assembled with llvm-as
           # (LLVM 21 or newer)". Ubuntu 24.04's own llvm package is 18, whose llvm-as rejects
           # `captures(none)` in a parameter list, so the tool comes from LLVM's apt repository.
