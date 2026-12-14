@@ -102,12 +102,12 @@ static void send_released(int fd, uint32_t seq, int fence) {
 
 static void send_showing(void) {  // g_lock held
   if (g_client < 0) return;
-  // Version 1, without release-fence support: this app waits out the release fence in
-  // on_complete instead of forwarding it through ASurfaceTransaction_setBufferWithRelease,
-  // so the host does not mark frames for forwarded fences. The version itself is not
-  // optional: the host requires it and treats a version 0 app as having no surface, which
-  // drops every frame to the copied panel link.
-  struct DisplayPacket p = {kDisplayShowing, g_layer != NULL, 0, kDisplayVersion, 0};
+  // Version 1, with release-fence support: this app waits out the release fence in
+  // on_complete and, when that wait times out, forwards the fence on the IDRL packet rather
+  // than acknowledging the frame as already safe to reuse, so the host marks its frames for
+  // forwarded fences. The version itself is not optional: the host requires it and treats a
+  // version 0 app as having no surface, which drops every frame to the copied panel link.
+  struct DisplayPacket p = {kDisplayShowing, g_layer != NULL, 1, kDisplayVersion, 0};
   send(g_client, &p, sizeof p, MSG_NOSIGNAL);
 }
 
