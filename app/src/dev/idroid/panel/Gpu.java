@@ -258,7 +258,13 @@ final class Gpu {
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
     private static List<String> options(Context c) {
         List<String> o = new ArrayList<>();
-        Collections.addAll(o, "--gpu", SOCKET, "--gpu-not", "cameracaptured",
+        // The window server composites on the CPU: Core Animation's own compositing pipeline
+        // (inplace_copy_lph) declares a Metal raster order group, which metal2vulkan can carry
+        // only on a device with fragment-shader pixel interlock, and this one has none, so the
+        // translator refuses it and backboardd aborts with "Metal failed to build render
+        // pipeline" before it composites a single frame. Without an accelerator backboardd
+        // draws on the processor, as it did before the Metal context was put back.
+        Collections.addAll(o, "--gpu", SOCKET, "--gpu-not", "cameracaptured", "--gpu-not", "backboardd",
                 "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
                 "--guest-env", "RB_DISABLE_GPU=1",
