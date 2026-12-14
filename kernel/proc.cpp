@@ -198,7 +198,13 @@ int guest_env(const char* gpath, const char** out) {
     base = base ? base + 1 : gpath;
     bool whole_guest_on_the_cpu = loader::metal_compositor() == loader::kCompositorUnknown;
     bool this_program_on_the_cpu = gpu::present() && gpu::kept_from(base);
-    if (!named && (whole_guest_on_the_cpu || this_program_on_the_cpu)) out[n++] = kSync;
+    if (!named && (whole_guest_on_the_cpu || this_program_on_the_cpu)) {
+      out[n++] = kSync;
+      // Said once per program that matters, so a log answers what it was given instead of
+      // leaving it to be inferred from how the program behaved.
+      if (!strcmp(base, "backboardd") || !strcmp(base, "SpringBoard"))
+        logf("ikernel: %s draws synchronously: CA_DISABLE_ASYNCHRONOUS=1", base);
+    }
   }
   if (g_panel_env) out[n++] = g_panel_env;
   return n;
