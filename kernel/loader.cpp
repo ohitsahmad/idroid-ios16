@@ -182,11 +182,22 @@ void make_dynamic_region(const char* guest_dir) {
   (void)guest_dir;
 }
 
+// The window server's compositor, as far as the cache's own words show it: the one fwprep
+// turned to the CPU renderer and this process put back; a cache with no such patch at all;
+// or one whose words are neither, which nothing here can call.
+static Compositor g_compositor = kCompositorUnknown;
+
 // Where there is a GPU, the window server composites with Metal as it does on a phone:
 // the two functions of QuartzCore that fwprep turned to the CPU renderer in the cache's
 // file (codePatches in tools/fwprep/cache.go) get their first instructions back, in this
 // process's copy of the pages. A word that is neither the patch's nor the original's is
 // another cache: left alone.
+//
+// iOS 16's QuartzCore was never patched, and at other addresses: in the 16.6.1 cache
+// CAMetalContextCreate is the real function at 0x18865c6f8, called from six places in
+// QuartzCore, and the cache's symbols have no AccelServer at all. A cache whose words at
+// that address are the original's therefore needs nothing, and is reported as intact rather
+// than as the CPU path.
 void restore_metal_compositor() {
   struct Word { uint64_t addr; uint32_t patched, original; };
   static const Word kWords[] = {
@@ -194,16 +205,36 @@ void restore_metal_compositor() {
       {0x1846BA540, 0xD2800000, 0xD503237F},  // CAMetalContextCreate: mov x0, #0 / pacibsp
       {0x1846BA544, 0xD65F03C0, 0xA9BE4FF4},  //   ret / stp x20, x19, [sp, #-0x20]!
   };
+  // The same function in iOS 16.6.1's cache, where it is whole (there is no third word to
+  // check: no AccelServer exists to have been branched).
+  static const Word kIntactWords[] = {
+      {0x18865C6F8, 0xD2800000, 0xD503237F},  // CAMetalContextCreate: mov x0, #0 / pacibsp
+      {0x18865C6FC, 0xD65F03C0, 0xA9BE4FF4},  //   ret / stp x20, x19, [sp, #-0x20]!
+  };
+  bool known = true;
   for (const Word& w : kWords) {
     auto* p = reinterpret_cast<uint32_t*>(w.addr);
-    if (!vm::range_in_guest(w.addr, 4) || (*p != w.patched && *p != w.original)) {
-      logf("ikernel: the cache's QuartzCore is not the one known: the window server stays on the CPU");
+    if (!vm::range_in_guest(w.addr, 4) || (*p != w.patched && *p != w.original)) known = false;
+  }
+  if (known) {
+    for (const Word& w : kWords)
+      if (*reinterpret_cast<uint32_t*>(w.addr) != w.original && !vm::write_code(w.addr, &w.original, 4))
+        fatal("cache code at %#llx: %s", (unsigned long long)w.addr, strerror(errno));
+    g_compositor = kCompositorPatched;
+    logf("ikernel: the Metal compositor is back: %d words of the cache's QuartzCore",
+         static_cast<int>(sizeof kWords / sizeof kWords[0]));
+    return;
+  }
+  for (const Word& w : kIntactWords) {
+    auto* p = reinterpret_cast<uint32_t*>(w.addr);
+    if (!vm::range_in_guest(w.addr, 4) || *p != w.original) {
+      g_compositor = kCompositorUnknown;
+      logf("ikernel: the cache's QuartzCore is not one known: the window server's compositor is left as the cache has it");
       return;
     }
   }
-  for (const Word& w : kWords)
-    if (*reinterpret_cast<uint32_t*>(w.addr) != w.original && !vm::write_code(w.addr, &w.original, 4))
-      fatal("cache code at %#llx: %s", (unsigned long long)w.addr, strerror(errno));
+  g_compositor = kCompositorIntact;
+  logf("ikernel: this cache's QuartzCore needs no patch (iOS 16): its Metal context is whole, nothing to restore");
 }
 
 constexpr uint32_t kSvcInsn = 0xD4001001u;           // svc #0x80
@@ -410,6 +441,8 @@ void patch_shared_cache_fast_svc() {
 }
 
 }  // namespace
+
+Compositor metal_compositor() { return g_compositor; }
 
 namespace {
 struct KnownFile { uint64_t dev, ino; char path[256]; };

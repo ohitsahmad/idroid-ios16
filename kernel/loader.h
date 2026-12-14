@@ -45,6 +45,11 @@ void rewrite_tpidrro(uint64_t addr, uint64_t len);
 // Maps a thin arm64/arm64e MH_EXECUTE. Returns 0 or a Darwin errno.
 int map_executable(const char* guest_path, Image* out);
 
+// The window server's compositor, as far as the cache's own words show it, and the pass that
+// puts the Metal one back where the cache has a CPU renderer instead (loader.cpp).
+enum Compositor { kCompositorPatched, kCompositorIntact, kCompositorUnknown };
+Compositor metal_compositor();
+
 // Allocates the main thread's stack and writes KernelArgs:
 //   [mh] [argc] argv... 0 envp... 0 apple... 0
 // Returns the initial sp.
