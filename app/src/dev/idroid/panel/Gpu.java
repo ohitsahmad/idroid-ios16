@@ -65,6 +65,14 @@ final class Gpu {
         try {
             installBundle(c, new File(home, "root/System/Library/Extensions/reims-graphics.bundle"));
             log.delete();
+            // Two passes: the floor as it stands, then the small floor (metal2vulkan's
+            // M2V_SMALL_FLOOR), which takes a GPU the floor refuses for two things alone: no
+            // shaderOutputLayer, and compute workgroups of 512 rather than Metal's 1024. ARM's
+            // Mali-G57 MC2, the A07's, is such a device. A phone's pass keeps backboardd drawn,
+            // where a watch's leaves it out: a phone's system UI is backboardd's.
+            boolean stuck = false;
+            for (int pass = 0; pass < 2 && !stuck; pass++) {
+            boolean small = pass == 1;
             for (boolean turnip : drivers(c, home)) {
                 // The frames go to this app's window through the relay the package carries for a
                 // host of another user (the development boot's): for this one it only connects.
@@ -78,17 +86,19 @@ final class Gpu {
                 if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
                 Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so", SOCKET);
                 long from = log.length();
-                Process p = launch(cmd, dir, log);
+                Process p = launch(cmd, dir, log, small);
                 // It listens once it has its device: a moment where there is one.
                 if (listens(p, log, from, SOCKET)) {
-                    Log.i(TAG, "the GPU's host is up (" + (turnip ? "Turnip" : "the device's driver") + ")");
+                    Log.i(TAG, "the GPU's host is up (" + (turnip ? "Turnip" : "the device's driver")
+                            + (small ? ", under the small floor" : "") + ")");
                     remember(c, home, turnip);
                     return options(c);
                 }
                 boolean ended = end(p);
                 Log.w(TAG, "the GPU's host did not start with " + (turnip ? "Turnip" : "the device's driver"));
                 // One that has not ended may still hold the socket: no other is tried.
-                if (!ended) break;
+                if (!ended) { stuck = true; break; }
+            }
             }
             Log.w(TAG, "no GPU's host (files/gpu-host.log): drawing on the CPU");
         } catch (IOException | InterruptedException e) {
@@ -113,20 +123,26 @@ final class Gpu {
         new File(dir, "tmp").mkdirs();
         log.delete();
         try {
+            // The same two passes as a boot: a GPU the floor refuses may still be one the small
+            // floor takes, and the answer here is what the page tells the user.
+            boolean stuck = false;
+            for (int pass = 0; pass < 2 && !stuck; pass++) {
+            boolean small = pass == 1;
             for (boolean turnip : drivers(c, null)) {
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
                 cmd.addAll(driver(c, turnip));
                 Collections.addAll(cmd, "-v", SOCKET + "-probe");
                 long from = log.length();
-                Process p = launch(cmd, dir, log);
+                Process p = launch(cmd, dir, log, small);
                 boolean up = listens(p, log, from, SOCKET + "-probe");
                 boolean ended = end(p);
                 if (up) {
                     remember(c, home, turnip);
                     return Probe.YES;
                 }
-                if (!ended) break;
+                if (!ended) { stuck = true; break; }
+            }
             }
             Log.w(TAG, "the GPU's host did not start (files/gpu-probe.log)");
         } catch (IOException | InterruptedException e) {
@@ -207,12 +223,15 @@ final class Gpu {
     }
 
     /** The host started in `dir`, its output added to `log`, its caches (compiled pipelines) under HOME. */
-    private static Process launch(List<String> cmd, File dir, File log) throws IOException {
+    private static Process launch(List<String> cmd, File dir, File log, boolean small) throws IOException {
         ProcessBuilder b = new ProcessBuilder(cmd)
                 .directory(dir)
                 .redirectErrorStream(true)
                 .redirectOutput(ProcessBuilder.Redirect.appendTo(log));
         b.environment().put("HOME", dir.getPath());
+        // The runtime reads this once, at its first device: the small floor, for a GPU the floor
+        // refuses for shaderOutputLayer and compute workgroups of 1024 alone.
+        if (small) b.environment().put("M2V_SMALL_FLOOR", "1");
         b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
         return b.start();
     }
