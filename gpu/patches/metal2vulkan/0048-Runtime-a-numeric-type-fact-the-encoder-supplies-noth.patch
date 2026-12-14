@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iDroid patches <patches@localhost>
+Date: Mon, 14 Dec 2026 11:06:50 +0500
+Subject: [PATCH] Runtime: a numeric-type fact the encoder supplies nothing for
+
+`RuntimeFact::StorageTextureNumericType` is recorded when a storage slot's integer texel class
+comes from the choice supplied for it, and the module then depends on the class of the format
+bound there. The encoder's walk over a module's facts refused every fact it did not name, so such a
+module could not be dispatched at all: a kernel the translator had lowered with a choice of the
+bound format was refused at the dispatch that would have run it.
+
+Nothing supplies a storage-image choice yet, so no module carries the fact and this changes
+nothing on its own. It is here so that the patch which starts supplying the choices finds the
+fact named rather than refused. That patch also refuses a needed slot with nothing bound, so this
+arm never stands in for a format that was not there.
+
+Upstream-Status: Pending
+Signed-off-by: iDroid patches <patches@localhost>
+---
+ crates/metal2vulkan-runtime/src/pipeline.rs | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
+index bc4cfb685e9038ce1dc15bc033ce75a869233165..748efce7ab796af33d547bfa12ce78a6871055b0 100644
+--- a/crates/metal2vulkan-runtime/src/pipeline.rs
++++ b/crates/metal2vulkan-runtime/src/pipeline.rs
+@@ -1926,6 +1926,14 @@ pub(crate) fn interface(
+             // The stage-in region, and the stride a dynamic layout's buffer was bound with, which
+             // the encoder pushes (`FieldValue::StageInRegion`, `FieldValue::StageInStride`).
+             RuntimeFact::StageInRegion | RuntimeFact::StageInStride { .. } => {}
++            // A storage slot whose integer texel class the format bound there states
++            // (`lower::texture::slice::integer_class`): the module was lowered for that format's
++            // choice, which the dispatch that binds a texture there keys
++            // (`PipelineInner::variant`), and the encoder pushes nothing for it. No module carries
++            // it yet: a choice has to be supplied for the fact to be recorded, and the runtime
++            // supplies none. The dispatch that starts supplying them refuses a slot with nothing
++            // bound, so this never stands in for a format that was not there.
++            RuntimeFact::StorageTextureNumericType { .. } => {}
+             // What the translator checks against the descriptor when it compiles, and nothing on
+             // the device reads; OpenCL mode decides which textures a dispatch takes.
+             RuntimeFact::CallStackDepth { .. } => {}

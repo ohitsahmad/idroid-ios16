@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iDroid patches <patches@localhost>
+Date: Mon, 14 Dec 2026 11:06:35 +0500
+Subject: [PATCH] Runtime: a content's storage-image choices are part of its
+ key
+
+A kernel whose integer slice write takes its texel class from the format of the texture bound at
+the slot answers NeedsInput(StorageTextureFormat), because that class is the bound format's alone:
+the AIR name of a slice write carries the imageblock's element type and no sign, so sint and uint
+reach the translator identically (metal2vulkan-air, `TexOp::WriteImageblockSlice`). The runtime
+must therefore lower such a kernel again for the formats a dispatch actually binds, and keep the
+two apart.
+
+The translator already has the carrier: `LoweringInputs::storage_images` and
+`VariantKey::storage_images` name the choice of each slot, and `RuntimeFact::StorageTextureNumericType`
+tells a consumer the function depends on it (`Mechanism::Variant`). The runtime's per-dispatch
+variant machinery is the same one that already lowers a content again for an sRGB twin, a word
+bound buffer and a 4:2:2 texture.
+
+This is the first patch of that series and changes nothing on its own: the content key carries the
+choices, `Compiled::of` states them in its lowering inputs, and `PipelineInner::variant` takes
+them from its caller. Every caller passes an empty map, so every key compares and hashes as it did
+and every lowering is given the empty set it was given before.
+
+Upstream-Status: Pending
+Signed-off-by: iDroid patches <patches@localhost>
+---
+ crates/metal2vulkan-runtime/src/encoder.rs          |  7 ++++++-
+ crates/metal2vulkan-runtime/src/kernel_map.rs       |  9 ++++++++-
+ crates/metal2vulkan-runtime/src/pipeline.rs         | 11 +++++++++--
+ crates/metal2vulkan-runtime/src/render.rs           |  1 +
+ crates/metal2vulkan-runtime/src/tests/kernel_map.rs |  1 +
+ 5 files changed, 25 insertions(+), 4 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index 01eed5864dcbc8fe440f0200fc5409153217a87d..688d4e79dd00845b2b1e41ee415e0ffd80e2ac94 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -1391,7 +1391,12 @@ impl ComputeCommandEncoder {
+                 (None, 0, false) => None,
+                 (first, words, _) => {
+                     let twins = first.map_or([0, 0], |_| [srgb, bgra]);
+-                    match state.variant(twins, words, chroma) {
++                    match state.variant(
++                        twins,
++                        words,
++                        chroma,
++                        &std::collections::BTreeMap::new(),
++                    ) {
+                         Some(variant) => {
+                             let variant = variant?;
+                             check_alignments(
+diff --git a/crates/metal2vulkan-runtime/src/kernel_map.rs b/crates/metal2vulkan-runtime/src/kernel_map.rs
+index 38db6ae7ab020f75c97818b5ebdec008eef0beb6..b7cdf3a5ea11100de58abe13c9c9a8dd3d4975c4 100644
+--- a/crates/metal2vulkan-runtime/src/kernel_map.rs
++++ b/crates/metal2vulkan-runtime/src/kernel_map.rs
+@@ -11,7 +11,8 @@ use crate::device::lock;
+ use crate::pipeline::Compiled;
+ use crate::render::RenderCompiled;
+ use metal2vulkan::cache::PipelineKey;
+-use std::collections::HashMap;
++use metal2vulkan::pipeline::{SlotRef, StorageImageChoice};
++use std::collections::{BTreeMap, HashMap};
+ use std::hash::Hash;
+ use std::sync::{Arc, Mutex};
+ 
+@@ -47,6 +48,12 @@ pub(crate) struct KernelKey {
+     pub(crate) words: u64,
+     pub(crate) arrays: u8,
+     pub(crate) chroma: Chroma,
++    /// The `StorageImageChoice` of each storage texture slot whose bound format the kernel's
++    /// lowering needs (`NeedsInput(StorageTextureFormat)`): the dispatch that binds a texture
++    /// there supplies them (`PipelineInner::variant`), and two dispatches that bind formats of
++    /// different choices run different contents. Empty for every content that needs none, which
++    /// is every content that compiles at its state's make.
++    pub(crate) images: BTreeMap<SlotRef, StorageImageChoice>,
+ }
+ 
+ /// Where a content's functions read a texture that only a function lowered for it reads as
+diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
+index e8ee65b7f177e1fe6379554426aeee91d925415d..bc4cfb685e9038ce1dc15bc033ce75a869233165 100644
+--- a/crates/metal2vulkan-runtime/src/pipeline.rs
++++ b/crates/metal2vulkan-runtime/src/pipeline.rs
+@@ -86,11 +86,12 @@ use metal2vulkan::pipeline::{
+     ComputePipeline, ComputePipelineDescriptor, DescriptorSetLayout, FunctionDescriptor,
+     KernelVariant, LinkedFunctions, LoweringInputs, NumberedSampler, PrecisionNote, PushField,
+     PushLoc, RuntimeFact, SamplerRef, SlotClass, SlotInterface, SlotRef, SpecKey, Stage,
++    StorageImageChoice,
+     StageEntries, StageSource, TextureAccess, TextureSlot, GRID_TILE_THREADS, INPUT_ATTACHMENT_SET,
+     IN_PLACE_COLORS, SECOND_PLANE_SET,
+ };
+ use metal2vulkan::Budget;
+-use std::collections::BTreeSet;
++use std::collections::{BTreeMap, BTreeSet};
+ use std::ffi::CString;
+ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+@@ -1237,6 +1238,7 @@ impl crate::Device {
+             words: 0,
+             arrays: 0,
+             chroma: Chroma::default(),
++            images: BTreeMap::new(),
+         };
+         let compiled = match core.kernels.find(&key) {
+             Some(compiled) => compiled,
+@@ -1245,6 +1247,7 @@ impl crate::Device {
+                     core,
+                     descriptor,
+                     ([0, 0], 0, Chroma::default()),
++                    &BTreeMap::new(),
+                 )?);
+                 core.kernels.keep(key.clone(), compiled, &core.counters)
+             }
+@@ -1290,6 +1293,7 @@ impl Compiled {
+         core: &Arc<Core>,
+         descriptor: &ComputePipelineDescriptor,
+         ([srgb, bgra], words, chroma): ([u128; 2], u32, Chroma),
++        images: &BTreeMap<SlotRef, StorageImageChoice>,
+     ) -> Result<Compiled, Error> {
+         let core = Arc::clone(core);
+         let budget = Budget::standard();
+@@ -1306,6 +1310,7 @@ impl Compiled {
+             StageSource::Function(function) => {
+                 let entries = &core.entries;
+                 let mut inputs = descriptor.lowering_inputs();
++                inputs.storage_images = images.clone();
+                 inputs.srgb_storage = (0..TEXTURE_SLOTS)
+                     .filter(|&index| srgb >> index & 1 == 1)
+                     .map(|index| SlotRef {
+@@ -2745,6 +2750,7 @@ impl PipelineInner {
+         twins: [u128; 2],
+         words: u32,
+         chroma: Chroma,
++        images: &BTreeMap<SlotRef, StorageImageChoice>,
+     ) -> Option<Result<Arc<Compiled>, Error>> {
+         let core = self.core();
+         let (descriptor, key) = self.source.as_ref()?;
+@@ -2752,6 +2758,7 @@ impl PipelineInner {
+             srgb: twins,
+             words: u64::from(words),
+             chroma,
++            images: images.clone(),
+             ..key.clone()
+         };
+         if let Some(compiled) = core.kernels.find(&key) {
+@@ -2765,7 +2772,7 @@ impl PipelineInner {
+             core.counters.count(Metric::TwoPlaneContents);
+         }
+         let made =
+-            Compiled::of(core, descriptor, (twins, words, chroma)).and_then(
++            Compiled::of(core, descriptor, (twins, words, chroma), images).and_then(
+                 |compiled| match covers(&self.compiled.whole.interface, &compiled.whole.interface) {
+                     true => Ok(core.kernels.keep(key, Arc::new(compiled), &core.counters)),
+                     false => Err(gap(KernelInputKind::ConstexprSampler)),
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index b082a777beefc01af2771dda6e4cab9af9b69ce5..56627838f6b34d9f04cc91b177ca23700f60e890 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -1217,6 +1217,7 @@ impl crate::Device {
+             words,
+             arrays,
+             chroma,
++            images: std::collections::BTreeMap::new(),
+         };
+         let compiled = match core.kernels.find_render(&key) {
+             Some(compiled) => compiled,
+diff --git a/crates/metal2vulkan-runtime/src/tests/kernel_map.rs b/crates/metal2vulkan-runtime/src/tests/kernel_map.rs
+index 94261c14f207058a65217150efcb89b17c2cf7c0..00aa535489c2214ca5d2f7e19938de86d9067435 100644
+--- a/crates/metal2vulkan-runtime/src/tests/kernel_map.rs
++++ b/crates/metal2vulkan-runtime/src/tests/kernel_map.rs
+@@ -200,6 +200,7 @@ mod on_device {
+                 words: 0,
+                 arrays: 0,
+                 chroma: crate::kernel_map::Chroma::default(),
++                images: std::collections::BTreeMap::new(),
+             };
+             let held = (core.kernels.find(&key(&tiled))).expect("the tiled kernel");
+             let ours = (core.kernels.find(&key(&observing))).expect("the observing kernel");

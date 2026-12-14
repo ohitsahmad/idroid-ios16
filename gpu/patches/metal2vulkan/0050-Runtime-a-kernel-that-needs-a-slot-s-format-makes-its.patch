@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iDroid patches <patches@localhost>
+Date: Mon, 14 Dec 2026 12:06:55 +0500
+Subject: [PATCH] Runtime: a kernel that needs a slot's format makes its state,
+ and runs the format it binds
+
+A kernel whose integer slice write takes its texel class from the format of the texture bound at
+the slot answers NeedsInput(StorageTextureFormat { slot }) at its state's make, and today that
+answer refuses the state. The class is not knowable anywhere else: the AIR name of a slice write
+carries the imageblock's element type and no sign, so sint and uint reach the translator
+identically (`metal2vulkan-air`, `TexOp::WriteImageblockSlice`).
+
+So the make now answers a state anyway. It catches that refusal, records the slot in
+`Compiled::needs`, and lowers the content once more with a formatless declaration for the slot
+(`formatless_choice`). Every dispatch of such a state then lowers the content again for the
+format of the texture actually bound at the slot, through the variant machinery that already does
+this for an sRGB twin, a word bound buffer and a 4:2:2 texture, and runs that content instead of
+the state's (`encoder.rs`: "A variant's content runs in place of the state's"). Two dispatches
+that bind formats of different choices therefore run different contents, and different
+`VkPipeline`s, because the choices are part of the content's key.
+
+On the phone the first time it runs: a state that needs a slot's format compiles at its make, its
+dispatch lowers content for the format it actually binds, and a dispatch with nothing bound at
+that slot still refuses with the translator's own NeedsInput - never a guessed format.
+
+The guess, and why it cannot reach the GPU: the formatless module the make lowers carries the
+unsigned numeric type, chosen only so the integer conversion has a class. It is never dispatched.
+Two guards make that true, and both must stay:
+
+- `encoder.rs`, before the variant is picked: a needed slot with nothing bound returns
+  `NeedsInput(StorageTextureFormat { slot })`, which is the answer the make used to give.
+- `encoder.rs`, after the variant is picked: a state that needs a format and has no variant
+  refuses rather than falling through to the state's own content.
+
+The `VkPipeline`s of that module are never made either: a content with a non-empty `needs` makes
+no main pipeline and makes none ahead.
+
+One property follows the module and not the AIR: `allocatedSize` is the byte length of the
+translated SPIR-V of whichever module was lowered (`Answers::of`), so a state made this way
+answers its formatless module's length. That is safe for the reason the accessor's own doc already
+gives: the number is our code's size rather than Metal's, and nothing reads it for correctness -
+reims-vgpu only carries it in the wire struct.
+
+Upstream-Status: Pending
+Signed-off-by: iDroid patches <patches@localhost>
+---
+ crates/metal2vulkan-runtime/src/encoder.rs  | 64 +++++++++++++++++----
+ crates/metal2vulkan-runtime/src/pipeline.rs | 62 ++++++++++++++++++--
+ 2 files changed, 110 insertions(+), 16 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index 688d4e79dd00845b2b1e41ee415e0ffd80e2ac94..4769d1352695127e9cb2a96c54163ee2559dee80 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -1383,20 +1383,43 @@ impl ComputeCommandEncoder {
+                 plane_handles,
+             };
+             self.facts.chroma = chroma;
++            // The choice of the format bound at each storage slot the kernel's lowering needs the
++            // format of (`Compiled::needs`): the state was made with a formatless declaration for
++            // those slots, whose class is a guess, so every dispatch of it runs content lowered for
++            // the formats actually bound. A slot with nothing bound keeps the answer the make would
++            // have given, so a missing binding is never a guessed format.
++            let mut images = std::collections::BTreeMap::new();
++            for slot in &state.compiled.needs {
++                let bound = match self.textures.get(slot.index as usize) {
++                    Some(Some(texture)) => Some(texture),
++                    _ => None,
++                };
++                let Some(texture) = bound else {
++                    return Err(Error::translation(
++                        metal2vulkan::error::Error::NeedsInput(
++                            metal2vulkan::error::RuntimeInput::StorageTextureFormat {
++                                slot: *slot,
++                            },
++                        ),
++                    ));
++                };
++                let choice = metal2vulkan::metal::format::storage_image_choice(
++                    texture.descriptor().pixel_format,
++                    self.core.translator.profile(),
++                )
++                .map_err(Error::translation)?;
++                images.insert(*slot, choice);
++            }
+             // The variant of those slots and of the buffers bound at a multiple of 4 below their
+-            // argument's alignment, which holds each to what its accesses need, as it checks. A
+-            // kernel the consumer compiled has none: its own module refuses such a buffer, and a
+-            // 4:2:2 texture it would read.
+-            self.facts.variant = match (first, words, chroma.any()) {
+-                (None, 0, false) => None,
+-                (first, words, _) => {
++            // argument's alignment, which holds each to what its accesses need, as it checks, and
++            // of the slots whose bound format the state's make could not supply. A kernel the
++            // consumer compiled has none: its own module refuses such a buffer, and a 4:2:2 texture
++            // it would read.
++            self.facts.variant = match (first, words, chroma.any(), images.is_empty()) {
++                (None, 0, false, true) => None,
++                (first, words, _, _) => {
+                     let twins = first.map_or([0, 0], |_| [srgb, bgra]);
+-                    match state.variant(
+-                        twins,
+-                        words,
+-                        chroma,
+-                        &std::collections::BTreeMap::new(),
+-                    ) {
++                    match state.variant(twins, words, chroma, &images) {
+                         Some(variant) => {
+                             let variant = variant?;
+                             check_alignments(
+@@ -1427,6 +1450,23 @@ impl ComputeCommandEncoder {
+                     }
+                 }
+             };
++            // A state whose make needed a slot's format never runs the module it was made with:
++            // the dispatch either runs the content lowered for the formats it binds, or it has
++            // refused above. The class that module guessed never reaches the GPU.
++            if !state.compiled.needs.is_empty() && self.facts.variant.is_none() {
++                return Err(Error::translation(
++                    metal2vulkan::error::Error::NeedsInput(
++                        metal2vulkan::error::RuntimeInput::StorageTextureFormat {
++                            slot: *state
++                                .compiled
++                                .needs
++                                .iter()
++                                .next()
++                                .expect("a content that needs a format names a slot"),
++                        },
++                    ),
++                ));
++            }
+             // A texture declared written with no storage element, which the kernel may reach
+             // through its storage image beyond its slots.
+             if let (true, Some(gap)) = (interface.unbound_storage, self.declared_unstored_write) {
+diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
+index d7b42c610762354581c94c3fc19e06eb0ccf0cac..0f4a8c7cf194af9cca202f24404991f349185961 100644
+--- a/crates/metal2vulkan-runtime/src/pipeline.rs
++++ b/crates/metal2vulkan-runtime/src/pipeline.rs
+@@ -77,7 +77,7 @@ use ash::vk;
+ use metal2vulkan::cache::Hash256;
+ use metal2vulkan::device::KERNEL_BUFFER_BINDINGS;
+ use metal2vulkan::error::{
+-    Cause, Error as TranslationError, Feature, PartialThreadgroupsCause, Unsupported,
++    Cause, Error as TranslationError, Feature, PartialThreadgroupsCause, RuntimeInput, Unsupported,
+ };
+ use metal2vulkan::library::{CompiledFunction, FunctionCompileKey};
+ use metal2vulkan::metal::{BindingAccess, BindingType, TextureType, TextureUsage};
+@@ -86,7 +86,7 @@ use metal2vulkan::pipeline::{
+     ComputePipeline, ComputePipelineDescriptor, DescriptorSetLayout, FunctionDescriptor,
+     KernelVariant, LinkedFunctions, LoweringInputs, NumberedSampler, PrecisionNote, PushField,
+     PushLoc, RuntimeFact, SamplerRef, SlotClass, SlotInterface, SlotRef, SpecKey, Stage,
+-    StorageImageChoice,
++    StorageImageChoice, StorageImageClass,
+     StageEntries, StageSource, TextureAccess, TextureSlot, GRID_TILE_THREADS, INPUT_ATTACHMENT_SET,
+     IN_PLACE_COLORS, SECOND_PLANE_SET,
+ };
+@@ -247,7 +247,7 @@ pub(crate) struct Compiled {
+     /// lowers at its state's make, which is every content there is: nothing fills it yet. A
+     /// content that needs them makes no main pipeline at its make, because the module it was
+     /// lowered with is not the one a dispatch runs.
+-    needs: BTreeSet<SlotRef>,
++    pub(crate) needs: BTreeSet<SlotRef>,
+ }
+ 
+ /// What Metal's compute state answers of a content beside its threads, from its whole module's
+@@ -1295,12 +1295,50 @@ impl Compiled {
+     /// (`LoweringInputs::word_bound_buffers`), and the 4:2:2 textures `chroma` reaches
+     /// (`LoweringInputs::chroma_pairs` of its first slots, `LoweringInputs::chroma_handles`) and
+     /// those held in two planes (`LoweringInputs::two_plane_slots`,
+-    /// `LoweringInputs::two_plane_handles`).
++    /// `LoweringInputs::two_plane_handles`), and under the `StorageImageChoice` of each storage
++    /// slot whose bound format the lowering needs (`images`).
++    ///
++    /// A kernel whose integer slice write takes its texel class from the format bound at the slot
++    /// answers `NeedsInput(StorageTextureFormat { slot })` for every slot `images` does not name,
++    /// because the AIR name of a slice write carries the imageblock's element type and no sign
++    /// (`lower::texture::slice::integer_class`). Such a slot is a variant input: it is recorded in
++    /// [`Compiled::needs`], and the content is lowered again here with a formatless declaration
++    /// for it, so that a state can be made at all. That declaration's class is a guess - the
++    /// dispatch that binds a texture at the slot lowers the content again for that texture's own
++    /// format, and the encoder refuses a state whose needed slot has nothing bound, so the guess
++    /// never reaches the GPU.
+     fn of(
++        core: &Arc<Core>,
++        descriptor: &ComputePipelineDescriptor,
++        facts: ([u128; 2], u32, Chroma),
++        images: &BTreeMap<SlotRef, StorageImageChoice>,
++    ) -> Result<Compiled, Error> {
++        let mut images = images.clone();
++        let mut needs = BTreeSet::new();
++        loop {
++            match Compiled::of_with(core, descriptor, facts, &images, &needs) {
++                Ok(compiled) => return Ok(compiled),
++                Err(Error::Translation {
++                    error:
++                        TranslationError::NeedsInput(RuntimeInput::StorageTextureFormat { slot }),
++                    ..
++                }) if !needs.contains(&slot) => {
++                    needs.insert(slot);
++                    images.insert(slot, formatless_choice());
++                }
++                Err(error) => return Err(error),
++            }
++        }
++    }
++
++    /// [`Compiled::of`] for the choices `images` names, which answers the translator's refusal
++    /// where a slot's bound format is still missing.
++    fn of_with(
+         core: &Arc<Core>,
+         descriptor: &ComputePipelineDescriptor,
+         ([srgb, bgra], words, chroma): ([u128; 2], u32, Chroma),
+         images: &BTreeMap<SlotRef, StorageImageChoice>,
++        needs: &BTreeSet<SlotRef>,
+     ) -> Result<Compiled, Error> {
+         let core = Arc::clone(core);
+         let budget = Budget::standard();
+@@ -1507,6 +1545,7 @@ impl Compiled {
+                 lowered: OnceLock::new(),
+             })
+         });
++        compiled.needs = needs.clone();
+         if let StageSource::Function(function) = &descriptor.kernel {
+             compiled.linked = function.linked.clone();
+         }
+@@ -1623,6 +1662,21 @@ impl Compiled {
+     }
+ }
+ 
++/// The formatless choice a content's make lowers a slot with whose bound format a dispatch must
++/// supply (`Compiled::needs`): no declared format, the identity class, and the unsigned numeric
++/// type kept so the integer conversion the translator emits has a class. The class is a guess that
++/// never reaches the GPU: every dispatch of such a content lowers it again under the choice of the
++/// texture bound at the slot, and a dispatch that binds nothing there is refused with the
++/// translator's own `NeedsInput`.
++fn formatless_choice() -> StorageImageChoice {
++    let mut choice = StorageImageChoice::new(
++        metal2vulkan::vk::Format::UNDEFINED,
++        StorageImageClass::Identity,
++    );
++    choice.numeric = Some(metal2vulkan::pipeline::SampledType::Uint);
++    choice
++}
++
+ /// Whether `pipeline`'s module runs its grid in tiles (`RuntimeFact::GridTiles`): the
+ /// partial-threadgroups variant of a kernel that does not observe its threadgroup partition.
+ fn grid_tiles(pipeline: &ComputePipeline) -> bool {

@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iDroid patches <patches@localhost>
+Date: Mon, 14 Dec 2026 12:32:29 +0500
+Subject: [PATCH] identity: a slot's integer texels take the numeric type its
+ element states
+
+A kernel whose integer slice write takes its texels' numeric type from the format bound at the
+slot records `RuntimeFact::StorageTextureNumericType` and lowers the write as that type
+(`lower::texture::slice::integer_class`). The identity domains refused every plan holding the
+fact: `identity_unsourced` listed it beside the texture state they do not source yet, so a state
+whose make caught `NeedsInput(StorageTextureFormat)` and lowered again with a formatless choice
+was refused one layer later, on the fact that choice had just supplied:
+
+    unsupported: IdentityDomains (state of a bound texture or sampler beyond its resource ID
+    (StorageTextureNumericType { slot: SlotRef { stage: Kernel, class: Texture, index: 0 } }))
+
+The fact is sourced there. The slot is an element of its class's set-1 array
+(`texture::identity_class`), whose sampled type is the type the write converts to, so the shader
+declares the type instead of reading it from the bound texture. The type is the slot's
+`StorageImageChoice`, which the fact keys the content by (`device::mechanism`,
+`Mechanism::Variant`), so the element's type and the bound format's agree by construction.
+
+So `identity_unsourced` no longer lists the fact, and `identity_refusal` admits it only where the
+slot's element states an integer type (`integer_texel_type_stated`): a plan whose element holds
+the write's texels as an integer type is lowered, and one whose element states no such type keeps
+the refusal, named for the slot. Nothing that compiles today changes: the plans this admits are
+plans that were refused.
+
+`StorageTextureNumericType`'s own doc, `identity_refusal`'s, `identity_unsourced`'s and
+`SlotPlan::identity_lowered`'s say what that lowering reads, and from where.
+
+Written but not run: the box this was written on builds the library and not a test target, so
+whether the make of the fixture's kernel now succeeds is CI's to say. The dispatch that binds a
+16-bit integer format is still unproven: SPIR-V names no 16-bit integer image format, so that
+slot declares a formatless image and takes the same class.
+
+Upstream-Status: Pending
+Signed-off-by: iDroid patches <patches@localhost>
+---
+ crates/metal2vulkan/src/lower/select.rs       | 56 ++++++++++++++++---
+ crates/metal2vulkan/src/lower/texture/slot.rs |  5 +-
+ crates/metal2vulkan/src/pipeline/facts.rs     |  4 +-
+ 3 files changed, 54 insertions(+), 11 deletions(-)
+
+diff --git a/crates/metal2vulkan/src/lower/select.rs b/crates/metal2vulkan/src/lower/select.rs
+index cd96cff5813d4e4e2a75fca90bbc740cec91af2a..73288b67dacf7b00b9d5f1dc366c0f55f6b7e15b 100644
+--- a/crates/metal2vulkan/src/lower/select.rs
++++ b/crates/metal2vulkan/src/lower/select.rs
+@@ -67,7 +67,7 @@ use crate::pipeline::artifact::PrecisionNote;
+ use crate::pipeline::facts::RuntimeFact;
+ use crate::pipeline::interface::{AccessSet, BufferForm, PushLoc, PushPlacement, Window};
+ use crate::pipeline::lower_inputs::LoweringInputs;
+-use crate::pipeline::sym::{PushField, SlotRef, Stage};
++use crate::pipeline::sym::{ImageAccess, PushField, SampledType, SlotRef, Stage};
+ use crate::spirv::ids::{DemoteTy, ScalarTy};
+ 
+ /// The per-function lowering inputs: exactly the public projection that is part of the compile key.
+@@ -1682,12 +1682,30 @@ fn finish(
+ 
+ /// Whether fact `f` names state of a bound texture or sampler the identity domains do not source
+ /// yet: anything but a texture's presence, its format's missing alpha and its border texels,
+-/// which its resource ID holds.
++/// which its resource ID holds, and the numeric type an integer slice write's texels take, which
++/// the slot's element in its class's set-1 array states ([`integer_texel_type_stated`]).
+ fn identity_unsourced(f: &RuntimeFact) -> bool {
+-    matches!(
+-        f,
+-        RuntimeFact::ImageViewShape { .. } | RuntimeFact::StorageTextureNumericType { .. }
+-    )
++    matches!(f, RuntimeFact::ImageViewShape { .. })
++}
++
++/// Whether the plan states the numeric type of the texels an integer slice write puts in storage
++/// texture `slot` (`RuntimeFact::StorageTextureNumericType`): the slot is an element of its
++/// class's set-1 array ([`texture::identity_class`]), whose sampled type is the type the write
++/// converts to, so the shader declares the type instead of reading it from the bound texture. The
++/// type is the slot's `StorageImageChoice` input, which the fact keys the content by
++/// (`device::mechanism`, `Mechanism::Variant`), so the element's type and the bound format's agree
++/// by construction.
++fn integer_texel_type_stated(plan: &Plan, slot: SlotRef) -> bool {
++    plan.families
++        .texture
++        .slots
++        .get(&slot.index)
++        .and_then(|s| s.decl.as_ref())
++        .and_then(texture::identity_class)
++        .is_some_and(|c| {
++            c.access == ImageAccess::Storage
++                && matches!(c.sampled_type, SampledType::Sint | SampledType::Uint)
++        })
+ }
+ 
+ /// Under the identity domains on profile `p`, the plans lowered so far: a kernel, a vertex or a
+@@ -1697,8 +1715,10 @@ fn identity_unsourced(f: &RuntimeFact) -> bool {
+ /// device addresses it loads or makes from integers (`access::dynamic`, no root table), its
+ /// textures' and runtime samplers' resource IDs and its constexpr samplers' pushed indices, with no
+ /// descriptor and no state of a bound texture or sampler but its resource ID's: a texture's
+-/// presence, its format's missing alpha and the border texels a read through a sampler reads
+-/// (`SlotPlan::identity_lowered`, [`identity_unsourced`]). The values it reads of the encoder are
++/// presence, its format's missing alpha, the border texels a read through a sampler reads, and the
++/// numeric type an integer slice write's texels take, which its element in its class's set-1
++/// array states (`SlotPlan::identity_lowered`, [`identity_unsourced`],
++/// [`integer_texel_type_stated`]). The values it reads of the encoder are
+ /// pushed: the dispatch's region, a storage texture's integer channel widths, its level count
+ /// and the first element of its levels' run in set 1's storage array (`PushField::TextureLevels`,
+ /// `PushField::TextureLevelBase`), the compute
+@@ -1869,6 +1889,26 @@ fn identity_refusal(plan: &Plan) -> Option<(IdentityCause, String)> {
+             format!("state of a bound texture or sampler beyond its resource ID ({f:?})"),
+         ));
+     }
++    // An integer slice write's texels take the numeric type of the format bound at the slot,
++    // which nothing in the module states (`RuntimeFact::StorageTextureNumericType`). The slot's
++    // element in its class's set-1 array states it, so a plan whose element holds the write's
++    // texels as an integer type is admitted; one whose element states no such type is not.
++    if let Some(slot) = plan.facts.iter().find_map(|f| match f {
++        RuntimeFact::StorageTextureNumericType { slot }
++            if !integer_texel_type_stated(plan, *slot) =>
++        {
++            Some(*slot)
++        }
++        _ => None,
++    }) {
++        return Some((
++            IdentityCause::TextureState,
++            format!(
++                "state of a bound texture beyond its resource ID (the integer texel type of \
++                 texture argument {slot:?}, which its element does not state)"
++            ),
++        ));
++    }
+     // A bound kernel's storage views are set 0's storage buffers, one a view slot.
+     let bound = match views {
+         true => (plan.slots.iter().flatten())
+diff --git a/crates/metal2vulkan/src/lower/texture/slot.rs b/crates/metal2vulkan/src/lower/texture/slot.rs
+index 9ac9d7d4bf95fc116d955b6fa237236cf0016f28..062f55f378c274705f430116946765e643fe2225 100644
+--- a/crates/metal2vulkan/src/lower/texture/slot.rs
++++ b/crates/metal2vulkan/src/lower/texture/slot.rs
+@@ -1278,8 +1278,9 @@ impl SlotPlan {
+     /// Whether the identity domains lower the slot: its declaration has an identity array class
+     /// ([`identity_class`]), or it has none (a slot that is only tested for presence), and it reads
+     /// no state of the bound texture but its resource ID's (its presence, its format's missing
+-    /// alpha and its border texels). A conversion by the bound format and an offset base each read
+-    /// a constant or a binding the slot does not have there yet.
++    /// alpha, its border texels, and the numeric type an integer slice write's texels take, which
++    /// the element's sampled type states). A conversion by the bound format and an offset base each
++    /// read a constant or a binding the slot does not have there yet.
+     pub(crate) fn identity_lowered(&self) -> bool {
+         !self.offset_base
+             && self
+diff --git a/crates/metal2vulkan/src/pipeline/facts.rs b/crates/metal2vulkan/src/pipeline/facts.rs
+index 0cbe9343263470c254afd7e90071bac40e75e7a2..9600b1bbe819b469aea698e6dbf09fe1eeba8b39 100644
+--- a/crates/metal2vulkan/src/pipeline/facts.rs
++++ b/crates/metal2vulkan/src/pipeline/facts.rs
+@@ -99,7 +99,9 @@ pub enum RuntimeFact {
+     /// imageblock slice element spells no signedness, and no other operation on the slot names
+     /// one. The type is the slot's `StorageImageChoice` input (`StorageImageChoice::numeric` where
+     /// the choice declares no format), so the binder keys the slot's choice even where a formatless
+-    /// declaration would serve its format.
++    /// declaration would serve its format. Under the identity domains the slot's element in its
++    /// class's set-1 array states the type as its sampled type, which is what that lowering reads
++    /// (`lower::select::identity_refusal`).
+     StorageTextureNumericType { slot: SlotRef },
+     /// The function reads the instance count of the instance acceleration structure bound at the
+     /// buffer slot (`get_instance_count()`, `PushField::InstanceCount`): no Vulkan instruction

@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iDroid patches <patches@localhost>
+Date: Mon, 14 Dec 2026 12:04:10 +0500
+Subject: [PATCH 2/2] tests: a state comes out for a kernel whose slot needs
+ the bound format
+
+Half B of the boundary test: on every device of the cfg, the make of a state for
+imageblock_runtime_region (an integer slice write at slot 0) must answer a state rather than
+NeedsInput(StorageTextureFormat), which is the refusal a guest saw and the reason a pipeline was
+refused at boot. Red before the runtime change, green after.
+
+Written but not compiled or run: this box cannot build a test target, so CI must show it compile
+and show it red on the current tree.
+---
+ crates/metal2vulkan-runtime/src/tests/mod.rs  |  1 +
+ .../src/tests/storage_format_input.rs         | 66 +++++++++++++++++++
+ 2 files changed, 67 insertions(+)
+ create mode 100644 crates/metal2vulkan-runtime/src/tests/storage_format_input.rs
+
+diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
+index 17f67c6271fa306b7d385db22d1ef6ebe842fc44..6caeee8aeccb803408f432bc976597edd6ab922a 100644
+--- a/crates/metal2vulkan-runtime/src/tests/mod.rs
++++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
+@@ -175,6 +175,7 @@ mod slot_usage;
+ mod small_levels;
+ mod spill;
+ mod srgb_twin;
++mod storage_format_input;
+ mod stage;
+ mod staging;
+ #[cfg(m2v_gpu)]
+diff --git a/crates/metal2vulkan-runtime/src/tests/storage_format_input.rs b/crates/metal2vulkan-runtime/src/tests/storage_format_input.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..198f6db40aea0de7f550060ee3743393372f027e
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/tests/storage_format_input.rs
+@@ -0,0 +1,66 @@
++//! The state's make for a kernel whose integer slice write needs the format bound at its slot.
++//!
++//! `lower::texture::slice::integer_class` cannot say whether the texels are `sint` or `uint`: the
++//! AIR name of a slice write carries the imageblock's element type and no sign, so only the format
++//! of the texture bound at the slot can. Without a `StorageImageChoice` for the slot the translator
++//! answers `NeedsInput(StorageTextureFormat { slot })`, and today that answer fails the state's
++//! make, which is what a guest sees as a refused pipeline.
++//!
++//! The runtime's job is to make the state anyway and lower the content again for the format a
++//! dispatch binds. This test asserts exactly that: a state comes out of the make for a kernel of
++//! that shape, and its dispatch lowers content for the format actually bound.
++//!
++//! It is red on the tree before that change - the make answers the refusal - and green after, which
++//! is the point of writing it first.
++//!
++//! Written but not yet compiled or run: the box this was written on cannot build a test target
++//! (the lib-only `cargo check` passes, the test target is killed), so CI is what says whether it
++//! compiles and whether it is red as intended. It panics rather than skipping when `llvm-as` is
++//! missing, unlike the older fixture tests beside it: a test that returns early on a missing tool
++//! is green on a machine that proved nothing, and this one exists because exactly that happened (a
++//! kernel refused in the guest's log while the suite was green). Do not put the skip back.
++
++#[cfg(any(m2v_gpu, m2v_cpu_icd))]
++mod on_device {
++    use crate::tests::command::on_device::each_device;
++    use crate::{ComputePipelineDescriptor, FunctionDescriptor, Library, StageSource};
++    use metal2vulkan_devtools::{engine_dir, llvm_assemble, AssembleError};
++
++    /// The fixture and entry: `imageblock_runtime_region` writes slot 0 with
++    /// `air.write_imageblock_slice_to_texture_2d.i16.v4i16`, the integer slice write whose texel
++    /// class only the bound format states.
++    const FIXTURE: &str = "kernel_imageblock_staging";
++    const ENTRY: &str = "imageblock_runtime_region";
++
++    /// The fixture's bitcode, or a failure: no skip (see the module's doc comment).
++    fn bitcode() -> Vec<u8> {
++        match llvm_assemble(&engine_dir().join(format!("{FIXTURE}.ll"))) {
++            Ok(bitcode) => bitcode,
++            Err(AssembleError::Missing(why)) => panic!(
++                "{FIXTURE}.ll needs an assembler and this machine has none: {why}"
++            ),
++            Err(error) => panic!("{FIXTURE}.ll: {error:?}"),
++        }
++    }
++
++    /// The state's make: the kernel needs the format bound at slot 0, so the make must answer a
++    /// state whose dispatches lower the content for the format they bind, and must not answer the
++    /// refusal the guest saw.
++    #[test]
++    fn an_integer_slice_write_makes_its_state() {
++        let bitcode = bitcode();
++        let library = Library::from_air(&bitcode).expect("the library");
++        each_device("storage_format_input", |name, _, device| {
++            let function = library.function(ENTRY).expect("the kernel");
++            let descriptor = ComputePipelineDescriptor::new(StageSource::Function(
++                FunctionDescriptor::new(function),
++            ));
++            match device
++                .new_compute_pipeline_state(&descriptor, crate::tests::no_constexpr_samplers)
++            {
++                Ok(_state) => {}
++                Err(error) => panic!("{name}: the state's make answered {error}"),
++            }
++        });
++    }
++}

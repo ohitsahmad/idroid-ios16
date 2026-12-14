@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iDroid patches <patches@localhost>
+Date: Mon, 14 Dec 2026 12:02:56 +0500
+Subject: [PATCH 1/2] tests: the storage-image format input the runtime's make
+ catches
+
+Half A of the boundary test, device-free: a kernel whose integer slice write takes its texel
+class from the bound format answers NeedsInput(StorageTextureFormat { slot }) on every committed
+profile, which is the answer the runtime's make catches to lower the content again for the format
+a dispatch binds. Written but not yet compiled or run: this box cannot build a test target (the
+check is killed past 120s and a killed check restarts the crate), so CI must show it compile.
+---
+ .../src/tests/engine_storage_format_input.rs  | 66 +++++++++++++++++++
+ crates/metal2vulkan/src/tests/mod.rs          |  1 +
+ 2 files changed, 67 insertions(+)
+ create mode 100644 crates/metal2vulkan/src/tests/engine_storage_format_input.rs
+
+diff --git a/crates/metal2vulkan/src/tests/engine_storage_format_input.rs b/crates/metal2vulkan/src/tests/engine_storage_format_input.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1349fc3b4c5084ec61aa245e128c8888c68279d6
+--- /dev/null
++++ b/crates/metal2vulkan/src/tests/engine_storage_format_input.rs
+@@ -0,0 +1,66 @@
++//! The storage-image format input at the boundary the guest meets: a kernel whose integer slice
++//! write takes its texel class from the format of the texture bound at the slot.
++//!
++//! `lower::texture::slice::integer_class` answers the class from the slot's `StorageImageChoice`
++//! and, without one, answers `NeedsInput(StorageTextureFormat { slot })` on every profile. The
++//! runtime's make is what catches that answer and lowers the content again for the format a
++//! dispatch binds (`ComputePipelineState::variant`), so this refusal is a contract between the two
++//! and not a bug to be fixed in the translator: a translator that stopped asking would leave the
++//! runtime's catch dead and the kernel lowering for a format nothing checked.
++//!
++//! This test pins that contract. It is deliberately device-free: a `DeviceProfile` built from a
++//! committed description, no Vulkan, no GPU, so it says something in the gate that has neither.
++//!
++//! It panics rather than skipping when `llvm-as` is missing, unlike the older fixture tests beside
++//! it: a test that returns early on a missing tool is green on a machine that proved nothing, and
++//! this one exists because exactly that happened (a kernel refused in the guest's log while the
++//! suite was green). Do not put the skip back.
++
++use crate::error::{Error, RuntimeInput};
++use crate::pipeline::sym::{SlotClass, SlotRef, Stage};
++use crate::pipeline::testing::{compile, engine_dir, llvm_assemble, AssembleError};
++use crate::spirv::testing::committed_profiles;
++
++/// The fixture: `imageblock_runtime_region` writes slot 0 with
++/// `air.write_imageblock_slice_to_texture_2d.i16.v4i16`, an integer slice write whose name carries
++/// the imageblock's element type and no sign (`metal2vulkan-air`, `TexOp::WriteImageblockSlice`),
++/// so nothing but the bound format can say whether the texels are `sint` or `uint`.
++const FIXTURE: &str = "kernel_imageblock_staging";
++const ENTRY: &str = "imageblock_runtime_region";
++const SLOT: u32 = 0;
++
++#[test]
++fn an_integer_slice_write_asks_for_the_bound_format_on_every_profile() {
++    let path = engine_dir().join(format!("{FIXTURE}.ll"));
++    let bitcode = match llvm_assemble(&path) {
++        Ok(bitcode) => bitcode,
++        // No skip: see the module's doc comment.
++        Err(AssembleError::Missing(why)) => {
++            panic!("{FIXTURE}.ll needs an assembler and this machine has none: {why}")
++        }
++        Err(error) => panic!("{FIXTURE}.ll: {error:?}"),
++    };
++    let slot = SlotRef {
++        stage: Stage::Kernel,
++        class: SlotClass::Texture,
++        index: SLOT,
++    };
++    let mut answered = 0;
++    for (stem, profile) in committed_profiles().expect("the committed profiles") {
++        match compile(&bitcode, ENTRY, &profile) {
++            // The answer the runtime's make catches, naming the slot the dispatch must supply.
++            Err(Error::NeedsInput(RuntimeInput::StorageTextureFormat { slot: asked })) => {
++                assert_eq!(asked, slot, "{stem}: the slot the fixture writes");
++                answered += 1;
++            }
++            // Any other answer here is a change to the contract: either the kernel lowered without
++            // the format (the runtime's catch is now dead, and the class was decided from
++            // something other than the bound texture) or it refused for another reason first.
++            other => panic!(
++                "{stem}: expected NeedsInput(StorageTextureFormat {{ slot: {slot:?} }}), got {:?}",
++                other.map(|_| ())
++            ),
++        }
++    }
++    assert!(answered > 0, "no committed profile was tried");
++}
+diff --git a/crates/metal2vulkan/src/tests/mod.rs b/crates/metal2vulkan/src/tests/mod.rs
+index c667b9fb5d3e05c1ee3c599754608bb52e8a8202..26d06be90cbc9cb972e7f0940da42aad902e0819 100644
+--- a/crates/metal2vulkan/src/tests/mod.rs
++++ b/crates/metal2vulkan/src/tests/mod.rs
+@@ -180,6 +180,7 @@ mod engine_table_copies;
+ mod engine_tables;
+ mod engine_target_indices;
+ mod engine_tessellation;
++mod engine_storage_format_input;
+ mod engine_texture;
+ mod engine_texture_atomic_unk;
+ mod engine_texture_interp;
