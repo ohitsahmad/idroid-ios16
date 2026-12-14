@@ -93,13 +93,13 @@ jobs:
             ~/.cargo/git
             work/src/reims-vgpu
             work/src/metal2vulkan
-          key: gpu2-${{ hashFiles('scripts/gpu-sources.sh', 'gpu/patches/*') }}
+          key: gpu2-${{ hashFiles('scripts/gpu-sources.sh', 'gpu/patches/**') }}
           restore-keys: gpu2-
       - uses: actions/cache@v6
         id: bundle
         with:
           path: build/gpu/bundle/reims-graphics.bundle
-          key: bundle-${{ hashFiles('scripts/gpu-sources.sh', 'gpu/patches/*', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh', '.github/workflows/apk.yml') }}
+          key: bundle-${{ hashFiles('scripts/gpu-sources.sh', 'gpu/patches/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh', '.github/workflows/apk.yml') }}
       - name: What this Mac has
         run: |
           xcodebuild -version || true
@@ -118,7 +118,8 @@ jobs:
           else
             for d in work/src/reims-vgpu work/src/metal2vulkan; do
               git -C $d status --short | head -20
-              git -C $d diff --full-index | diff - gpu/patches/${d##*/}.patch | head -60 || true
+              # The series the working copy holds, against the one the patches name.
+              git -C $d log --oneline idroid/base..idroid | head -60 || true
             done
             find work/src/reims-vgpu work/src/metal2vulkan -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
             scripts/gpu-sources.sh
@@ -126,6 +127,14 @@ jobs:
           cd work/src/reims-vgpu
           rustup toolchain install
           rustup target add aarch64-linux-android
+      - name: The floor's tests, the A07's profile among them
+        run: |
+          # The floor is the decision a phone's GPU passes or fails before anything is drawn, and
+          # the one the A07 was refused by. Its tests run here, where the toolchain is, so that a
+          # change to either floor's list is caught before a build is handed out.
+          cd work/src/metal2vulkan
+          rustup toolchain install
+          cargo test -p metal2vulkan-runtime --lib tests::floor
       - name: GPU library, Metal bundle, host
         env:
           BUNDLE: ${{ steps.bundle.outputs.cache-hit != 'true' && 'bundle' || '' }}
