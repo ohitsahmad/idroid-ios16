@@ -180,13 +180,19 @@ jobs:
   # says 2435), so blessing at the head would swallow any change this series makes. This job
   # brackets it instead: bless at 0045, the tree before this series, then bless at the head, and
   # fail if the two tables differ. An empty diff means the series moves no cell the base had.
+  # The golden table is the proof that nothing that compiled before lowers differently. Two
+  # facts decide how it has to be run: the committed table is stale by the fork's own patches
+  # (its semantics line says 2432, the tree says 2435, from 0033, 0038 and 0042), and its bless
+  # refuses on Linux because the .air.ll fixtures need the macOS assembler. So this job does not
+  # bless. It runs the comparison at 0045 and at the head and diffs the two reports: the same
+  # cells with the same values means this series moves nothing the base did not already move.
   golden-delta:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
 
-      - name: The tools a bless needs
+      - name: The tools a comparison needs
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q mesa-vulkan-drivers libvulkan1 vulkan-validationlayers spirv-tools
@@ -209,7 +215,7 @@ jobs:
           rustup toolchain install "$channel" --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      - name: Apply the series up to 0045, bless, keep that table
+      - name: The comparison at 0045, the tree before this series
         working-directory: work/src/metal2vulkan
         env:
           RUSTFLAGS: --cfg m2v_cpu_icd
@@ -222,12 +228,14 @@ jobs:
             [ "$((10#$number))" -le 45 ] || continue
             git am "$patch"
           done
-          cargo test -p metal2vulkan --all-features -- --ignored bless_golden_hashes
-          cp crates/metal2vulkan/tests/golden_hashes.tsv "$RUNNER_TEMP/golden-base.tsv"
-          echo "base table: $(wc -l < "$RUNNER_TEMP/golden-base.tsv") lines"
-          git checkout -- crates/metal2vulkan/tests/golden_hashes.tsv
+          set +e
+          cargo test -p metal2vulkan golden_hashes_match_the_table 2>&1 | tee "$RUNNER_TEMP/base-raw.log"
+          set -e
+          grep -v -E '^[[:space:]]*[0-9]{4}-[0-9]{2}-[0-9]{2}T' "$RUNNER_TEMP/base-raw.log" | grep -v -E 'finished in|Running |running [0-9]+ test' > "$RUNNER_TEMP/golden-base.txt"
+          echo "base report: $(wc -l < "$RUNNER_TEMP/golden-base.txt") lines"
+          grep -m1 -E 'cell\(s\) changed|is stale' "$RUNNER_TEMP/golden-base.txt" || true
 
-      - name: Apply the rest of the series, bless, diff
+      - name: The comparison at the head, and the diff
         working-directory: work/src/metal2vulkan
         env:
           RUSTFLAGS: --cfg m2v_cpu_icd
@@ -240,23 +248,26 @@ jobs:
             [ "$((10#$number))" -gt 45 ] || continue
             git am "$patch"
           done
-          cargo test -p metal2vulkan --all-features -- --ignored bless_golden_hashes
-          cp crates/metal2vulkan/tests/golden_hashes.tsv "$RUNNER_TEMP/golden-head.tsv"
-          if diff -u "$RUNNER_TEMP/golden-base.tsv" "$RUNNER_TEMP/golden-head.tsv" > "$RUNNER_TEMP/golden.diff"; then
-            echo "the series moves no cell the base had"
+          set +e
+          cargo test -p metal2vulkan golden_hashes_match_the_table 2>&1 | tee "$RUNNER_TEMP/head-raw.log"
+          set -e
+          grep -v -E '^[[:space:]]*[0-9]{4}-[0-9]{2}-[0-9]{2}T' "$RUNNER_TEMP/head-raw.log" | grep -v -E 'finished in|Running |running [0-9]+ test' > "$RUNNER_TEMP/golden-head.txt"
+          echo "head report: $(wc -l < "$RUNNER_TEMP/golden-head.txt") lines"
+          if diff -u "$RUNNER_TEMP/golden-base.txt" "$RUNNER_TEMP/golden-head.txt" > "$RUNNER_TEMP/golden.diff"; then
+            echo "the series moves nothing the base did not already move"
           else
-            echo "the series moves cells the base already had:"
+            echo "the series moves cells the base did not:"
             head -200 "$RUNNER_TEMP/golden.diff"
             exit 1
           fi
 
-      - name: The two tables
+      - name: The two reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: golden-tables
+          name: golden-reports
           path: |
-            ${{ runner.temp }}/golden-base.tsv
-            ${{ runner.temp }}/golden-head.tsv
+            ${{ runner.temp }}/golden-base.txt
+            ${{ runner.temp }}/golden-head.txt
             ${{ runner.temp }}/golden.diff
           if-no-files-found: warn
