@@ -176,17 +176,21 @@ int guest_env(const char* gpath, const char** out) {
         replaced = strncmp(g_guest_env[i], g_guest_env[j], len) == 0;
       if (!replaced) out[n++] = g_guest_env[i];
     }
-    // Where this process cannot say that the window server has its Metal compositor (an
-    // unknown cache, or no GPU host to restore it for), the guest draws the way the CPU path
-    // must: asynchronous rendering there is what aborts backboardd on Home-from-app, so it
-    // renders synchronously (upstream's cpuDisplay passes the same for its CPU path). A
-    // --guest-env of the same name still wins.
+    // Where the window server draws without its Metal compositor - an unknown cache, no GPU
+    // host to restore it for, or a host whose window server finds no accelerator
+    // (--gpu-not backboardd) - the guest draws the way the CPU path must: asynchronous
+    // rendering there is what aborts backboardd on Home-from-app, so it renders
+    // synchronously (upstream's cpuDisplay passes the same for its CPU path). The restored
+    // words are not enough on their own: the restore happens whenever a host is present, so
+    // a window server kept off the accelerator would otherwise run the asynchronous
+    // compositor with no GPU behind it. A --guest-env of the same name still wins.
     static const char kSync[] = "CA_DISABLE_ASYNCHRONOUS=1";
     static const char kName[] = "CA_DISABLE_ASYNCHRONOUS=";
     bool named = false;
     for (int i = 0; i < g_nguest_env && !named; ++i)
       named = strncmp(g_guest_env[i], kName, sizeof kName - 1) == 0;
-    if (!named && loader::metal_compositor() == loader::kCompositorUnknown) out[n++] = kSync;
+    if (!named && (loader::metal_compositor() == loader::kCompositorUnknown || gpu::kept_from("backboardd")))
+      out[n++] = kSync;
   }
   if (g_panel_env) out[n++] = g_panel_env;
   return n;
