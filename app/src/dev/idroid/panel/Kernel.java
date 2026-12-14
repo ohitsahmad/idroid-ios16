@@ -51,7 +51,11 @@ final class Kernel {
         cmd.add("--battery-socket");
         cmd.add(BatteryLink.socketPath(c).getPath());
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
-        cmd.addAll(Gpu.start(c, home));  // hardware rendering, where the GPU's host starts
+        java.util.List<String> gpu = Gpu.start(c, home);  // hardware rendering, where the GPU's host starts
+        cmd.addAll(gpu);
+        // No host is the CPU path: the panel still refreshes as fast as this screen does, and
+        // ikernel keeps the guest's compositor off asynchronous rendering there (proc.cpp).
+        if (!gpu.contains("--gpu")) Gpu.addRefresh(c, cmd);
         cmd.addAll(lines(new File(home, "ikernel.args")));
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);

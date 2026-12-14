@@ -264,12 +264,16 @@ final class Gpu {
                 "--guest-env", "RB_DISABLE_GPU=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
                 "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
-        // iOS draws as often as this screen refreshes at its fastest.
+        addRefresh(c, o);
+        return o;
+    }
+
+    /** --refresh, where this screen refreshes faster than 60 Hz: iOS draws as often as it does. */
+    static void addRefresh(Context c, List<String> o) {
         float fastest = 0;
         Display d = c.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
         if (d != null) for (Display.Mode m : d.getSupportedModes()) fastest = Math.max(fastest, m.getRefreshRate());
         if (Math.round(fastest) > 60) Collections.addAll(o, "--refresh", String.valueOf(Math.round(fastest)));
-        return o;
     }
 
     /** The bundle's files out of the package into `to`, where they differ. */

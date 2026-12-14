@@ -159,12 +159,13 @@ bool only_matches(const char* gpath) {
   return false;
 }
 
-// The strings added to a program's environment, into `out` (room for 17): the --guest-env
+// The strings added to a program's environment, into `out` (room for 18): the --guest-env
 // ones, or none of them when --only names other programs (some daemons do not survive a
-// changed environment), and the panel's, which every program gets. Returns how many.
+// changed environment), the compositor's (below) and the panel's, which every program gets.
+// Returns how many.
 int guest_env(const char* gpath, const char** out) {
   int n = 0;
-  if (only_matches(gpath))
+  if (only_matches(gpath)) {
     for (int i = 0; i < g_nguest_env; ++i) {
       // A later --guest-env of the same name replaces this one (ikernel.args, which follows
       // the app's options, overrides them): a guest's getenv finds the first of a name.
@@ -175,6 +176,17 @@ int guest_env(const char* gpath, const char** out) {
         replaced = strncmp(g_guest_env[i], g_guest_env[j], len) == 0;
       if (!replaced) out[n++] = g_guest_env[i];
     }
+    // Where the window server's compositor is not the Metal one this process put back, the
+    // guest draws the way the CPU path must: asynchronous rendering there is what aborts
+    // backboardd on Home-from-app, so it renders synchronously (upstream's cpuDisplay passes
+    // the same for its CPU path). A --guest-env of the same name still wins.
+    static const char kSync[] = "CA_DISABLE_ASYNCHRONOUS=1";
+    static const char kName[] = "CA_DISABLE_ASYNCHRONOUS=";
+    bool named = false;
+    for (int i = 0; i < g_nguest_env && !named; ++i)
+      named = strncmp(g_guest_env[i], kName, sizeof kName - 1) == 0;
+    if (!named && loader::metal_compositor() != loader::kCompositorPatched) out[n++] = kSync;
+  }
   if (g_panel_env) out[n++] = g_panel_env;
   return n;
 }
@@ -537,7 +549,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   (void)sigmask;
   bool setexec = flags & 0x40;
   char** argv = copy_strings(a[3]);
-  const char* added[17];
+  const char* added[18];
   const int nadded = guest_env(gpath, added);
   char** envp = copy_strings(a[4], added, nadded);
   if (!spawn_container[0] && envp) {
@@ -770,7 +782,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   char path_copy[1024];
   snprintf(path_copy, sizeof path_copy, "%s", gpath);
   char** argv = copy_strings(a[1]);
-  const char* added[17];
+  const char* added[18];
   const int nadded = guest_env(gpath, added);
   char** envp = copy_strings(a[2], added, nadded);
   // Other threads of the old image end with it (exec keeps only the calling thread).
