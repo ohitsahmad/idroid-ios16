@@ -264,8 +264,8 @@ jobs:
       # The version this build carries, whatever git would have said (scripts/build-apk.sh).
       # 0.0.2 is the first with the GPU path's series and the small floor, so it can be told
       # apart from 0.0.1 on the phone.
-      VERSION_NAME: 0.0.2
-      VERSION_CODE: "2"
+      VERSION_NAME: 0.0.3
+      VERSION_CODE: "3"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -363,7 +363,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: v0.0.2-ios16-${{ inputs.gpu && 'gpu' || 'cpu' }}
+          TAG: v0.0.3-ios16-${{ inputs.gpu && 'gpu' || 'cpu' }}
         run: |
           ls -l out
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -371,7 +371,7 @@ jobs:
           else
             gh release create "$TAG" out/*.apk out/*.sha256 \
               --target "$GITHUB_SHA" \
-              --title "iDroid 0.0.2 (iOS 16, ${{ inputs.gpu && 'GPU' || 'CPU' }})" \
+              --title "iDroid 0.0.3 (iOS 16, ${{ inputs.gpu && 'GPU' || 'CPU' }})" \
               --notes "The iOS 16 port's build: ${{ inputs.gpu && 'with the GPU path' || 'CPU-only' }}. Full notes follow."
           fi
           gh release view "$TAG" --json url,tagName,assets -q '.url, (.assets[] | .name + " " + (.size|tostring))'
