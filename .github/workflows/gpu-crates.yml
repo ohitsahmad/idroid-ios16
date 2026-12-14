@@ -104,7 +104,7 @@ jobs:
               continue
             fi
             echo "applying $(basename "$patch")"
-            git -C work/src/metal2vulkan am "$patch"
+            git -C work/src/metal2vulkan am "$PWD/$patch"
           done
 
       - name: The contract half must pass (both runs)
