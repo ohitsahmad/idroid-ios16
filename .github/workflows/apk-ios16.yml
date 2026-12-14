@@ -78,6 +78,10 @@ jobs:
     # which is visible at once; dispatch with -f macos_runner=macos-15 to see the old failure.
     runs-on: ${{ inputs.macos_runner }}
     timeout-minutes: 180
+    # One source of truth for the deployment target: the build uses it and the bundle's cache
+    # key carries it, so a bundle built for one target is never restored into another's build.
+    env:
+      IOS_MIN: "16.0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -86,6 +90,18 @@ jobs:
         with:
           go-version-file: tools/fwprep/go.mod
           cache-dependency-path: tools/fwprep/go.sum
+      - name: The Xcode the bundle last compiled under
+        run: |
+          # The image's default moved to Xcode 26.6 and the bundle's sources stopped compiling
+          # (four files, ten errors) while the same sources built under 26.5 a day earlier. Pin
+          # the compiler the sources are known to build with; say so when it is not there.
+          if [ -d /Applications/Xcode_26.5.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.5.app
+          else
+            echo "::warning::Xcode_26.5.app is not on this image; building with the default"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
       - uses: actions/cache@v6
         with:
           path: |
@@ -99,7 +115,9 @@ jobs:
         id: bundle
         with:
           path: build/gpu/bundle/reims-graphics.bundle
-          key: bundle-${{ hashFiles('scripts/gpu-sources.sh', 'gpu/patches/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh', '.github/workflows/apk.yml') }}
+          # IOS_MIN is in the key: a bundle built for one deployment target must never be
+          # restored into a build for another, which is how an iOS 27 bundle reaches iOS 16.
+          key: bundle-${{ hashFiles('scripts/gpu-sources.sh', 'gpu/patches/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh', '.github/workflows/apk.yml') }}-ios${{ env.IOS_MIN }}
       - name: What this Mac has
         run: |
           xcodebuild -version || true
@@ -140,8 +158,7 @@ jobs:
           BUNDLE: ${{ steps.bundle.outputs.cache-hit != 'true' && 'bundle' || '' }}
           # The guest here is iOS 16, and a bundle built for a newer iOS is refused by its own
           # dyld ("built for iOS 27.0 which is newer than the running OS"). scripts/build-gpu.sh
-          # defaults IOS_MIN to 27.0, which is upstream's target; this is the port's.
-          IOS_MIN: "16.0"
+          # defaults IOS_MIN to 27.0, which is upstream's target; the job env sets the port's.
         run: |
           export ANDROID_NDK="${ANDROID_NDK:-$ANDROID_HOME/ndk/29.0.14206865}"
           JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh lib $BUNDLE host
