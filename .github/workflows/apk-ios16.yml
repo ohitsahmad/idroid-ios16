@@ -146,6 +146,13 @@ jobs:
           export ANDROID_NDK="${ANDROID_NDK:-$ANDROID_HOME/ndk/29.0.14206865}"
           JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh lib $BUNDLE host
           ls -l build/gpu/host/bin build/gpu/host/lib build/gpu/bundle 2>&1 | head -30
+      - name: The bundle's own logs when it fails
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpu-macos-bundle-logs
+          path: build/gpu/bundle/obj
+          if-no-files-found: ignore
       - name: The three pieces are here
         run: |
           miss=""
