@@ -22,9 +22,9 @@ on:
         type: boolean
         default: false
       macos_runner:
-        description: 'Mac runner for the GPU pieces. macos-15 has Xcode 16, whose Metal toolchain has no -std=metal4.0; macos-26 does'
+        description: 'Mac runner for the GPU pieces. macos-15 has Xcode 16, whose Metal toolchain has no -std=metal4.0; macos-26 does. Intel labels are the pool that is actually acquired'
         type: string
-        default: macos-26
+        default: macos-26-intel
   workflow_call:
     inputs:
       publish:
@@ -36,16 +36,20 @@ on:
         type: boolean
         default: false
       macos_runner:
-        description: 'Mac runner for the GPU pieces. macos-15 has Xcode 16, whose Metal toolchain has no -std=metal4.0; macos-26 does'
+        description: 'Mac runner for the GPU pieces. macos-15 has Xcode 16, whose Metal toolchain has no -std=metal4.0; macos-26 does. Intel labels are the pool that is actually acquired'
         type: string
-        default: macos-26
+        default: macos-26-intel
 
 permissions:
   contents: read
 
 jobs:
   guest:
-    runs-on: macos-15
+    # Intel, not arm64: the arm64 macOS pool is not being acquired (every job asked for it is
+    # cancelled after 15 minutes with "The job was not acquired by Runner of type hosted"), and
+    # the Intel pool is a separate one that this repository already builds on elsewhere
+    # (guest-ios16.yml, boot-ios16.yml). Xcode 16 there has the iOS 16 SDK these need.
+    runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
