@@ -215,6 +215,12 @@ jobs:
           rustup toolchain install "$channel" --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
+      - name: Print every changed cell, not the first 40
+        working-directory: work/src/metal2vulkan
+        run: |
+          sed -i 's/const SHOWN: usize = 40;/const SHOWN: usize = 1000000;/' crates/metal2vulkan/src/tests/golden_hashes.rs
+          grep -n 'const SHOWN' crates/metal2vulkan/src/tests/golden_hashes.rs
+
       - name: The comparison at 0045, the tree before this series
         working-directory: work/src/metal2vulkan
         env:
@@ -253,6 +259,11 @@ jobs:
           set -e
           grep -v -E '^[[:space:]]*[0-9]{4}-[0-9]{2}-[0-9]{2}T' "$RUNNER_TEMP/head-raw.log" | grep -v -E 'finished in|Running |running [0-9]+ test' > "$RUNNER_TEMP/golden-head.txt"
           echo "head report: $(wc -l < "$RUNNER_TEMP/golden-head.txt") lines"
+          if grep -Eq 'and [0-9]+ more' "$RUNNER_TEMP/golden-base.txt" "$RUNNER_TEMP/golden-head.txt"; then
+            echo "a report is truncated, so an identical diff would prove nothing:"
+            grep -Eh 'and [0-9]+ more' "$RUNNER_TEMP/golden-base.txt" "$RUNNER_TEMP/golden-head.txt"
+            exit 1
+          fi
           if diff -u "$RUNNER_TEMP/golden-base.txt" "$RUNNER_TEMP/golden-head.txt" > "$RUNNER_TEMP/golden.diff"; then
             echo "the series moves nothing the base did not already move"
           else
