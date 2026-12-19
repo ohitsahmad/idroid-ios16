@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"debug/macho"
 	"encoding/binary"
 	"flag"
 	"fmt"
@@ -168,6 +169,7 @@ func install(args []string) error {
 	}
 
 	step("arch")
+	reportSelectors(*root, "usr/libexec/backboardd", []uint32{79, 74, 27})
 	reportArch(*root,
 		"Applications/PreBoard.app/PreBoard",
 		"System/Library/CoreServices/SpringBoard.app/SpringBoard",
@@ -226,6 +228,59 @@ func lastLines(b []byte, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return string(bytes.Join(lines, []byte("\n")))
+}
+
+
+// reportSelectors prints, from a guest binary's own code, every site that sets up a
+// IOMobileFramebuffer method call with one of `sels`, with the code around it. A method number
+// alone says nothing: the strings the surrounding code refers to say what the call is for.
+func reportSelectors(root, path string, sels []uint32) {
+	f, err := macho.Open(filepath.Join(root, path))
+	if err != nil {
+		fmt.Printf("sel: %s: %v\n", path, err)
+		return
+	}
+	defer f.Close()
+	var text []byte
+	var base uint64
+	for _, sec := range f.Sections {
+		if sec.Seg == "__TEXT" && sec.Name == "__text" {
+			text, _ = sec.Data()
+			base = sec.Addr
+		}
+	}
+	if len(text) < 16 {
+		fmt.Printf("sel: %s: no __text\n", path)
+		return
+	}
+	word := func(off int) uint32 { return binary.LittleEndian.Uint32(text[off:]) }
+	for _, sel := range sels {
+		want := 0x52800001 | sel<<5 // mov w1, #sel
+		found := 0
+		for off := 0; off+4*6 < len(text); off += 4 {
+			if word(off) != want {
+				continue
+			}
+			call := false
+			for k := 1; k <= 4; k++ {
+				if word(off+4*k)&0xfc000000 == 0x94000000 {
+					call = true
+				}
+			}
+			if !call {
+				continue
+			}
+			found++
+			fmt.Printf("sel %d at %#x:", sel, base+uint64(off))
+			for k := -24; k <= 12; k++ {
+				if off+4*k >= 0 && off+4*k+4 <= len(text) {
+					fmt.Printf(" %08x", word(off+4*k))
+				}
+			}
+			fmt.Printf("\n")
+		}
+		fmt.Printf("sel %d: %d call sites in %s\n", sel, found, path)
+	}
 }
 
 // reportArch prints each of `paths`' Mach-O cputype and cpusubtype as the file itself has them,
