@@ -353,6 +353,15 @@ std::atomic<uint32_t>* word(const Local& l, uint64_t off) {
 }
 
 int32_t lookup(uint32_t id, std::vector<uint8_t>& out) {
+  // Who looks a surface up, and which one: a surface handed to the window server but never looked
+  // up says the frames never arrived, which the framebuffer alone cannot tell from never drawn.
+  {
+    static int logged = 0;
+    if (logged < 400) {
+      ++logged;
+      logf("ikernel: surface %u looked up by pid %d", id, proc::self_pid());
+    }
+  }
   Props p;
   bool in_ram;
   uint64_t ram_at;

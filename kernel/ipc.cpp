@@ -849,9 +849,9 @@ void enqueue(uint32_t id, Msg* m) {
         proc::Info ri;
         if (proc::info_of_pid_nolock(rp, &ri)) snprintf(rcomm, sizeof rcomm, "%s", ri.comm);
       }
-      logf("%s send id %u to port %u recv %s pid %d task %d%s %s",
-           strcmp(who.comm, "SpringBoard") == 0 ? "sb" : who.comm, m->id, id, rcomm, rp, p.recv_task,
-           stale ? " STALE-RECEIVER" : "", names);
+      logf("%s send id %u len %u to port %u recv %s pid %d task %d%s %s",
+           strcmp(who.comm, "SpringBoard") == 0 ? "sb" : who.comm, m->id, m->body_len, id, rcomm, rp,
+           p.recv_task, stale ? " STALE-RECEIVER" : "", names);
       // Which surfaces this message hands over, and to whom. The display shows what it is given:
       // a client whose frames never reach the window server looks the same from the framebuffer
       // as a client that never drew, and this is what tells the two apart.
