@@ -396,8 +396,11 @@ Sys sysctl(Ctx&, const uint64_t* a) {
     ILOG(kMissing, "sysctl oid %d.%d (%u)", n > 0 ? name[0] : -1, n > 1 ? name[1] : -1, n);
     return Sys::fail(d::ENOENT_);
   }
-  if (a[4]) return Sys::ok();  // writes are accepted and ignored
-  return read_value(*e, a[2], a[3]);
+  // A call can pass both an out buffer and a new value: XNU's sysctl_io_number serves both, and
+  // the app check calls kern.grade_cputype that way - it hands over the header pair and reads the
+  // grade back from oldp. Returning on the write alone answered "ok" and delivered nothing, so the
+  // grade arrived as zero and every binary it graded was refused.
+  return read_value(*e, a[2], a[3]);  // the new value of a write is still ignored
 }
 
 // sysctlbyname(const char* name, size_t namelen, void* oldp, size_t* oldlenp, void* newp, size_t newlen)
@@ -426,8 +429,7 @@ Sys sysctlbyname(Ctx&, const uint64_t* a) {
     ILOG(kMissing, "sysctlbyname %.*s", static_cast<int>(a[1]), nm);
     return Sys::fail(d::ENOENT_);
   }
-  if (a[4]) return Sys::ok();
-  return read_value(*e, a[2], a[3]);
+  return read_value(*e, a[2], a[3]);  // serves oldp; the new value of a write is ignored
 }
 
 }  // namespace idroid::trap
