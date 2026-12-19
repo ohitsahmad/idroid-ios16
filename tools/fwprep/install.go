@@ -249,5 +249,5 @@ func reportArch(root string, paths ...string) {
 			p, binary.LittleEndian.Uint32(h[4:]), binary.LittleEndian.Uint32(h[8:]), size)
 	}
 	// What the guest says it is (kernel/bsd_sysctl.cpp): the other half of the comparison.
-	fmt.Printf("arch: the guest reports hw.cputype 0x100000c hw.cpusubtype 2\n")
+	fmt.Printf("arch: the guest reports hw.cputype 0x100000c hw.cpusubtype 0x80000002\n")
 }

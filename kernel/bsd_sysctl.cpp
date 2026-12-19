@@ -127,7 +127,14 @@ const Entry kEntries[] = {
     {"hw.logicalcpu", {0}, [] { return i32(ncpu()); }},
     {"hw.logicalcpu_max", {0}, [] { return i32(ncpu()); }},
     {"hw.cputype", {0}, [] { return i32(0x0100000C); }},
-    {"hw.cpusubtype", {0}, [] { return i32(2); }},
+    // arm64e with the pointer-authentication ABI bit, which is what the guest's own binaries
+    // declare (CPU_SUBTYPE_ARM64E | CPU_SUBTYPE_PTRAUTH_ABI in their Mach-O headers), and what
+    // MobileInstallation compares a binary's subtype against before it will launch it: without
+    // the bit PreBoard is refused with IncorrectArchitecture and the preboard stage never ends.
+    // The kernel emulates the ABI's address-authentication instructions as no-ops and computes
+    // PACGA in software (kernel/isa_compat.cpp), so the bit states the ABI the binaries use,
+    // not that their pointers are verified.
+    {"hw.cpusubtype", {0}, [] { return i32(0x80000002); }},
     {"hw.cpu64bit_capable", {0}, [] { return i32(1); }},
     {"hw.cpufamily", {0}, [] { return i32(static_cast<int32_t>(0xda33d83du)); }},
     {"hw.cpusubfamily", {0}, [] { return i32(2); }},
