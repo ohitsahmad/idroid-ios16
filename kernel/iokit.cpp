@@ -2192,12 +2192,26 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                                have ? (unsigned long long)lay.width : 0ull,
                                have ? (unsigned long long)lay.height : 0ull, have ? "" : "(?)");
               }
-              logf("framebuffer evidence: backboardd pid %d SwapEnd id %u surface %u set %#x clear %#x waits %zu signals %zu layers%s",
+              logf("framebuffer evidence: backboardd pid %d SwapEnd id %u surface %u set %#x clear %#x waits %zu signals %zu panel %d front %u layers%s",
                    proc::self_pid(), swap.id, swap.surface, set, clear, swap.waits.size(), swap.signals.size(),
-                   at ? named : " none");
+                   g_panel_on ? 1 : 0, g_front.id, at ? named : " none");
             }
           }
           swap_end(std::move(swap));
+        }
+        // A request that asks for a value and is answered with zeros: from the caller's side that is
+        // indistinguishable from a driver that answered zero, and a handshake answered that way is
+        // one that never completes. The display's state goes with it.
+        {
+          bool all_zero = true;
+          for (uint32_t k = 0; k < scalar_out && all_zero; ++k) all_zero = oscal[k] == 0;
+          for (size_t k = 0; k < obytes.size() && all_zero; ++k) all_zero = obytes[k] == 0;
+          if ((scalar_out || inband_out) && all_zero) {
+            static int unanswered = 0;
+            if (unanswered++ < 200)
+              logf("framebuffer: selector %u from pid %d answered with zeros (scalars out %u, inband out %u, panel %d)",
+                   selector, proc::self_pid(), scalar_out, inband_out, g_panel_on ? 1 : 0);
+          }
         }
         if (trace && call_count <= 4 && (selector == 8 || selector == 15 || selector == 28 || selector == 79)) {
           size_t nonzero = 0;
