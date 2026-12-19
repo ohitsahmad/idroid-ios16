@@ -85,16 +85,17 @@ const Entry kEntries[] = {
     {"kern.bootsessionuuid", {0}, [] { return str("6F1B2B7C-34A4-4E0C-9B0A-1D4D8E2A9C10"); }},
     {"kern.osvariant_status", {0}, [] { return i64(0); }},
     // The cputype this device grades binaries against. MobileInstallation asks for it before it
-    // will launch an app binary and, with no answer, refuses every one of them ("Failed to check
-    // if cpu type is runnable", then IncorrectArchitecture for 700-odd apps in a single boot).
-    // The graded cputype is the one the kernel reports for itself: arm64.
+    // will launch an app binary, reads the Mach-O header, and compares the two: with no answer it
+    // refuses every app ("Failed to check if cpu type is runnable"); with a plain arm64 answer it
+    // still refuses every arm64e binary, whose cpusubtype carries the pointer-authentication ABI
+    // bit. Answer with that bit in the cputype, which is what this device grades.
     {"kern.grade_cputype", {0}, [] {
        static bool logged = false;
        if (!logged) {
          logged = true;
-         ILOG(kLoad, "kern.grade_cputype -> %#x", 0x0100000C);
+         ILOG(kMissing, "kern.grade_cputype -> %#x", 0x8100000C);
        }
-       return i32(0x0100000C);
+       return i32(0x8100000C);
      }},
     {"kern.dyld_system_flags", {0}, [] { return i64(0); }},
     {"kern.monotonicclock", {0}, [] { return i32(1); }},
