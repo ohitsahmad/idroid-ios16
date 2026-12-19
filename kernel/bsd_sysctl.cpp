@@ -84,6 +84,18 @@ const Entry kEntries[] = {
     {"kern.uuid", {0}, [] { return str("2E2AB47B-9C29-3D5B-9F11-2F6E6C2C1A27"); }},
     {"kern.bootsessionuuid", {0}, [] { return str("6F1B2B7C-34A4-4E0C-9B0A-1D4D8E2A9C10"); }},
     {"kern.osvariant_status", {0}, [] { return i64(0); }},
+    // The cputype this device grades binaries against. MobileInstallation asks for it before it
+    // will launch an app binary and, with no answer, refuses every one of them ("Failed to check
+    // if cpu type is runnable", then IncorrectArchitecture for 700-odd apps in a single boot).
+    // The graded cputype is the one the kernel reports for itself: arm64.
+    {"kern.grade_cputype", {0}, [] {
+       static bool logged = false;
+       if (!logged) {
+         logged = true;
+         ILOG(kLoad, "kern.grade_cputype -> %#x", 0x0100000C);
+       }
+       return i32(0x0100000C);
+     }},
     {"kern.dyld_system_flags", {0}, [] { return i64(0); }},
     {"kern.monotonicclock", {0}, [] { return i32(1); }},
     // The RTC's clock, as CoreTime reads it: microseconds, and its resolution.
