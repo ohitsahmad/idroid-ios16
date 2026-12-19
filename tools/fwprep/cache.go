@@ -66,11 +66,17 @@ var codePatches = []codePatch{
 	// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
 	{27, 0x1846BA540, nil, []uint32{0xD2800000, 0xD65F03C0}},
 	// iOS 16.6.1 (20G81), found by name in the cache's .symbols file. CAMetalContextCreate:
-	// the same return-NULL patch. The renderer() patch has no counterpart yet: 16 has no
-	// AccelServer symbol, and CA::WindowServer::Server::renderer() (0x1887e42ec) is already
-	// `mov x0, #0; ret`. Which class's renderer() the window server asks on 16 is to be found
-	// at boot, not here.
+	// the same return-NULL patch.
 	{16, 0x18865C6F8, []uint32{0xD503237F}, []uint32{0xD2800000, 0xD65F03C0}},
+	// iOS 16.6.1's window server, the CPU renderer. 16 has no AccelServer, and the server
+	// class the guest builds is a plain CA::WindowServer::Server, whose own renderer() is a
+	// stub in the cache as shipped (mov x0, #0; ret at 0x1887E42EC) that only the subclasses
+	// override (EAGLServer 0x1885BABA0, VirtualServer 0x1886AC518). Point the stub at
+	// Server::sw_renderer() (0x1887E43A8), the CPU renderer every server carries, as the iOS
+	// 27 entry above points AccelServer::renderer() at it: b, delta 0xBC. One word; the ret
+	// behind it stays where it is, unreachable. ikernel does not undo this one
+	// (kernel/loader.cpp): a restored stub is a window server with nothing to draw.
+	{16, 0x1887E42EC, []uint32{0xD2800000}, []uint32{0x1400002F}},
 	// mediaserverd prewarms the camera's depth and disparity Metal pipelines at startup.
 	// With no Metal device the descriptor's function is nil, setComputeFunction: asserts and
 	// the process aborts, which is the restart loop that leaves SpringBoard waiting on it.

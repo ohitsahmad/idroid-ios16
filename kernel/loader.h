@@ -47,7 +47,11 @@ int map_executable(const char* guest_path, Image* out);
 
 // The window server's compositor, as far as the cache's own words show it, and the pass that
 // puts the Metal one back where the cache has a CPU renderer instead (loader.cpp).
-enum Compositor { kCompositorPatched, kCompositorIntact, kCompositorUnknown };
+enum Compositor {
+  kCompositorMetal,    // the window server composites on Metal (the iOS 27 cache, its words back)
+  kCompositorCpu,      // the window server composites with the CPU renderer (the iOS 16 cache)
+  kCompositorUnknown,  // a cache neither table names: nothing here can say which
+};
 Compositor metal_compositor();
 
 // Allocates the main thread's stack and writes KernelArgs:

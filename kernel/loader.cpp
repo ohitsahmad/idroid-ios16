@@ -187,19 +187,19 @@ void make_dynamic_region(const char* guest_dir) {
 // or one whose words are neither, which nothing here can call.
 static Compositor g_compositor = kCompositorUnknown;
 
-// Where there is a GPU, the window server composites with Metal as it does on a phone:
-// the functions of QuartzCore that fwprep turned to the CPU renderer, or to no Metal context
-// at all, in the cache's file (codePatches in tools/fwprep/cache.go) get their first
-// instructions back, in this process's copy of the pages. A word that is neither the patch's
-// nor the original's is another cache: left alone.
+// Which cache this is, which renderer its window server will use, and which compositor that
+// leaves: the functions fwprep turned to the CPU renderer, or to no Metal context at all, are
+// read here at every boot, with or without a GPU host, because the answer is what the log has
+// to say before anything draws. A word that is neither the patch's nor the original's is
+// another cache, and nothing here can call it.
 //
 // Two caches are known. iOS 27's takes three words: AccelServer::renderer() jumped to
 // sw_renderer(), and CAMetalContextCreate() returning NULL. iOS 16.6.1's takes two, at the
 // address fwprep finds by name in the cache's .symbols: the same CAMetalContextCreate()
-// returning NULL, and no renderer() redirect to undo. 16 has no AccelServer symbol, and the
-// address fwprep names as Server::renderer(), 0x1887e42ec, is already `mov x0, #0; ret` in
-// the cache as shipped: which class's renderer() the window server asks on 16 is still open.
-void restore_metal_compositor() {
+// returning NULL. Its renderer() word is fwprep's too, but it is never undone here: on 16 the
+// window server's own renderer() is a stub, so restoring it would hand the window server
+// nothing to draw with.
+void compositor_state() {
   struct Word { uint64_t addr; uint32_t patched, original; };
   static const Word kWords27[] = {
       {0x184301BB4, 0x140DBE09, 0xD503237F},  // AccelServer::renderer: b sw_renderer / pacibsp
@@ -210,41 +210,80 @@ void restore_metal_compositor() {
       {0x18865C6F8, 0xD2800000, 0xD503237F},  // CAMetalContextCreate: mov x0, #0 / pacibsp
       {0x18865C6FC, 0xD65F03C0, 0xA9BE4FF4},  //   ret / stp x20, x19, [sp, #-0x20]!
   };
-  // A table is known when every word of it is either the patch's or the original's. The
-  // originals are then written, and how many words that took says whether the cache came
-  // patched (the usual case: fwprep patched it) or whole. -1: not this table's cache.
-  auto put_back = [](const Word* w, int n) {
+  // How many of a table's words are the patch's: 0 for a cache that is whole, -1 for another
+  // cache.
+  auto state = [](const Word* w, int n) {
+    int patched = 0;
     for (int i = 0; i < n; ++i) {
       auto* p = reinterpret_cast<uint32_t*>(w[i].addr);
-      if (!vm::range_in_guest(w[i].addr, 4) || (*p != w[i].patched && *p != w[i].original)) return -1;
+      if (!vm::range_in_guest(w[i].addr, 4)) return -1;
+      if (*p == w[i].patched) ++patched;
+      else if (*p != w[i].original) return -1;
     }
-    int restored = 0;
-    for (int i = 0; i < n; ++i) {
-      if (*reinterpret_cast<uint32_t*>(w[i].addr) == w[i].original) continue;
-      if (!vm::write_code(w[i].addr, &w[i].original, 4))
-        fatal("cache code at %#llx: %s", (unsigned long long)w[i].addr, strerror(errno));
-      ++restored;
-    }
-    return restored;
+    return patched;
   };
   const int kN27 = static_cast<int>(sizeof kWords27 / sizeof kWords27[0]);
   const int kN16 = static_cast<int>(sizeof kWords16 / sizeof kWords16[0]);
-  int words = kN27;
-  const char* cache = "iOS 27";
-  int restored = put_back(kWords27, kN27);
-  if (restored < 0) {
-    restored = put_back(kWords16, kN16);
-    words = kN16;
-    cache = "iOS 16.6.1";
-  }
-  if (restored < 0) {
-    g_compositor = kCompositorUnknown;
-    logf("ikernel: the cache's QuartzCore is not one known: the window server's renderer is left as the cache has it");
+  if (state(kWords27, kN27) >= 0) {
+    const bool metal = gpu::present();
+    g_compositor = metal ? kCompositorMetal : kCompositorCpu;
+    logf("ikernel: the cache is iOS 27's: its window server composites with %s",
+         metal ? "Metal (the GPU's host runs)" : "the CPU renderer");
     return;
   }
-  g_compositor = restored > 0 ? kCompositorPatched : kCompositorIntact;
-  logf("ikernel: the Metal compositor is %s: %d of %d words of the %s cache's QuartzCore",
-       restored > 0 ? "back" : "as the cache has it", restored, words, cache);
+  if (state(kWords16, kN16) >= 0) {
+    g_compositor = kCompositorCpu;
+    // Server::renderer() in 16.6.1's cache: fwprep's branch to sw_renderer, or the stub.
+    constexpr uint64_t kRenderer = 0x1887E42EC;
+    constexpr uint32_t kBranch = 0x1400002F;  // b 0x1887E43A8, Server::sw_renderer()
+    const uint32_t word = vm::range_in_guest(kRenderer, 4)
+                              ? *reinterpret_cast<uint32_t*>(kRenderer) : 0;
+    logf("ikernel: the cache is iOS 16.6.1's: its window server composites with %s (%s at %#llx)",
+         word == kBranch ? "Server::sw_renderer" : "the stub renderer()",
+         word == kBranch ? "fwprep's branch is in the cache"
+                         : "no branch in the cache: nothing will draw",
+         static_cast<unsigned long long>(kRenderer));
+    return;
+  }
+  g_compositor = kCompositorUnknown;
+  logf("ikernel: the cache's QuartzCore is not one known: the window server's renderer is left as the cache has it");
+}
+
+// Where a GPU host runs, the functions fwprep turned away from Metal get their first
+// instructions back in this process's copy of the pages: Metal for the apps, and on 27 the
+// window server's compositor too. 16 keeps fwprep's CPU renderer, by design.
+void restore_metal_compositor() {
+  struct Word { uint64_t addr; uint32_t patched, original; };
+  static const Word kWords27[] = {
+      {0x184301BB4, 0x140DBE09, 0xD503237F},
+      {0x1846BA540, 0xD2800000, 0xD503237F},
+      {0x1846BA544, 0xD65F03C0, 0xA9BE4FF4},
+  };
+  static const Word kWords16[] = {
+      {0x18865C6F8, 0xD2800000, 0xD503237F},
+      {0x18865C6FC, 0xD65F03C0, 0xA9BE4FF4},
+  };
+  auto known = [](const Word* w, int n) {
+    for (int i = 0; i < n; ++i) {
+      auto* p = reinterpret_cast<uint32_t*>(w[i].addr);
+      if (!vm::range_in_guest(w[i].addr, 4) || (*p != w[i].patched && *p != w[i].original)) return false;
+    }
+    return true;
+  };
+  const int kN27 = static_cast<int>(sizeof kWords27 / sizeof kWords27[0]);
+  const int kN16 = static_cast<int>(sizeof kWords16 / sizeof kWords16[0]);
+  const Word* table = known(kWords27, kN27) ? kWords27 : known(kWords16, kN16) ? kWords16 : nullptr;
+  const int n = table == kWords27 ? kN27 : table == kWords16 ? kN16 : 0;
+  if (!table) return;  // compositor_state() has already said which cache this is
+  int restored = 0;
+  for (int i = 0; i < n; ++i) {
+    if (*reinterpret_cast<uint32_t*>(table[i].addr) == table[i].original) continue;
+    if (!vm::write_code(table[i].addr, &table[i].original, 4))
+      fatal("cache code at %#llx: %s", (unsigned long long)table[i].addr, strerror(errno));
+    ++restored;
+  }
+  logf("ikernel: %d of %d words of the %s cache's QuartzCore put back for the GPU's host",
+       restored, n, n == kN16 ? "iOS 16.6.1" : "iOS 27");
 }
 
 constexpr uint32_t kSvcInsn = 0xD4001001u;           // svc #0x80
@@ -499,6 +538,7 @@ void map_shared_cache(const char* guest_dir) {
     map_cache_file(p, false);
   }
   closedir(d);
+  compositor_state();
   if (gpu::present()) restore_metal_compositor();
   patch_shared_cache_fast_svc();
   make_dynamic_region(guest_dir);
