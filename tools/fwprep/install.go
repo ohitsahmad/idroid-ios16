@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/blacktop/go-plist"
 )
@@ -170,6 +171,7 @@ func install(args []string) error {
 
 	step("arch")
 	reportSelectors(*root, "usr/libexec/backboardd", []uint32{79, 74, 27})
+	reportImports(*root, "usr/libexec/backboardd", "IOMobileFramebuffer")
 	reportArch(*root,
 		"Applications/PreBoard.app/PreBoard",
 		"System/Library/CoreServices/SpringBoard.app/SpringBoard",
@@ -230,6 +232,32 @@ func lastLines(b []byte, n int) string {
 	return string(bytes.Join(lines, []byte("\n")))
 }
 
+
+
+// reportImports prints the names a guest binary imports from a framework, so a method number seen
+// on a connection can be named by the API the caller actually asks for.
+func reportImports(root, path, prefix string) {
+	f, err := macho.Open(filepath.Join(root, path))
+	if err != nil {
+		fmt.Printf("imports: %s: %v\n", path, err)
+		return
+	}
+	defer f.Close()
+	syms, err := f.ImportedSymbols()
+	if err != nil {
+		fmt.Printf("imports: %s: %v\n", path, err)
+		return
+	}
+	shown := 0
+	for _, name := range syms {
+		if len(prefix) > 0 && !strings.Contains(name, prefix) {
+			continue
+		}
+		fmt.Printf("import: %s\n", name)
+		shown++
+	}
+	fmt.Printf("imports: %d of %d symbols match %q in %s\n", shown, len(syms), prefix, path)
+}
 
 // reportSelectors prints, from a guest binary's own code, every site that sets up a
 // IOMobileFramebuffer method call with one of `sels`, with the code around it. A method number
