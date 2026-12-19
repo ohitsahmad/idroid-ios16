@@ -852,6 +852,17 @@ void enqueue(uint32_t id, Msg* m) {
       logf("%s send id %u to port %u recv %s pid %d task %d%s %s",
            strcmp(who.comm, "SpringBoard") == 0 ? "sb" : who.comm, m->id, id, rcomm, rp, p.recv_task,
            stale ? " STALE-RECEIVER" : "", names);
+      // Which surfaces this message hands over, and to whom. The display shows what it is given:
+      // a client whose frames never reach the window server looks the same from the framebuffer
+      // as a client that never drew, and this is what tells the two apart.
+      for (uint32_t i = 0; i < m->ndesc; ++i) {
+        const uint32_t name = m->descs[i].port;
+        if (!name || name == kDead || name >= kMaxPorts) continue;
+        Port& dp = g->ports[name];
+        if (dp.used && dp.kind == Kind::kKobj && dp.kobj == mig::Kobj::kIoSurface && dp.alive)
+          logf("  surface %u handed by %s pid %d to %s pid %d",
+               static_cast<uint32_t>(dp.kobj_data), who.comm, proc::self_pid(), rcomm, rp);
+      }
     }
   }
   if (log_on(Log::kLoad)) {
