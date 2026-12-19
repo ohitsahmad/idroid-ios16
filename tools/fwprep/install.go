@@ -4,8 +4,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -165,6 +167,11 @@ func install(args []string) error {
 		return fmt.Errorf("shared cache: %w", err)
 	}
 
+	step("arch")
+	reportArch(*root,
+		"Applications/PreBoard.app/PreBoard",
+		"System/Library/CoreServices/SpringBoard.app/SpringBoard")
+
 	step("registry")
 	treePath := img(fw.tree.name)
 	if *local {
@@ -213,4 +220,34 @@ func lastLines(b []byte, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return string(bytes.Join(lines, []byte("\n")))
+}
+
+// reportArch prints each of `paths`' Mach-O cputype and cpusubtype as the file itself has them,
+// with its size, and the pair the kernel reports for the guest beside them. The preboard stage
+// is decided by whether MobileInstallation finds a binary to be this machine's architecture, and
+// that answer is in the file rather than in a boot: this prints it before anything runs.
+func reportArch(root string, paths ...string) {
+	for _, p := range paths {
+		path := filepath.Join(root, p)
+		f, err := os.Open(path)
+		if err != nil {
+			fmt.Printf("arch: %s: %v\n", p, err)
+			continue
+		}
+		var h [32]byte
+		n, _ := io.ReadFull(f, h[:])
+		f.Close()
+		if n < 32 || binary.LittleEndian.Uint32(h[:]) != 0xfeedfacf {
+			fmt.Printf("arch: %s: not a 64-bit Mach-O (%d bytes)\n", p, n)
+			continue
+		}
+		size := int64(-1)
+		if st, err := os.Stat(path); err == nil {
+			size = st.Size()
+		}
+		fmt.Printf("arch: %s: cputype %#x cpusubtype %#x size %d\n",
+			p, binary.LittleEndian.Uint32(h[4:]), binary.LittleEndian.Uint32(h[8:]), size)
+	}
+	// What the guest says it is (kernel/bsd_sysctl.cpp): the other half of the comparison.
+	fmt.Printf("arch: the guest reports hw.cputype 0x100000c hw.cpusubtype 2\n")
 }
