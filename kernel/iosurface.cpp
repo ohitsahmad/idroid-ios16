@@ -374,7 +374,12 @@ int32_t lookup(uint32_t id, std::vector<uint8_t>& out) {
     in_ram = s->in_ram, ram_at = s->ram_at;
   }
   Local l;
-  if (!attach(id, p.alloc_size, false, &l, in_ram, ram_at)) { drop_global(id); return kIOReturnNoMemory; }
+  const bool attached = attach(id, p.alloc_size, false, &l, in_ram, ram_at);
+  // What the looker-up does with the surface it asked for: an attach that fails, or one that
+  // succeeds and is never locked, says where a frame stops on its way to the display.
+  logf("ikernel: surface %u looked up by pid %d: attach %s", id, proc::self_pid(),
+       attached ? "ok" : "failed");
+  if (!attached) { drop_global(id); return kIOReturnNoMemory; }
   reply(p, id, l, out);
   return 0;
 }
