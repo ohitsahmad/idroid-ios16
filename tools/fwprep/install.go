@@ -170,7 +170,13 @@ func install(args []string) error {
 	step("arch")
 	reportArch(*root,
 		"Applications/PreBoard.app/PreBoard",
-		"System/Library/CoreServices/SpringBoard.app/SpringBoard")
+		"System/Library/CoreServices/SpringBoard.app/SpringBoard",
+		"Applications/AAUIViewService.app/AAUIViewService",
+		"Applications/MobileSMS.app/MobileSMS",
+		"System/Library/PrivateFrameworks/iTunesStoreUI.framework/PlugIns/SUAskPermissionExtension.appex/SUAskPermissionExtension",
+		"usr/libexec/backboardd",
+		"usr/libexec/lsd",
+		"sbin/launchd")
 
 	step("registry")
 	treePath := img(fw.tree.name)
@@ -234,18 +240,37 @@ func reportArch(root string, paths ...string) {
 			fmt.Printf("arch: %s: %v\n", p, err)
 			continue
 		}
-		var h [32]byte
+		var h [4096]byte
 		n, _ := io.ReadFull(f, h[:])
 		f.Close()
-		if n < 32 || binary.LittleEndian.Uint32(h[:]) != 0xfeedfacf {
-			fmt.Printf("arch: %s: not a 64-bit Mach-O (%d bytes)\n", p, n)
-			continue
-		}
 		size := int64(-1)
 		if st, err := os.Stat(path); err == nil {
 			size = st.Size()
 		}
-		fmt.Printf("arch: %s: cputype %#x cpusubtype %#x size %d\n",
+		// A fat file is what MobileInstallation calls a FAT input file, and it compares the
+		// architecture it picks out of it; a thin one is compared as it stands. Print which,
+		// and every slice, so the line can be read against the message the check logs.
+		if n >= 8 && binary.BigEndian.Uint32(h[:]) == 0xcafebabe {
+			count := binary.BigEndian.Uint32(h[4:])
+			if count > 16 {
+				count = 16
+			}
+			fmt.Printf("arch: %s: FAT, %d slices, size %d\n", p, binary.BigEndian.Uint32(h[4:]), size)
+			for i := uint32(0); i < count; i++ {
+				off := 8 + 20*int(i)
+				if off+20 > n {
+					break
+				}
+				fmt.Printf("arch:   slice %d: cputype %#x cpusubtype %#x\n", i,
+					binary.BigEndian.Uint32(h[off:]), binary.BigEndian.Uint32(h[off+4:]))
+			}
+			continue
+		}
+		if n < 32 || binary.LittleEndian.Uint32(h[:]) != 0xfeedfacf {
+			fmt.Printf("arch: %s: not a 64-bit Mach-O (%d bytes)\n", p, n)
+			continue
+		}
+		fmt.Printf("arch: %s: thin, cputype %#x cpusubtype %#x size %d\n",
 			p, binary.LittleEndian.Uint32(h[4:]), binary.LittleEndian.Uint32(h[8:]), size)
 	}
 	// What the guest says it is (kernel/bsd_sysctl.cpp): the other half of the comparison.
