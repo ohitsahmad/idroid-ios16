@@ -89,14 +89,7 @@ const Entry kEntries[] = {
     // refuses every app ("Failed to check if cpu type is runnable"); with a plain arm64 answer it
     // still refuses every arm64e binary, whose cpusubtype carries the pointer-authentication ABI
     // bit. Answer with that bit in the cputype, which is what this device grades.
-    {"kern.grade_cputype", {0}, [] {
-       static bool logged = false;
-       if (!logged) {
-         logged = true;
-         ILOG(kMissing, "kern.grade_cputype -> %#x", 0x8100000C);
-       }
-       return i32(0x8100000C);
-     }},
+    {"kern.grade_cputype", {0}, [] { return i32(0x0100000C); }},
     {"kern.dyld_system_flags", {0}, [] { return i64(0); }},
     {"kern.monotonicclock", {0}, [] { return i32(1); }},
     // The RTC's clock, as CoreTime reads it: microseconds, and its resolution.
@@ -221,6 +214,13 @@ Sys read_value(const Entry& e, uint64_t oldp, uint64_t oldlenp) {
     src = &i32v;
     len = 4;
   }
+  // The app check reads this once per binary and decides on the pair it gets back, so each read
+  // is logged with the value delivered and the room the caller offered. Every read, not once:
+  // the first read happens before the boot log is being captured.
+  static const Entry* grade = by_name("kern.grade_cputype", sizeof("kern.grade_cputype") - 1);
+  if (&e == grade)
+    ILOG(kMissing, "kern.grade_cputype: value %#x len %zu cap %llu",
+         static_cast<unsigned>(i32v), len, static_cast<unsigned long long>(cap));
   if (oldp) {
     if (cap < len && v.type != T::kStr) return Sys::fail(d::ENOMEM_);
     size_t n = cap < len ? cap : len;
